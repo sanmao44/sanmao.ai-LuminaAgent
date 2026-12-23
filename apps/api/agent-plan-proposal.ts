@@ -33,8 +33,7 @@ export function planModeFallbackProposal(instruction: string, modelText = ''): A
     .map((line) => line.trim().replace(/^(?:[-*•]|\d+[.)、])\s*/u, ''))
     .filter((line) => line.length >= 8 && line.length <= 180 && !line.startsWith('{') && !line.startsWith('"'))
     .slice(0, 8);
-  const hasConcreteSteps = modelSteps.length >= 2;
-  const drafts = hasConcreteSteps
+  const drafts = modelSteps.length >= 2
     ? modelSteps
     : [
       '明确目标、输入材料和验收范围',
@@ -43,14 +42,12 @@ export function planModeFallbackProposal(instruction: string, modelText = ''): A
     ];
   return {
     version: 1,
-    state: hasConcreteSteps ? 'ready' : 'clarifying',
+    state: 'clarifying',
     revision: 1,
     objective,
-    summary: hasConcreteSteps
-      ? '模型未按结构返回；已从具体步骤整理成待确认计划，请先核对内容。'
-      : '我已根据当前请求整理出计划草案；请确认范围或补充会影响执行的要求。',
+    summary: '我已根据当前请求整理出计划草案；请确认范围或补充会影响执行的要求。',
     assumptions: ['计划目前只基于对话信息生成；还没有执行修改或命令。'],
-    questions: hasConcreteSteps ? [] : [{
+    questions: [{
       id: 'plan-scope',
       prompt: '这份计划的范围是否符合你的预期？',
       options: [
@@ -65,10 +62,7 @@ export function planModeFallbackProposal(instruction: string, modelText = ''): A
       outputs: [index === drafts.length - 1 ? '可核对的交付结果' : '可供下一步使用的阶段结果'],
     })),
     acceptanceCriteria: ['交付内容符合用户明确要求。', '完成后依据可观察结果核验成效。'],
-    risks: [
-      ...(hasConcreteSteps ? ['步骤由非结构化模型文本整理，请在确认前核对是否完整。'] : []),
-      '若授权项目或运行环境与当前描述不同，执行阶段会按真实情况修订步骤。',
-    ],
+    risks: ['若授权项目或运行环境与当前描述不同，执行阶段会按真实情况修订步骤。'],
   };
 }
 

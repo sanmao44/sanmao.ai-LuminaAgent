@@ -278,8 +278,6 @@ function isStoredToolchainSetup(value: unknown): value is AgentProjectTerminalSu
   const setup = value as Partial<AgentProjectTerminalSupervisorToolchainSetup>;
   if (setup.kind === 'python') return setup.requestedMinor === undefined
     || (typeof setup.requestedMinor === 'string' && /^\d{1,2}$/u.test(setup.requestedMinor));
-  if (setup.kind === 'bun') return setup.version === undefined
-    || (typeof setup.version === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,4}$/u.test(setup.version));
   if (setup.kind === 'go') return true;
   if (setup.kind === 'dotnet') return setup.sdkVersion === undefined
     || (typeof setup.sdkVersion === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,4}$/u.test(setup.sdkVersion));

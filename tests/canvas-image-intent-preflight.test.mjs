@@ -76,6 +76,11 @@ test('Canvas image preflight resolves explicit operations, masks, references, an
     requestMode: 'reference-generate', imageReferenceCount: 1,
     hasMask: true, modelId: 'auto',
   });
+  const referenceGenerationOnAnEditCapableModel = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'reference-generate', imageReferenceCount: 1,
+    hasMask: false, modelId: 'edit-model',
+    models: [{ id: 'edit-model', displayName: 'Edit model', kind: 'image', capabilities: ['generate', 'edit', 'reference'] }],
+  });
   const textOnly = await imageRequest.resolveCanvasImageIntentForSubmit({
     requestMode: 'auto', imageReferenceCount: 0,
     hasMask: false, modelId: 'auto',
@@ -88,6 +93,7 @@ test('Canvas image preflight resolves explicit operations, masks, references, an
   assert.equal(explicit.operation, 'reference-generate');
   assert.equal(masked.operation, 'edit');
   assert.equal(explicitlySelectedReferenceOperation.operation, 'reference-generate');
+  assert.equal(referenceGenerationOnAnEditCapableModel.operation, 'reference-generate');
   assert.equal(textOnly.operation, 'generate');
   assert.equal(multipleReferences.operation, 'reference-generate');
 });

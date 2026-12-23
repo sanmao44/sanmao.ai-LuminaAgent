@@ -321,6 +321,26 @@ test('Canvas node prompt uses reference generation even when its wording sounds 
   assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
 });
 
+test('Canvas outpaint routes padded reference generation to generate and never to edit', async () => {
+  const api = harness({ generationImages: [{ url: '/generated-outpaint.png' }] });
+  const response = await api.post({
+    source: 'canvas',
+    imageOperation: 'reference-generate',
+    prompt: '把参考图中新增白色区域填成和已有画面连续的场景',
+    references: [reference],
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.mode, 'generate');
+  assert.equal(body.operation, 'reference-generate');
+  assert.equal(api.calls.edits.length, 0);
+  assert.equal(api.calls.generations.length, 1);
+  assert.deepEqual(api.calls.generations[0].references, [reference]);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
+  assert.deepEqual(api.calls.candidateLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
+});
+
 test('automatic image operation treats a Cangyuan transparent markup image as an edit input', async () => {
   const cangyuanRuntime = {
     provider: { id: 'cangyuan', name: '沧元算力', platform: 'cangyuan' },

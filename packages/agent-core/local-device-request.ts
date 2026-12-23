@@ -16,7 +16,7 @@ const packages = [
 ] as const;
 
 export const localPackageName = (id: string) => packages.find(([packageId]) => id === packageId)?.[1];
-export const validLocalPackageId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,127}$/u.test(id);
+export const validLocalPackageId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/u.test(id);
 export const validLocalPackageDisplayName = (name: unknown): name is string => typeof name === 'string'
   && name.trim().length > 0 && name.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(name);
 export function matchesInstalledPackage(id: string, displayName: string) {

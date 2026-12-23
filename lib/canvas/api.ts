@@ -1,4 +1,3 @@
-import { createClientUuid } from '../client-id';
 import type { CanvasRuntimeState } from "./types";
 import type { AngleCameraState } from "../angle-control";
 import type { AgentDeliverable } from "../agent-intent";
@@ -571,13 +570,6 @@ export async function archiveCanvasImages(urls: readonly string[]) {
   return archived;
 }
 
-/** Archive all temporary or inline image references on canvas nodes. */
-export async function archiveCanvasNodeMedia(nodes: readonly CanvasNode[]) {
-  const urls = canvasMediaUrlsToArchive(nodes);
-  const archived = await archiveCanvasImages(urls);
-  return { archived, remaining: urls.filter((url) => !archived.has(url)) };
-}
-
 export async function archiveCanvasInlineImages(nodes: readonly CanvasNode[]) {
   const urls = canvasInlineImageUrls(nodes);
   const archived = await archiveCanvasImages(urls);
@@ -1109,7 +1101,7 @@ export async function generateCanvasVideo(input: {
   const referenceVideo = (input.inputMode === "reference" || input.operation === "edit" || input.operation === "extend")
     ? input.referenceVideo
     : undefined;
-  const idempotencyKey = input.idempotencyKey || createClientUuid();
+  const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
   const prompt = appendCreativeProjectBrief(input.prompt, input.projectBrief, "视频");
   const submit = async () => {
     try {

@@ -24,7 +24,7 @@ export type ToolPermissions =
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree' | 'project-worktree-create' | 'project-worktree-apply' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -63,22 +63,12 @@ export type ToolGatingContext = {
   projectTerminalExecution?: boolean;
   /** 本轮允许读取或搜索已选项目中的源码。 */
   projectFilesystemRead?: boolean;
-  /** This turn may inspect Git diffs through fixed read-only commands in the selected project. */
-  projectGitReview?: boolean;
-  /** This turn explicitly asks to inspect registered Git worktrees in the selected project. */
-  projectWorktreeInventory?: boolean;
-  /** This turn explicitly asks to create and use an isolated Git worktree. */
-  projectWorktreeCreate?: boolean;
-  /** This turn explicitly asks to apply a verified AgentRun worktree diff to the selected project. */
-  projectWorktreeApply?: boolean;
   /** 本轮允许在已选且可写项目中创建或编辑源码。 */
   projectFilesystemWrite?: boolean;
   /** A multi-step AgentRun may revise its uncompleted execution plan. */
   agentPlanUpdate?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
-  /** The current request explicitly asks to download a public non-video file URL. */
-  fileDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
   assetDiscovery?: boolean;
   parallelReview?: boolean;
@@ -133,14 +123,9 @@ export const TOOL_GATE = {
   /** 有选中项目时才下发；执行本身仍逐次审批。 */
   projectTerminal: (context: ToolGatingContext) => Boolean(context.projectTerminalExecution),
   projectFilesystemRead: (context: ToolGatingContext) => Boolean(context.projectFilesystemRead),
-  projectGitReview: (context: ToolGatingContext) => Boolean(context.projectGitReview),
-  projectWorktreeInventory: (context: ToolGatingContext) => Boolean(context.projectWorktreeInventory),
-  projectWorktreeCreate: (context: ToolGatingContext) => Boolean(context.projectWorktreeCreate),
-  projectWorktreeApply: (context: ToolGatingContext) => Boolean(context.projectWorktreeApply),
   projectFilesystemWrite: (context: ToolGatingContext) => Boolean(context.projectFilesystemWrite),
   planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
-  fileDownload: (context: ToolGatingContext) => Boolean(context.fileDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 
 export function defineTool<const T extends ToolDefinition>(definition: T) {

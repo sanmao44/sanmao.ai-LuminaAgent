@@ -108,14 +108,14 @@ export default function CanvasGroupLayer({
               type="button"
               className="canvas-group-port left"
               aria-label={`从${group.name}左侧发起连线`}
-              title={`从${group.name}左侧发起连线`}
+              data-global-tooltip-disabled
               onPointerDown={(event) => onStartConnection(event, group.id, "left")}
             />
             <button
               type="button"
               className="canvas-group-port right"
               aria-label={`从${group.name}右侧发起连线`}
-              title={`从${group.name}右侧发起连线`}
+              data-global-tooltip-disabled
               onPointerDown={(event) => onStartConnection(event, group.id, "right")}
             />
             <button

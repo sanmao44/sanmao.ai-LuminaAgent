@@ -9,14 +9,9 @@ import { kindForTool, type ToolExecutionKind } from './executor';
 import { selectToolsForTurn } from './selector';
 import { canvasPatchTool } from './canvas';
 import { videoDownloadTool } from './video';
-import { fileDownloadTool } from './file-download';
 import { projectTerminalTool } from './terminal';
 import { projectTerminalJobsTool, projectTerminalJobCancelTool, projectTerminalJobDetachTool } from './terminal-jobs';
 import { projectFilesReadTool, projectFilesWriteTool } from './project-filesystem';
-import { projectGitReviewTool } from './project-git-review';
-import { projectWorktreeInventoryTool } from './project-worktree-inventory';
-import { projectWorktreeCreateTool } from './project-worktree-create';
-import { projectWorktreeApplyTool } from './project-worktree-apply';
 import { agentPlanUpdateTool } from './plan';
 
 export * from './registry';
@@ -41,17 +36,12 @@ export const TOOL_REGISTRY: readonly ToolDefinition[] = [
   mcpManageTool,
   canvasPatchTool,
   videoDownloadTool,
-  fileDownloadTool,
   projectTerminalTool,
   projectTerminalJobsTool,
   projectTerminalJobCancelTool,
   projectTerminalJobDetachTool,
   projectFilesReadTool,
   projectFilesWriteTool,
-  projectGitReviewTool,
-  projectWorktreeInventoryTool,
-  projectWorktreeCreateTool,
-  projectWorktreeApplyTool,
   agentPlanUpdateTool,
 ];
 

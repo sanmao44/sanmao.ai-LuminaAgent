@@ -131,9 +131,8 @@ const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色
 // Keep English browser commands structural and sentence-initial. A broad
 // English verb search would turn questions such as "Can you open this?" into
 // side-effect requests because the legacy task-verb matcher is intentionally
-// optimized for Chinese commands. A direct download is actionable only when
-// the sentence itself supplies its HTTP(S) URL.
-const englishBrowserTaskLeadPattern = /^(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+\S|^(?:please\s+)?download\b[^.!?]{0,80}\bhttps?:\/\/\S/i;
+// optimized for Chinese commands.
+const englishBrowserTaskLeadPattern = /^(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+\S/i;
 const contextualTaskPattern = /^(?:根据|按照|基于|用|按|把|将).{0,80}(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|部署|打包|压缩|渲染|绘制|生图|出图|改成|改为|换成|替换为|变成|变为)/i;
 const mcpUseLeadPattern = /^(?:(?:请|直接|帮我|麻烦|你)\s*)*(?:调用|使用|用|通过)\s*(?:平台|已(?:经)?(?:接入|连接|安装|启用)的?|现有的?|本轮的?|我的)?\s*(?:mcp\b|model\s+context\s+protocol\b|连接器|已连接服务)/i;
 const mcpUsageQuestionPattern = /^(?:(?:请问\s*)?(?:什么是|如何|怎么|怎样|为什么|能否|能不能|是否)|(?:请\s*|帮我\s*)?(?:解释|介绍)|我(?:只是)?想(?:了解|知道))[^.!！。]{0,100}\bmcp\b|^\s*mcp\s*(?:是什么|有什么用途|有何用途|怎么用|如何使用)/i;

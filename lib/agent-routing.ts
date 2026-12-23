@@ -11,7 +11,7 @@ import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 import { isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
 import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
-import { isAgentSelectedProjectCodeWorkRequest, isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
+import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 
 export type { AgentArtifactKind, AgentContextNeed, AgentWebPolicy, AgentRequestRoute, AgentToolPlan,
   AgentRequestCandidate as AgentRouteCandidate, AgentRequestDecision, AgentExternalRoute, AgentExternalRouteDecision } from '@/packages/contracts/planning';
@@ -397,8 +397,7 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const capabilityQuestion = isCapabilityQuestion(text);
   const discussion = isAgentFeedback(text) || isCreativeSimulation(text) || capabilityQuestion || isMcpUsageQuestion(text);
   const mayRequestExternalData = !discussion && !isDirectAnswerTask(text) && !declinesExternalLookup(text);
-  const currentVideoDownload = !conversationMode && likelyVideoDownloadRequest(text, messages);
-  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData && !conversationMode && !currentVideoDownload ? classifyBrowserAutomation(text)
+  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData && !conversationMode ? classifyBrowserAutomation(text)
     : { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
   const browserContinuation = conversationMode || currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
   const filesystemContinuation = !conversationMode && isFilesystemLocationContinuation(text, messages);
@@ -428,13 +427,9 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const artifactKind = skillInstallation ? 'none' as const : artifactKindCandidate;
   const desktopAutomation = !conversationMode && executable && !skillInstallation && desktopIntent.shouldAutomate;
   const browserAutomation = !conversationMode && executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
-  const selectedProjectCodeWork = options.interactionMode === 'work' && options.projectWritable === true
-    && isAgentSelectedProjectCodeWorkRequest({ instruction: text, interactionMode: 'work', projectWritable: true });
   const filesystem = !conversationMode && executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || '')
     || (softwareBuildRequest && options.projectWritable === true)
-    || selectedProjectCodeWork
-    || (options.interactionMode === 'work' && options.projectWritable === true && isWorkModeProjectIncident(text))
-  );
+    || (options.interactionMode === 'work' && options.projectWritable === true && isWorkModeProjectIncident(text)));
   const contextInfo = browserContinuation
     ? { need: 'required' as const, reason: '本轮是最近已成功浏览器任务的明确页面操作，需承接站点和页面上下文。' }
     : filesystemContinuation

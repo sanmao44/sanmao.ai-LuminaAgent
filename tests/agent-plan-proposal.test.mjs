@@ -15,29 +15,18 @@ test('malformed model output still produces a concrete clarification plan', () =
   assert.equal(proposal.assumptions.some(item => item.includes('还没有执行')), true);
 });
 
-test('fallback turns concrete prose steps into a ready plan that still requires confirmation', () => {
+test('fallback keeps concrete action steps from a prose model response', () => {
   const proposal = planModule.planModeFallbackProposal('完成网站改版', [
     '1. 检查当前页面和样式。',
     '2. 调整导航与布局。',
     '3. 运行检查并核对页面。',
   ].join('\n'));
-  assert.equal(proposal.state, 'ready');
   assert.deepEqual(proposal.steps.map(step => step.title), [
     '检查当前页面和样式。',
     '调整导航与布局。',
     '运行检查并核对页面。',
   ]);
-  assert.deepEqual(proposal.questions, []);
-  assert.match(proposal.summary, /整理成待确认计划/u);
-  assert.match(proposal.risks[0], /核对是否完整/u);
-  assert.match(planModule.planProposalMessage(proposal), /计划已整理，确认后才会切换到工作模式执行/u);
-});
-
-test('fallback keeps asking when prose does not contain enough concrete steps', () => {
-  const proposal = planModule.planModeFallbackProposal('完成网站改版', '1. 检查当前页面和样式。');
   assert.equal(proposal.state, 'clarifying');
-  assert.equal(proposal.questions.length, 1);
-  assert.equal(proposal.questions[0].options[0].recommended, true);
 });
 
 test('structured ready plans parse and render a user-readable execution table', () => {

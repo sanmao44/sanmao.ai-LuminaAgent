@@ -12,24 +12,14 @@ import {
   removeOwnedRuntimeOperationLock,
 } from '@/lib/runtime-operation';
 import { resolveLocalDataDir } from '@/lib/data-paths';
-import { missingUpdateArchiveFiles } from '@/lib/update-package';
 
 const MAX_UPDATE_BYTES = 150 * 1024 * 1024;
 const MAX_PACKAGE_SOURCES = 6;
-const OFFICIAL_DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
-const MIRROR_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
-const DOWNLOAD_IDLE_TIMEOUT_MS = 90_000;
-const DOWNLOAD_SEQUENCE_TIMEOUT_MS = 30 * 60_000;
+const OFFICIAL_DOWNLOAD_TIMEOUT_MS = 120_000;
+const MIRROR_DOWNLOAD_TIMEOUT_MS = 60_000;
 // Reachable GitHub acceleration mirrors. ghfast.top and gh-proxy.com are the
 // currently healthy ones; operators can override via SANMAO_UPDATE_GITHUB_PROXIES.
 const DEFAULT_GITHUB_PROXIES = ['https://ghfast.top/', 'https://gh-proxy.com/'];
-
-type DownloadTimeoutOptions = Partial<{
-  officialMs: number;
-  mirrorMs: number;
-  idleMs: number;
-  totalMs: number;
-}>;
 
 export type UpdateProgressStage = 'queued' | 'downloading' | 'verifying' | 'starting' | 'completed' | 'failed';
 
@@ -321,55 +311,26 @@ async function downloadToFile(
   expectedSha256: string,
   onProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
   timeoutMs = OFFICIAL_DOWNLOAD_TIMEOUT_MS,
-  idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
 ) {
-  const controller = new AbortController();
-  let totalTimer: ReturnType<typeof setTimeout> | undefined;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const abortWithTimeout = (message: string) => {
-    if (controller.signal.aborted) return;
-    const reason = new Error(message);
-    reason.name = 'TimeoutError';
-    controller.abort(reason);
-  };
-  const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(
-      () => abortWithTimeout(`更新包下载连续 ${Math.ceil(idleTimeoutMs / 1000)} 秒没有收到数据，请检查网络或代理后重试`),
-      idleTimeoutMs,
-    );
-  };
+  const response = await fetch(url, {
+    redirect: 'follow',
+    headers: { Accept: 'application/zip, application/octet-stream', 'User-Agent': 'SANMAO.AI local updater' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok || !response.body) throw new Error(`更新包下载失败：HTTP ${response.status}`);
 
-  totalTimer = setTimeout(
-    () => abortWithTimeout(`更新包下载超过 ${Math.ceil(timeoutMs / 60_000)} 分钟，请检查网络或代理后重试`),
-    timeoutMs,
-  );
-  resetIdleTimer();
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  const totalBytes = contentLength > 0 ? contentLength : null;
+  if (contentLength > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
 
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let total = 0;
-  let totalBytes: number | null = null;
+  const handle = await open(destination, 'w');
   const hash = createHash('sha256');
+  const reader = response.body.getReader();
+  let total = 0;
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      headers: { Accept: 'application/zip, application/octet-stream', 'User-Agent': 'SANMAO.AI local updater' },
-      signal: controller.signal,
-    });
-    resetIdleTimer();
-    if (!response.ok || !response.body) throw new Error(`更新包下载失败：HTTP ${response.status}`);
-
-    const contentLength = Number(response.headers.get('content-length') || 0);
-    totalBytes = contentLength > 0 ? contentLength : null;
-    if (contentLength > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
-
-    handle = await open(destination, 'w');
-    reader = response.body.getReader();
     while (true) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      resetIdleTimer();
       const buffer = Buffer.from(chunk.value);
       total += buffer.byteLength;
       if (total > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
@@ -378,10 +339,8 @@ async function downloadToFile(
       onProgress?.(total, totalBytes);
     }
   } finally {
-    if (totalTimer) clearTimeout(totalTimer);
-    if (idleTimer) clearTimeout(idleTimer);
-    if (reader) await reader.cancel().catch(() => undefined);
-    if (handle) await handle.close();
+    await reader.cancel().catch(() => undefined);
+    await handle.close();
   }
 
   const actualSha256 = hash.digest('hex');
@@ -403,42 +362,23 @@ export async function downloadFromSources(
   onAttempt: (index: number, total: number) => void,
   onProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
   officialUrls: ReadonlySet<string> = new Set<string>(),
-  timeoutOptions: DownloadTimeoutOptions = {},
 ) {
-  const officialTimeoutMs = timeoutOptions.officialMs ?? OFFICIAL_DOWNLOAD_TIMEOUT_MS;
-  const mirrorTimeoutMs = timeoutOptions.mirrorMs ?? MIRROR_DOWNLOAD_TIMEOUT_MS;
-  const idleTimeoutMs = timeoutOptions.idleMs ?? DOWNLOAD_IDLE_TIMEOUT_MS;
-  const sequenceTimeoutMs = timeoutOptions.totalMs ?? DOWNLOAD_SEQUENCE_TIMEOUT_MS;
-  const deadline = Date.now() + sequenceTimeoutMs;
   let lastError: unknown;
   const totalAttempts = sources.length * 2;
   let attemptIndex = 0;
   for (const source of sources) {
-    const timeoutMs = officialUrls.has(source) ? officialTimeoutMs : mirrorTimeoutMs;
+    const timeoutMs = officialUrls.has(source) ? OFFICIAL_DOWNLOAD_TIMEOUT_MS : MIRROR_DOWNLOAD_TIMEOUT_MS;
     for (let retry = 0; retry < 2; retry += 1) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        lastError = new Error(`更新包下载达到 ${Math.ceil(sequenceTimeoutMs / 60_000)} 分钟总时限，请检查网络或稍后重试`);
-        break;
-      }
       onAttempt(attemptIndex, totalAttempts);
       attemptIndex += 1;
       try {
-        return await downloadToFile(source, destination, expectedSha256, onProgress, Math.min(timeoutMs, remainingMs), idleTimeoutMs);
+        return await downloadToFile(source, destination, expectedSha256, onProgress, timeoutMs);
       } catch (error) {
         lastError = error;
         await rm(destination, { force: true }).catch(() => undefined);
-        if (Date.now() >= deadline) {
-          lastError = new Error(`更新包下载达到 ${Math.ceil(sequenceTimeoutMs / 60_000)} 分钟总时限，请检查网络或稍后重试`);
-          break;
-        }
-        // A timeout is a signal to move to a different source. Repeating the
-        // same slow or stalled source would spend the user's time twice.
-        if (error instanceof Error && error.name === 'TimeoutError') break;
         if (retry === 0) await new Promise((resolve) => setTimeout(resolve, 600));
       }
     }
-    if (Date.now() >= deadline) break;
   }
   throw lastError instanceof Error ? lastError : new Error('更新包下载失败，已尝试多个更新源，请检查网络后重试');
 }
@@ -590,27 +530,6 @@ export async function runLocalUpdate(status: UpdateStatus, options: LocalUpdateO
       new Set([status.packageUrl, status.packageUrl ? githubArchiveFallback(status.packageUrl) : undefined].filter(Boolean) as string[]),
     );
     setUpdateProgress(jobId, { stage: 'verifying', message: '正在校验更新包完整性…', percent: 96, downloadedBytes: download.bytes, totalBytes: download.bytes });
-    const requiredManifestPath = join(root, 'scripts', 'update-required-files.json');
-    const requiredManifest = JSON.parse(await readFile(requiredManifestPath, 'utf8')) as { format?: unknown; files?: unknown };
-    if (requiredManifest.format !== 'sanmao-update-required-files' || !Array.isArray(requiredManifest.files) || requiredManifest.files.length === 0) {
-      throw new Error('本地更新关键文件清单无效，已取消更新');
-    }
-    const archiveBytes = await readFile(archivePath);
-    const requiredFiles: string[] = [];
-    if (missingUpdateArchiveFiles(archiveBytes, ['scripts/update-required-files.json']).length === 0) {
-      requiredFiles.push('scripts/update-required-files.json');
-    }
-    for (const candidate of requiredManifest.files as unknown[]) {
-      if (typeof candidate !== 'string' || !candidate || candidate.startsWith('/') || candidate.includes('\\') || candidate.split('/').includes('..')) {
-        throw new Error('本地更新关键文件清单包含无效路径，已取消更新');
-      }
-      requiredFiles.push(candidate);
-    }
-    const missingFiles = missingUpdateArchiveFiles(archiveBytes, requiredFiles);
-    if (missingFiles.length > 0) {
-      throw new Error('更新包不完整，缺少关键文件：' + missingFiles.join('、') + '。应用保持运行，未应用更新');
-    }
-
     await writeFile(metadataPath, JSON.stringify({
       format: 'sanmao-local-update',
       version: status.latestVersion,

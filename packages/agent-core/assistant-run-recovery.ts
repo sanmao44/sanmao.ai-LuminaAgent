@@ -8,7 +8,6 @@ import {
   AGENT_ASSISTANT_RECOVERY_RECEIPT_LIMIT,
 } from '../contracts/agent-recovery';
 import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, type AgentProjectFailureKind, type ProjectTerminalObservation } from '../contracts/project-terminal';
-import { readAgentProjectWorktreeIdentity } from '../contracts/project-worktree';
 
 const DIGEST = /^[a-f0-9]{64}$/u;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,180}$/u;
@@ -121,25 +120,6 @@ export function readAgentAssistantToolRecoveryReceipt(value: unknown): AgentAssi
         ...(path ? { path } : {}), ...(source.verified === true ? { verified: true } : {}),
         ...(createdFiles?.length ? { createdFiles } : {}),
       };
-    } else if (source.kind === 'worktree' && source.ok === true) {
-      const identity = readAgentProjectWorktreeIdentity(source);
-      if (!identity) return undefined;
-      projectResult = { kind: 'worktree', ok: true, ...identity };
-    } else if (source.kind === 'worktree-apply' && typeof source.ok === 'boolean'
-      && typeof source.applied === 'boolean' && typeof source.alreadyApplied === 'boolean'
-      && Number.isSafeInteger(source.changedFiles) && Number(source.changedFiles) >= 0 && Number(source.changedFiles) <= 512
-      && Number.isSafeInteger(source.added) && Number(source.added) >= 0
-      && Number.isSafeInteger(source.modified) && Number(source.modified) >= 0
-      && Number.isSafeInteger(source.deleted) && Number(source.deleted) >= 0
-      && Number(source.added) + Number(source.modified) + Number(source.deleted) === Number(source.changedFiles)
-      && !(source.applied && source.alreadyApplied)) {
-      const identity = readAgentProjectWorktreeIdentity(source.identity);
-      if (!identity) return undefined;
-      projectResult = {
-        kind: 'worktree-apply', ok: source.ok, applied: source.applied, alreadyApplied: source.alreadyApplied,
-        changedFiles: Number(source.changedFiles), added: Number(source.added), modified: Number(source.modified),
-        deleted: Number(source.deleted), identity,
-      };
     } else return undefined;
   }
 
@@ -190,8 +170,6 @@ export function isAgentLocalRecoveryReceipt(receipt: AgentAssistantToolRecoveryR
       || (!result.ok && result.exitCode !== null && result.exitCode !== 0
         && result.errorCode === AGENT_PROJECT_TERMINAL_EXIT_NONZERO);
   }
-  if (result.kind === 'worktree') return result.ok;
-  if (result.kind === 'worktree-apply') return result.ok;
   return false;
 }
 

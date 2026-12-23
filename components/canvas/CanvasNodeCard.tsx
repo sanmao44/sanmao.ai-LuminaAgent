@@ -302,6 +302,7 @@ function CanvasNodeCard({
         type="button"
         className="canvas-port left"
         aria-label="左侧连接端口"
+        data-global-tooltip-disabled
         onPointerDown={(event) => onConnect(event, node.id, "left")}
       />
       {node.type === "video-editor" ? (
@@ -440,6 +441,7 @@ function CanvasNodeCard({
         type="button"
         className="canvas-port right"
         aria-label="右侧连接端口"
+        data-global-tooltip-disabled
         onPointerDown={(event) => onConnect(event, node.id, "right")}
       />
       <span

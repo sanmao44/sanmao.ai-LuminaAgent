@@ -124,7 +124,7 @@ test('unknown Windows software names resolve only to one exact official-source m
 test('dynamic software lookup stops on ambiguity or an incomplete WinGet result set', async () => {
   const request = select('安装 Obsidian');
   for (const [lookup, expected] of [
-    [{ matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }, { packageId: 'Vendor.Obsidian', name: 'Obsidian' }], complete: true }, /找到多个候选/u],
+    [{ matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }, { packageId: 'Vendor.Obsidian', name: 'Obsidian' }], complete: true }, /找到多个同名/u],
     [{ matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: false }, /达到安全上限/u],
   ]) {
     let installed = false;
@@ -155,125 +155,6 @@ test('dynamic software lookup stops on ambiguity or an incomplete WinGet result 
   });
   assert.equal(resolvedById.ok, true);
   assert.equal(installs, 1, 'a precise ID from the ambiguity result must complete the original request');
-});
-
-test('approximate Homebrew matches require an explicit exact package ID and never install', async () => {
-  const request = select('安装 Widget');
-  assert.equal(request.kind, 'package');
-  assert.equal('packageQuery' in request, true);
-  let installed = false;
-  let inspected = false;
-  const response = await app.runDeviceTurn(request, {
-    runId: 'homebrew-approximate-match', signal, binding: local, approvalPolicy: 'full',
-    port: {
-      packageManager: 'homebrew',
-      preparePackageManager: async () => {},
-      resolvePackage: async () => ({ matches: [{ packageId: 'homebrew.formula.widget-tools', name: 'Homebrew formula: widget tools', exactMatch: false }], complete: true }),
-      inspect: async () => { inspected = true; return { installed: null, available: null }; },
-      install: async () => { installed = true; return 'completed'; },
-    },
-  });
-  assert.equal(response.verificationGap, 'tool_incomplete');
-  assert.match(response.message, /名称相近/u);
-  assert.match(response.message, /homebrew.formula.widget-tools/u);
-  assert.equal(inspected, false);
-  assert.equal(installed, false);
-});
-
-test('exact Homebrew match installs one pinned version and verifies the local result', async () => {
-  const request = select('安装 Widget');
-  let installed = false;
-  const actions = [];
-  const response = await app.runDeviceTurn(request, {
-    runId: 'homebrew-exact-install', signal, binding: local, approvalPolicy: 'full',
-    port: {
-      packageManager: 'homebrew',
-      preparePackageManager: async (_signal, prepareOptions) => { actions.push('prepare:' + String(prepareOptions?.installIfMissing)); },
-      resolvePackage: async () => ({ matches: [{ packageId: 'homebrew.formula.widget', name: 'Widget', exactMatch: true }], complete: true }),
-      async inspect(id, _signal, purpose) {
-        assert.equal(id, 'homebrew.formula.widget');
-        actions.push('inspect:' + purpose);
-        return { installed: installed ? '1.2.3' : null, available: '1.2.3' };
-      },
-      async install(id, version) {
-        actions.push('install');
-        assert.equal(id, 'homebrew.formula.widget');
-        assert.equal(version, '1.2.3');
-        installed = true;
-        return 'completed';
-      },
-    },
-  });
-  assert.equal(response.ok, true);
-  assert.match(response.message, /已从本机重新读取并核实 Widget 1.2.3/u);
-  assert.deepEqual(actions, ['prepare:true', 'inspect:install', 'inspect:install', 'install', 'inspect:install']);
-});
-
-test('Homebrew manager bootstrap does not bypass the ordinary install approval policy', async () => {
-  const request = select('安装 Widget');
-  let prepareOptions;
-  let installed = false;
-  const response = await app.runDeviceTurn(request, {
-    runId: 'homebrew-approval-policy', signal, binding: local, approvalPolicy: 'always',
-    port: {
-      packageManager: 'homebrew',
-      preparePackageManager: async (_signal, options) => { prepareOptions = options; },
-      resolvePackage: async () => ({ matches: [{ packageId: 'homebrew.formula.widget', name: 'Widget', exactMatch: true }], complete: true }),
-      inspect: async () => ({ installed: null, available: '1.2.3' }),
-      install: async () => { installed = true; return 'completed'; },
-    },
-  });
-  assert.equal(prepareOptions?.installIfMissing, false);
-  assert.equal(response.needsApproval, true);
-  assert.equal(installed, false);
-});
-test('Homebrew package download is delivered and only prepares a missing manager in full access', async () => {
-  const request = select('下载 Widget 安装包');
-  assert.equal(request.kind, 'package');
-  const directory = path.join(data, 'homebrew-download', 'Widget');
-  const file = path.join(directory, 'Widget.dmg');
-  const bytes = Buffer.from('synthetic Homebrew cask installer');
-  await mkdir(directory, { recursive: true });
-  await writeFile(file, bytes);
-  let prepareOptions;
-  let downloaded = false;
-  let installed = false;
-  const response = await app.runDeviceTurn(request, {
-    runId: 'homebrew-download', signal, binding: local, approvalPolicy: 'full',
-    port: { packageManager: 'homebrew',
-      preparePackageManager: async (_signal, options) => { prepareOptions = options; },
-      resolvePackage: async () => ({ complete: true, matches: [{ packageId: 'homebrew.cask.widget', name: 'Widget', exactMatch: true }] }),
-      inspect: async () => ({ installed: null, available: '2.3.4' }),
-      download: async (id, version, receivedSignal, destination) => {
-        downloaded = true;
-        assert.equal(id, 'homebrew.cask.widget');
-        assert.equal(version, '2.3.4');
-        assert.equal(receivedSignal, signal);
-        assert.equal(destination, undefined);
-        return { status: 'completed', directory, files: [{ path: file, size: bytes.length,
-          sha256: createHash('sha256').update(bytes).digest('hex') }] };
-      },
-      install: async () => { installed = true; return 'completed'; } },
-  });
-  assert.equal(prepareOptions?.installIfMissing, true);
-  assert.equal(downloaded, true);
-  assert.equal(installed, false);
-  assert.equal(response.ok, true);
-  assert.match(response.message, /已下载并核对 Widget 2\.3\.4/u);
-  assert.deepEqual(response.downloadedFiles.map(item => item.path), [file]);
-
-  let ordinaryPrepareOptions;
-  const ordinary = await app.runDeviceTurn(request, {
-    runId: 'homebrew-download-ordinary', signal, binding: local, approvalPolicy: 'always',
-    port: { packageManager: 'homebrew',
-      preparePackageManager: async (_signal, options) => { ordinaryPrepareOptions = options; },
-      resolvePackage: async () => ({ complete: true, matches: [{ packageId: 'homebrew.cask.widget', name: 'Widget', exactMatch: true }] }),
-      inspect: async () => ({ installed: null, available: '2.3.4' }),
-      download: async () => ({ status: 'completed', directory, files: [{ path: file, size: bytes.length,
-        sha256: createHash('sha256').update(bytes).digest('hex') }] }) },
-  });
-  assert.equal(ordinaryPrepareOptions?.installIfMissing, false);
-  assert.equal(ordinary.ok, true);
 });
 
 test('WinGet name lookup is source-pinned, exact-name filtered, and rejects unknown output formats', async () => {

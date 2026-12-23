@@ -23,69 +23,41 @@ const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (T
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
 const MAX_FAILURE_DETAILS = 12;
 
-function safeRepairTarget(filePath: string, rawLine: string, rawColumn: string, directory?: string): AgentProjectRepairTarget | undefined {
-  const file = filePath.replace(/\\/gu, '/');
-  const rawRoot = (directory || '').replace(/\\/gu, '/');
-  const root = rawRoot === '/' ? '' : rawRoot.replace(/\/+$/u, '');
-  const windowsRoot = /^[A-Za-z]:/u.test(root) || root.startsWith('//');
-  const absolute = file.startsWith('/') || /^[A-Za-z]:\//u.test(file);
-  let relative = file;
-  if (absolute) {
-    const prefix = root + '/';
-    const matchesRoot = windowsRoot
-      ? file.toLowerCase().startsWith(prefix.toLowerCase())
-      : file.startsWith(prefix);
-    if ((!root && rawRoot !== '/') || !matchesRoot) return undefined;
-    relative = file.slice(prefix.length);
-  }
-  const segments = relative.split('/').filter((segment) => segment && segment !== '.');
-  if (!segments.length || segments.includes('..') || segments.some((segment) => segment.includes(':'))) return undefined;
-  const line = Number(rawLine);
-  const column = Number(rawColumn);
-  if (!Number.isSafeInteger(line) || line < 1 || line > 1_000_000
-    || !Number.isSafeInteger(column) || column < 1 || column > 1_000_000) return undefined;
-  return { path: segments.join('/'), line, column };
-}
-
-function uniqueRepairTargets(candidates: Iterable<AgentProjectRepairTarget>): AgentProjectRepairTarget[] {
+function typeScriptRepairTargets(output: string, directory?: string): AgentProjectRepairTarget[] {
+  const root = (directory || '').replace(/\\/gu, '/').replace(/\/+$/u, '');
+  const windowsRoot = /^[A-Za-z]:\//u.test(root) || root.startsWith('//');
   const targets: AgentProjectRepairTarget[] = [];
   const seen = new Set<string>();
-  for (const target of candidates) {
-    const key = target.path + ':' + target.line + ':' + target.column;
+  for (const rawLine of output.replace(/\r\n?/gu, '\n').split('\n')) {
+    const match = TYPESCRIPT_DIAGNOSTIC.exec(rawLine.trim());
+    if (!match) continue;
+    const file = match[1].replace(/\\/gu, '/');
+    const absolute = file.startsWith('/') || /^[A-Za-z]:\//u.test(file);
+    let relative = file;
+    if (absolute) {
+      const prefix = `${root}/`;
+      const matchesRoot = windowsRoot
+        ? file.toLowerCase().startsWith(prefix.toLowerCase())
+        : file.startsWith(prefix);
+      if (!root || !matchesRoot) continue;
+      relative = file.slice(prefix.length);
+    }
+    const segments = relative.split('/').filter((segment) => segment && segment !== '.');
+    if (!segments.length || segments.includes('..') || segments.some((segment) => segment.includes(':'))) continue;
+    const line = Number(match[2]);
+    const column = Number(match[3]);
+    if (!Number.isSafeInteger(line) || line < 1 || line > 1_000_000
+      || !Number.isSafeInteger(column) || column < 1 || column > 1_000_000) continue;
+    const path = segments.join('/');
+    const key = `${path}:${line}:${column}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    targets.push(target);
+    targets.push({ path, line, column });
     if (targets.length >= 4) break;
   }
   return targets;
 }
 
-function typeScriptRepairTargets(output: string, directory?: string): AgentProjectRepairTarget[] {
-  const targets: AgentProjectRepairTarget[] = [];
-  for (const rawLine of output.replace(/\r\n?/gu, '\n').split('\n')) {
-    const match = TYPESCRIPT_DIAGNOSTIC.exec(rawLine.trim());
-    if (!match) continue;
-    const target = safeRepairTarget(match[1], match[2], match[3], directory);
-    if (target) targets.push(target);
-  }
-  return uniqueRepairTargets(targets);
-}
-
-function runtimeStackRepairTargets(output: string, directory: string | undefined): AgentProjectRepairTarget[] {
-  if (!directory) return [];
-  const targets: AgentProjectRepairTarget[] = [];
-  for (const rawLine of output.replace(/\r\n?/gu, '\n').split('\n')) {
-    const frame = /^\s*at\s+(.+)$/u.exec(rawLine)?.[1]?.trim();
-    if (!frame) continue;
-    const parenthesis = frame.lastIndexOf('(');
-    const location = parenthesis >= 0 && frame.endsWith(')') ? frame.slice(parenthesis + 1, -1) : frame;
-    const match = /^(.+):(\d{1,7}):(\d{1,7})$/u.exec(location);
-    if (!match) continue;
-    const target = safeRepairTarget(match[1], match[2], match[3], directory);
-    if (target) targets.push(target);
-  }
-  return uniqueRepairTargets(targets);
-}
 function projectFailureClassification(
   command: string | undefined,
   output: string,
@@ -104,14 +76,10 @@ function projectFailureClassification(
     const repairTargets = typeScriptRepairTargets(output, directory);
     return { failureKind: 'type_error', ...(repairTargets.length ? { repairTargets } : {}) };
   }
-  if (categories.includes('runtime_exception') || categories.includes('assertion_failure')) {
-    const repairTargets = runtimeStackRepairTargets(output, directory);
-    if (repairTargets.length) return { repairTargets };
-  }
   const token = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/u.exec(command || '');
   const executable = (token?.[1] || token?.[2] || token?.[3] || '').split(/[\\/]/u).at(-1)?.toLowerCase().replace(/\.(?:cmd|exe|bat)$/u, '') || '';
   const runtime: AgentProjectDependencyRuntime | undefined = /^(?:python(?:3(?:\.\d{1,2})?)?|py)$/u.test(executable) ? 'python'
-    : /^(?:node|npm|npx|pnpm|yarn|bun)$/u.test(executable) ? 'node'
+    : /^(?:node|npm|npx|pnpm|yarn)$/u.test(executable) ? 'node'
       : executable === 'go' ? 'go'
         : executable === 'cargo' ? 'cargo'
           : executable === 'dotnet' ? 'dotnet' : undefined;

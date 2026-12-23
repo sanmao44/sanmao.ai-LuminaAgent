@@ -20,7 +20,7 @@ export function isTabbitCliAvailable(options: { platform?: NodeJS.Platform; env?
   return Boolean(resolveTabbitCli(options));
 }
 
-type TabbitAction = 'diagnose' | 'claim' | 'resume' | 'nodejs' | 'receipt' | 'finish';
+type TabbitAction = 'diagnose' | 'create' | 'tabs' | 'claim' | 'resume' | 'nodejs' | 'resource' | 'receipt' | 'finish';
 
 export type TabbitBrowserArgs = {
   action?: unknown;
@@ -29,11 +29,14 @@ export type TabbitBrowserArgs = {
   code?: unknown;
   readOnly?: unknown;
   timeoutMs?: unknown;
-  group?: unknown;
+  state?: unknown;
+  limit?: unknown;
   tabId?: unknown;
   tabIds?: unknown;
   groupId?: unknown;
-  waitMs?: unknown;
+  resource?: unknown;
+  offset?: unknown;
+  maxBytes?: unknown;
   discard?: unknown;
 };
 
@@ -53,15 +56,25 @@ export type TabbitCliInvocation = {
   timeoutMs: number;
 };
 
-const ACTIONS = new Set<TabbitAction>(['diagnose', 'claim', 'resume', 'nodejs', 'receipt', 'finish']);
-const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ACTIONS = new Set<TabbitAction>(['diagnose', 'create', 'tabs', 'claim', 'resume', 'nodejs', 'resource', 'receipt', 'finish']);
+const SAFE_TOKEN = /^[A-Za-z0-9_-]{1,96}$/;
+const GROUP_ID = /^[A-Fa-f0-9]{16,96}$/;
 const MAX_CODE_CHARS = 240_000;
 const MAX_OUTPUT_CHARS = 120_000;
-const DEFAULT_NODEJS_TIMEOUT_MS = 20_000;
-const MAX_NODEJS_TIMEOUT_MS = 600_000;
-const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
-const CLI_INITIAL_RECEIPT_WAIT_MAX_MS = 200_000;
-const CLI_PROCESS_GRACE_MS = 30_000;
+const MIN_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = MIN_TIMEOUT_MS;
+const MAX_TIMEOUT_MS = 180_000;
+
+function token(value: unknown, label: string, pattern = SAFE_TOKEN) {
+  const result = String(value ?? '').trim();
+  if (!pattern.test(result)) throw new Error(`${label} 格式无效`);
+  return result;
+}
+
+function optionalToken(value: unknown, label: string, pattern = SAFE_TOKEN) {
+  const result = String(value ?? '').trim();
+  return result ? token(result, label, pattern) : '';
+}
 
 function optionalTaskName(value: unknown) {
   const result = String(value ?? '').trim();
@@ -92,66 +105,69 @@ function boundedValue(value: unknown, depth = 0): unknown {
 
 export function buildTabbitCliInvocation(input: TabbitBrowserArgs): TabbitCliInvocation {
   const action = String(input.action || '').trim() as TabbitAction;
-  if (!ACTIONS.has(action)) throw new Error('Tabbit action 无效；只支持 diagnose、claim、resume、nodejs、receipt、finish');
+  if (!ACTIONS.has(action)) throw new Error('Tabbit action 无效');
   const task = optionalTaskName(input.task);
-  const requestId = String(input.requestId ?? '').trim();
-  if (requestId && !REQUEST_ID.test(requestId)) throw new Error('requestId 格式无效');
+  const requestId = optionalToken(input.requestId, 'requestId');
   const args: string[] = [action];
   if (task) args.push('--task', task);
   let stdin: string | undefined;
-  const commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS;
+  // Tabbit's nodejs executor rejects values below 60 seconds. Normalize a
+  // shorter model-provided value instead of sending an invalid CLI argument.
+  let timeoutMs = Math.max(
+    MIN_TIMEOUT_MS,
+    integer(input.timeoutMs, 'timeoutMs', 1_000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
+  );
 
-  if (action === 'diagnose') return { action, args, timeoutMs: commandTimeoutMs };
+  if (action === 'diagnose') return { action, args, timeoutMs };
+  if (action === 'create') {
+    if (!task) throw new Error('create 需要 task');
+    return { action, args, timeoutMs };
+  }
+  if (action === 'tabs') {
+    if (!task) throw new Error('tabs 需要 task');
+    const state = optionalToken(input.state, 'state');
+    if (state && !new Set(['available', 'owned', 'claimed']).has(state)) throw new Error('tabs state 无效');
+    if (state) args.push('--state', state);
+    args.push('--limit', String(integer(input.limit, 'limit', 1, 50, 50)));
+    return { action, args, timeoutMs };
+  }
   if (action === 'claim') {
     if (!task) throw new Error('claim 需要 task');
     const ids = Array.isArray(input.tabIds) ? input.tabIds : input.tabId === undefined ? [] : [input.tabId];
-    const groupId = input.groupId === undefined || input.groupId === null || input.groupId === ''
-      ? undefined
-      : integer(input.groupId, 'groupId', 1, Number.MAX_SAFE_INTEGER, 0);
-    if (ids.length + (groupId === undefined ? 0 : 1) < 1 || ids.length + (groupId === undefined ? 0 : 1) > 20) {
-      throw new Error('claim 需要 1-20 个 tabId 或 groupId');
-    }
-    for (const id of ids) args.push('--claim', `tab:${integer(id, 'tabId', 1, 0x7fffffff, 0)}`);
-    if (groupId !== undefined) args.push('--claim', `group:${groupId}`);
-    return { action, args, timeoutMs: commandTimeoutMs };
+    if (!ids.length || ids.length > 20) throw new Error('claim 需要 1-20 个 tabId');
+    for (const id of ids) args.push('--tab', String(integer(id, 'tabId', 1, 0x7fffffff, 0)));
+    return { action, args, timeoutMs };
   }
   if (action === 'resume') {
     if (!task) throw new Error('resume 需要 task');
-    return { action, args, timeoutMs: commandTimeoutMs };
+    args.push('--group', token(input.groupId, 'groupId', GROUP_ID));
+    return { action, args, timeoutMs };
   }
   if (action === 'nodejs') {
-    if (!task) throw new Error('nodejs 需要 task');
+    if (!task || !requestId) throw new Error('nodejs 需要 task 和 requestId');
     const code = String(input.code ?? '');
     if (!code.trim() || code.length > MAX_CODE_CHARS) throw new Error('nodejs code 为空或过长');
-    if (requestId) args.push('--request-id', requestId);
-    if (input.group === true) args.push('--group');
-    const ids = Array.isArray(input.tabIds) ? input.tabIds : input.tabId === undefined ? [] : [input.tabId];
-    const groupId = input.groupId === undefined || input.groupId === null || input.groupId === ''
-      ? undefined
-      : integer(input.groupId, 'groupId', 1, Number.MAX_SAFE_INTEGER, 0);
-    if (ids.length + (groupId === undefined ? 0 : 1) > 20) throw new Error('nodejs 最多可 claim 20 个 tabId 或 groupId');
-    for (const id of ids) args.push('--claim', `tab:${integer(id, 'tabId', 1, 0x7fffffff, 0)}`);
-    if (groupId !== undefined) args.push('--claim', `group:${groupId}`);
-    // readOnly is SANMAO-side approval/audit metadata. Tabbit's CLI does not
-    // accept a --read-only option, so keep it out of the process arguments.
-    const timeoutMs = integer(input.timeoutMs, 'timeoutMs', 1, MAX_NODEJS_TIMEOUT_MS, DEFAULT_NODEJS_TIMEOUT_MS);
+    args.push('--request-id', requestId);
+    if (input.readOnly === true) args.push('--read-only');
     args.push('--timeout-ms', String(timeoutMs));
     stdin = code;
-    return {
-      action, args, stdin,
-      timeoutMs: Math.min(timeoutMs + 20_000, CLI_INITIAL_RECEIPT_WAIT_MAX_MS) + CLI_PROCESS_GRACE_MS,
-    };
+    return { action, args, stdin, timeoutMs: Math.min(MAX_TIMEOUT_MS + 10_000, timeoutMs + 10_000) };
+  }
+  if (action === 'resource') {
+    if (!task) throw new Error('resource 需要 task');
+    args.push('--resource', token(input.resource, 'resource'));
+    args.push('--offset', String(integer(input.offset, 'offset', 0, Number.MAX_SAFE_INTEGER, 0)));
+    args.push('--max-bytes', String(integer(input.maxBytes, 'maxBytes', 1, 65_536, 65_536)));
+    return { action, args, timeoutMs };
   }
   if (action === 'receipt') {
     if (!task || !requestId) throw new Error('receipt 需要 task 和 requestId');
     args.push('--request-id', requestId);
-    const waitMs = integer(input.waitMs, 'waitMs', 0, CLI_INITIAL_RECEIPT_WAIT_MAX_MS, 0);
-    if (waitMs > 0) args.push('--wait-ms', String(waitMs));
-    return { action, args, timeoutMs: waitMs + CLI_PROCESS_GRACE_MS };
+    return { action, args, timeoutMs };
   }
   if (!task) throw new Error('finish 需要 task');
   if (input.discard === true) args.push('--discard');
-  return { action, args, timeoutMs: commandTimeoutMs };
+  return { action, args, timeoutMs };
 }
 
 function parseResponse(stdout: string) {
@@ -211,9 +227,8 @@ export async function runTabbitBrowserAction(input: TabbitBrowserArgs, options: 
   const responseStatus = response && typeof response === 'object' && !Array.isArray(response)
     ? String((response as Record<string, unknown>).status || '')
     : '';
-  const pending = ['queued', 'running'].includes(responseStatus);
-  const failed = ['failed', 'interrupted', 'cancelled'].includes(responseStatus);
-  const ok = !failed && (result.code === 0 || pending);
+  const ok = (result.code === 0 || ['queued', 'running'].includes(responseStatus))
+    && (!responseStatus || ['succeeded', 'queued', 'running'].includes(responseStatus) || prepared.action !== 'nodejs');
   return {
     ok,
     action: prepared.action,

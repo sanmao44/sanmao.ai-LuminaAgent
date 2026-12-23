@@ -34,22 +34,17 @@ const cases = {
   mcp_manage: [{ action: 'add', headers: { Authorization: 'Bearer token', 'X-Trace': 'abc' } }, { action: 'unknown' }],
   canvas_patch: [{ version: 1, operations: [{ op: 'connect', source: 'a', target: 'b', sourcePort: 'left', order: 2 }] }, { version: 2, operations: [{ op: 'connect' }] }],
   video_download: [{ url: 'https://example.com/video.mp4', format: 'best' }, { url: 'not a uri' }],
-  file_download: [{ url: 'https://example.com/archive.zip' }, { url: 'not a uri' }],
   project_terminal: [{ command: 'npm test' }, { command: 42 }],
   project_terminal_jobs: [{ action: 'wait', job_id: 'job-1', after_version: 2, output_offset: 128, wait_ms: 1000 }, { action: 'start', job_id: 'job-1' }],
   project_terminal_job_cancel: [{ job_id: 'job-1' }, {}],
   project_terminal_job_detach: [{ job_id: 'job-1', readiness_evidence: 'http://localhost:3210 ready' }, { job_id: 'job-1', readiness_evidence: 'ok' }],
   project_files_read: [{ operation: 'search', path: 'src', query: 'TODO', startLine: 1, maxLines: 20, maxEntries: 10 }, { operation: 'delete' }],
   project_files_write: [{ operation: 'create_tree', path: 'demo', files: [{ path: 'src/index.ts', content: 'export {}' }] }, { operation: 'create_tree', path: 'demo', files: [] }],
-  project_git_review: [{}, { unexpected: true }],
-  project_worktree_inventory: [{}, { unexpected: true }],
-  project_worktree_create: [{}, { path: '../outside', branch: 'user-controlled' }],
-  project_worktree_apply: [{}, { path: '../outside' }],
   agent_plan_update: [{ reason: '工具结果改变后续步骤', steps: [{ id: 'review', kind: 'review', label: '复核', purpose: '按工具回执复核', expectedOutputs: ['复核回执'], dependsOn: [] }] }, { reason: '', steps: [] }],
 };
 
-test('all twenty-six built-in tool schemas convert and validate representative inputs', () => {
-  assert.equal(TOOL_REGISTRY.length, 26);
+test('all twenty-one built-in tool schemas convert and validate representative inputs', () => {
+  assert.equal(TOOL_REGISTRY.length, 21);
   assert.deepEqual(Object.keys(cases).sort(), TOOL_REGISTRY.map((tool) => tool.name).sort());
 
   for (const definition of TOOL_REGISTRY) {

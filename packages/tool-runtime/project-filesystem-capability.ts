@@ -50,7 +50,6 @@ export async function executeProjectFilesystemCapability(input: {
   signal: AbortSignal;
   port?: AgentProjectFilesystemPort;
   directory?: string;
-  authorizationRoot?: string;
   authorizeFullAccessProjectWrite?: () => Promise<boolean>;
 }) {
   const request = parseRequest(input.args);
@@ -70,7 +69,6 @@ export async function executeProjectFilesystemCapability(input: {
     const result = await input.port.execute({
       directory: input.directory,
       request,
-      ...(input.authorizationRoot ? { authorizationRoot: input.authorizationRoot } : {}),
       ...(writeAuthorization ? { writeAuthorization } : {}),
       signal: input.signal,
     });

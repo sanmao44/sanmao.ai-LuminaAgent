@@ -33,7 +33,6 @@ try {
     { createProjectTerminalSupervisorServer },
     runtime,
     { ensurePythonToolchain },
-    { ensureBunToolchain },
     { ensureGoToolchain },
     { ensureDotnetToolchain },
     { ensureJavaToolchain },
@@ -42,7 +41,6 @@ try {
     import('../lib/agent/project-terminal-supervisor.ts'),
     import('@microsoft/mxc-sdk/v1'),
     import('../lib/agent/python-toolchain-runtime.ts'),
-    import('../lib/agent/bun-toolchain-runtime.ts'),
     import('../lib/agent/go-toolchain-runtime.ts'),
     import('../lib/agent/dotnet-toolchain-runtime.ts'),
     import('../lib/agent/java-toolchain-runtime.ts'),
@@ -64,15 +62,6 @@ try {
           signal: options.signal,
           dataDir: dataDirectory,
           ...(setup.requestedMinor ? { requestedMinor: setup.requestedMinor } : {}),
-          onProgress: report,
-        });
-        return { rootDirectory: result.rootDirectory };
-      }
-      if (setup.kind === 'bun') {
-        const result = await ensureBunToolchain({
-          signal: options.signal,
-          dataDir: dataDirectory,
-          ...(setup.version ? { requestedVersion: setup.version } : {}),
           onProgress: report,
         });
         return { rootDirectory: result.rootDirectory };

@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,49 +40,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-function createWorktreeRecoveryProject(t) {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-worktree-recovery-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(path.join(directory, 'index.js'), 'export const original = true;\n');
-  execFileSync('git', ['init', '--quiet'], { cwd: directory, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'SANMAO Test'], { cwd: directory, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'sanmao-test@example.invalid'], { cwd: directory, stdio: 'ignore' });
-  execFileSync('git', ['add', '--', 'index.js'], { cwd: directory, stdio: 'ignore' });
-  execFileSync('git', ['commit', '--quiet', '-m', 'fixture'], { cwd: directory, stdio: 'ignore' });
-  return directory;
-}
-
-function worktreeRecoveryTerminal(projectDirectory, requests) {
-  return {
-    listAuthorizedRoots: () => [projectDirectory],
-    validateDirectory(directory, roots) {
-      const resolved = path.resolve(directory);
-      const relative = path.relative(projectDirectory, resolved);
-      const withinRoot = relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
-      return roots.includes(projectDirectory) && withinRoot && existsSync(resolved)
-        ? { ok: true, directory: resolved }
-        : { ok: false, directory: resolved };
-    },
-    async snapshotWorkspace(directory) {
-      return { version: 1, directoryKey: createHash('sha256').update(path.resolve(directory)).digest('hex'), complete: true, files: [] };
-    },
-    async run(request, options) {
-      requests.push(request);
-      const result = spawnSync(request.command, {
-        cwd: request.directory, shell: true, encoding: 'utf8', timeout: 20_000,
-        maxBuffer: 1024 * 1024, windowsHide: true,
-      });
-      return {
-        command: request.command, directory: request.directory, exitCode: result.status,
-        stdout: typeof result.stdout === 'string' ? result.stdout : '',
-        stderr: typeof result.stderr === 'string' ? result.stderr : '', durationMs: 1,
-        timedOut: result.error?.code === 'ETIMEDOUT', cancelled: options?.signal?.aborted === true,
-        outputTruncated: false,
-      };
-    },
-  };
-}
-
 async function waitForSnapshot(reader, ownerId, runId, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -111,10 +65,6 @@ async function reconcileAtVirtualTime(timestamp, invoker) {
 const recoveryCore = requireTs('./packages/agent-core/assistant-run-recovery');
 const makeRecoveryReceipt = recoveryCore.createAgentAssistantToolRecoveryReceipt;
 const providerRecoveryCore = requireTs('./packages/model-runtime/provider-recovery');
-const { createToolExecutionAdapter } = requireTs('./packages/tool-runtime/adapter');
-const { executeProjectWorktreeCreateCapability } = requireTs('./packages/tool-runtime/project-worktree-create-capability');
-const { projectWorktreeInfrastructure } = requireTs('./lib/agent/project-worktree-infrastructure');
-const { projectTerminalTool } = requireTs('./lib/tools/terminal');
 
 test('provider continuation recovery rejects quota errors and bounds Retry-After hints', () => {
   assert.equal(providerRecoveryCore.isSafeTransientModelFailure({
@@ -182,52 +132,6 @@ test('project recovery receipt classification binds an exact readback and blocks
   assert.equal(recoveryCore.readAgentAssistantProjectReadbackTarget({ kind: 'filesystem', path: '../outside', operation: 'read', sequence: 2 }), undefined);
 });
 
-test('worktree receipt keeps only a validated project-relative identity and supports safe resume classification', () => {
-  const identity = {
-    relativePath: '.sanmao-agent-worktrees/agent-0123456789abcdef0123',
-    branch: 'sanmao/agent-0123456789abcdef0123',
-    baseCommit: 'a'.repeat(40),
-  };
-  const receipt = makeRecoveryReceipt({
-    callId: 'worktree-create-1', toolName: 'project_worktree_create', inputDigest: 'a'.repeat(64),
-    outputDigest: 'b'.repeat(64), outcome: 'completed', replay: 'manual',
-    projectResult: { kind: 'worktree', ok: true, ...identity, directory: 'C:\\private\\project' },
-  });
-  assert.deepEqual(receipt?.projectResult, { kind: 'worktree', ok: true, ...identity });
-  assert.equal(recoveryCore.isAgentLocalRecoveryReceipt(receipt), true);
-  assert.equal(makeRecoveryReceipt({
-    callId: 'worktree-create-invalid', toolName: 'project_worktree_create', inputDigest: 'c'.repeat(64),
-    outputDigest: 'd'.repeat(64), outcome: 'completed', replay: 'manual',
-    projectResult: { kind: 'worktree', ok: true, ...identity, baseCommit: 'a'.repeat(12) + '; whoami' },
-  }), undefined);
-});
-
-test('a successful worktree apply receipt survives recovery validation without replaying the write', () => {
-  const identity = {
-    relativePath: '.sanmao-agent-worktrees/agent-0123456789abcdef0123',
-    branch: 'sanmao/agent-0123456789abcdef0123',
-    baseCommit: 'a'.repeat(40),
-  };
-  const receipt = makeRecoveryReceipt({
-    callId: 'worktree-apply-recovery-1', toolName: 'project_worktree_apply',
-    inputDigest: '4'.repeat(64), mutationDigest: '5'.repeat(64), outputDigest: '6'.repeat(64),
-    outcome: 'completed', replay: 'manual',
-    projectResult: { kind: 'worktree-apply', ok: true, applied: true, alreadyApplied: false,
-      changedFiles: 3, added: 1, modified: 1, deleted: 1, identity },
-  });
-  assert.ok(receipt);
-  assert.equal(recoveryCore.isAgentLocalRecoveryReceipt(receipt), true);
-  assert.deepEqual(receipt.projectResult.identity, identity);
-  assert.deepEqual(recoveryCore.agentRecoveryMutationFingerprint(receipt), undefined,
-    'a completed apply is retained as a result and is never automatically replayed');
-  assert.equal(makeRecoveryReceipt({
-    callId: 'worktree-apply-invalid-counts', toolName: 'project_worktree_apply',
-    inputDigest: '7'.repeat(64), outputDigest: '8'.repeat(64), outcome: 'completed', replay: 'manual',
-    projectResult: { kind: 'worktree-apply', ok: true, applied: true, alreadyApplied: false,
-      changedFiles: 3, added: 2, modified: 1, deleted: 1, identity },
-  }), undefined, 'inconsistent changed-file counts cannot become recovery evidence');
-});
-
 test('managed project receipts survive restart as private continuation context', async (t) => {
   const runId = 'recovery-project-receipt-private-04';
   const hold = deferred();
@@ -273,151 +177,6 @@ test('managed project receipts survive restart as private continuation context',
 
   hold.resolve();
   await new Promise((resolve) => setTimeout(resolve, 100));
-});
-
-test('AgentRun worktree identity and fail-closed marker survive process restart', async (t) => {
-  const runId = 'recovery-worktree-private-01';
-  const hold = deferred();
-  t.after(() => hold.resolve());
-  const identity = {
-    relativePath: '.sanmao-agent-worktrees/agent-0123456789abcdef0123',
-    branch: 'sanmao/agent-0123456789abcdef0123',
-    baseCommit: 'a'.repeat(40),
-  };
-  const receipt = {
-    callId: 'worktree-create-recovery-1', toolName: 'project_worktree_create', inputDigest: '2'.repeat(64),
-    outputDigest: '3'.repeat(64), outcome: 'completed', replay: 'manual',
-    projectResult: { kind: 'worktree', ok: true, ...identity },
-  };
-  await startAgentAssistantRun({ body: {
-    managedRun: true, runId, interactionMode: 'work', projectDirectory: '/workspace/sanmao-project',
-    messages: [{ role: 'user', content: '在独立 worktree 中完成项目修改。' }],
-  }, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
-    await execution.checkpoint({ completedToolCall: true, projectWorktreeIdentity: identity, toolReceipt: receipt, checkpoint: {
-      phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
-      inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest, outcome: 'completed', replay: 'manual',
-    } });
-    await hold.promise;
-    return { kind: 'json', body: { ok: true } };
-  });
-
-  await waitForSnapshot(readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.checkpoint?.toolName === 'project_worktree_create');
-  const restartedRuns = await restartRunModule(runId);
-  const interrupted = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
-  assert.equal(interrupted.run.recovery, 'safe_to_continue');
-  let recoveredContext;
-  const resumed = await restartedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
-    recoveredContext = input.body.agentRecovery;
-    return { kind: 'json', body: { ok: true, resumed: true } };
-  });
-  assert.equal(resumed.ok, true, JSON.stringify(resumed));
-  await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
-  assert.deepEqual(recoveredContext.projectWorktree, identity);
-  assert.equal(recoveredContext.projectWorktreeResumeRequired, true);
-  assert.equal(recoveredContext.toolReceipts[0].projectResult.kind, 'worktree');
-  hold.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 100));
-});
-
-test('a restarted AgentRun revalidates the real Git worktree before its terminal write', async (t) => {
-  const projectDirectory = createWorktreeRecoveryProject(t);
-  const runId = 'recovery-worktree-terminal-e2e-01';
-  const requests = [];
-  const checkpointPath = path.join(dataDir, `sanmao-${runId}-checkpoint`);
-  const readyPath = path.join(dataDir, `sanmao-${runId}-ready`);
-  t.after(() => {
-    rmSync(checkpointPath, { force: true });
-    rmSync(readyPath, { force: true });
-  });
-  const terminal = worktreeRecoveryTerminal(projectDirectory, requests);
-  const created = await executeProjectWorktreeCreateCapability({
-    call: { id: 'initial-worktree-create', function: { name: 'project_worktree_create', arguments: '{}' } },
-    signal: new AbortController().signal, port: terminal, directory: projectDirectory,
-    runId, worktree: projectWorktreeInfrastructure,
-  });
-  assert.equal(created.result.ok, true, JSON.stringify(created.result));
-
-  const child = spawn(process.execPath, [
-    path.join(process.cwd(), 'tests', 'agent-worktree-crash-child.mjs'),
-    runId, owner, projectDirectory, JSON.stringify(created.worktreeIdentity), checkpointPath, readyPath,
-  ], { cwd: process.cwd(), env: process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let childOutput = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk) => { childOutput += chunk; });
-  child.stderr.setEncoding('utf8').on('data', (chunk) => { childOutput += chunk; });
-  const childExit = new Promise((resolve) => {
-    child.once('error', (error) => resolve({ error }));
-    child.once('exit', (code, signal) => resolve({ code, signal }));
-  });
-  let exitedBeforeCrash;
-  const readyDeadline = Date.now() + 20_000;
-  while (Date.now() < readyDeadline) {
-    if (existsSync(readyPath) && readFileSync(readyPath, 'utf8') === 'child-agentrun-running-after-checkpoint') break;
-    const outcome = await Promise.race([
-      childExit.then((exit) => ({ exit })),
-      new Promise((resolve) => setTimeout(() => resolve(null), 10)),
-    ]);
-    if (outcome) {
-      exitedBeforeCrash = outcome.exit;
-      break;
-    }
-  }
-  if (!existsSync(readyPath) || readFileSync(readyPath, 'utf8') !== 'child-agentrun-running-after-checkpoint') {
-    if (!exitedBeforeCrash) {
-      child.kill();
-      exitedBeforeCrash = await childExit;
-    }
-    assert.fail(`child never reached its persisted in-flight checkpoint (${JSON.stringify(exitedBeforeCrash)}): ${childOutput}`);
-  }
-  assert.equal(child.kill(), true, 'the independent service process must still be running after checkpoint persistence');
-  const forcedExit = await childExit;
-  assert.equal(forcedExit.error, undefined, forcedExit.error?.message);
-  assert.ok(forcedExit.signal || forcedExit.code !== 0, 'the original AgentRun process must terminate abruptly, not settle successfully');
-  assert.equal(readFileSync(checkpointPath, 'utf8'), 'durable-checkpoint-confirmed');
-  assert.equal(readFileSync(readyPath, 'utf8'), 'child-agentrun-running-after-checkpoint');
-
-  const restartedRuns = await restartRunModule(runId);
-  await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'interrupted');
-  let terminalResult;
-  const resumed = await restartedRuns.resumeInterruptedAgentAssistantRun(owner, runId, async (input) => {
-    const recovery = input.body.agentRecovery;
-    assert.equal(recovery.projectWorktreeResumeRequired, true);
-    assert.deepEqual(recovery.projectWorktree, created.worktreeIdentity);
-    const reservation = projectWorktreeInfrastructure.reserve(runId, projectDirectory);
-    const execute = createToolExecutionAdapter({
-      state: {
-        generatedFiles: [], mcpToolCallCount: 0, mcpTurnBudget: 0, usedMcpTools: [], browserUses: [],
-        browserRecoveryNeeded: false, generated: [], browserDownloadCount: 0, stalledMcpReason: '',
-        batchItems: [], generations: [], recentPageText: '', skillToolCalls: 0, skillInstalls: 0,
-        generatedArtifactCount: 0, usedSkills: [],
-      },
-      toolExecutionKind: (name) => name === projectTerminalTool.name ? 'command' : null,
-      mcpTools: [], reportToolProgress: () => {}, agentToolProgress: () => null,
-      requestController: new AbortController(), normalizeGeneratedFile: () => null,
-      skillContext: {}, skillInstaller: { kind: 'agent', name: 'test', detail: 'test' },
-      parseToolArguments: (raw) => JSON.parse(raw || '{}'), mcpPorts: {}, imagePorts: {}, artifactInfrastructure: {},
-      validateCanvasPatch: () => ({ ok: true }), agentRunId: runId, executionPublicState: { settings: {} },
-      projectTerminal: terminal, projectWorktree: projectWorktreeInfrastructure,
-      projectTerminalDirectory: projectDirectory, projectWorktreeResumeRequired: recovery.projectWorktreeResumeRequired === true,
-      projectWorktreeResumeIdentity: recovery.projectWorktree,
-      projectWorktreeResumeDirectory: reservation.targetDirectory,
-    });
-    const command = `node -e "require('fs').writeFileSync('resume-marker.txt', 'resumed')"`;
-    const call = { id: 'terminal-after-restart', function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command }) } };
-    const policy = { allowed: true, reason: 'integration fixture', name: projectTerminalTool.name,
-      source: 'native', permissions: projectTerminalTool.permissions, tool: projectTerminalTool };
-    const output = await execute({ call, policy, args: { command } });
-    terminalResult = JSON.parse(output.results[0].content);
-    return { kind: 'json', body: { ok: terminalResult.ok } };
-  });
-  assert.equal(resumed.ok, true, JSON.stringify(resumed));
-  await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId, (snapshot) => snapshot?.run?.state === 'succeeded');
-
-  const resumedDirectory = created.workingDirectory;
-  assert.equal(terminalResult.ok, true, JSON.stringify(terminalResult));
-  assert.equal(requests.at(-1).directory, resumedDirectory, 'the write command must follow worktree revalidation');
-  assert.equal(existsSync(path.join(resumedDirectory, 'resume-marker.txt')), true);
-  assert.equal(existsSync(path.join(projectDirectory, 'resume-marker.txt')), false, 'the main checkout must remain untouched');
-  assert.ok(requests.some((request) => request.directory === resumedDirectory && request.command.includes('merge-base --is-ancestor')));
 });
 
 test('confirmed transient model continuation failures resume from the saved read receipt and can be cancelled', async () => {
@@ -799,89 +558,6 @@ test('future retry windows do not occupy the reconciler page ahead of ready work
   const completed = await waitForSnapshot(readAgentAssistantRun, owner, readyRunId,
     (snapshot) => snapshot?.run?.state === 'succeeded');
   assert.equal(completed.result.message, '后台恢复已继续。');
-});
-
-test('exhausted automatic resume checkpoints do not occupy the reconciler page ahead of ready work', async (t) => {
-  const templateRunId = 'recovery-exhausted-page-template-01';
-  const readyRunId = 'recovery-ready-after-exhausted-01';
-  const hold = deferred();
-  t.after(async () => {
-    hold.resolve();
-    await waitForSnapshot(readAgentAssistantRun, owner, templateRunId, (snapshot) => snapshot?.run?.state === 'succeeded');
-  });
-  await startAgentAssistantRun({
-    body: { messages: [{ role: 'user', content: '保留一个用于恢复页验收的文本任务。' }] },
-    signal: new AbortController().signal,
-  }, templateRunId, owner, async () => {
-    await hold.promise;
-    return { kind: 'json', body: { ok: true, message: '模板任务已收尾。' } };
-  });
-  await waitForSnapshot(readAgentAssistantRun, owner, templateRunId, (snapshot) => snapshot?.run?.state === 'running');
-
-  const sourceRecords = JSON.parse(readFileSync(path.join(dataDir, 'agent-assistant-runs.json'), 'utf8'));
-  const template = sourceRecords.find((record) => record.runId === templateRunId);
-  assert.ok(template?.inputSnapshot);
-  const ownerDigest = createHash('sha256').update(owner).digest('hex');
-  const makeInterruptedRecord = (runId, exhausted) => {
-    const id = createHash('sha256').update(ownerDigest).update('\0').update(runId).digest('hex');
-    return {
-      ...structuredClone(template),
-      id,
-      idempotencyKey: id,
-      runId,
-      instanceId: `crashed-${runId}`,
-      state: 'interrupted',
-      executionGeneration: 2,
-      leaseExpiresAt: new Date(Date.now() - 120_000).toISOString(),
-      backgroundResumeEligible: true,
-      recovery: 'safe_to_continue',
-      checkpoint: undefined,
-      completedToolCalls: 0,
-      requestReplaySafe: true,
-      automaticResumeCheckpointSequence: exhausted ? 0 : undefined,
-      automaticResumeAttempts: exhausted ? 1 : undefined,
-      continuationRecovery: undefined,
-      savedMcpJob: undefined,
-      projectRetest: undefined,
-      savedImageDelivery: undefined,
-      inputRequest: undefined,
-      recoveryInputRequest: undefined,
-      result: undefined,
-      inputSnapshot: {
-        ...structuredClone(template.inputSnapshot),
-        messages: [{ role: 'user', content: `从原始文本安全继续 ${runId}` }],
-      },
-    };
-  };
-  const exhaustedRecords = Array.from({ length: 24 }, (_, index) =>
-    makeInterruptedRecord(`recovery-exhausted-page-${String(index).padStart(2, '0')}`, true));
-  const readyRecord = makeInterruptedRecord(readyRunId, false);
-  const restartDataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-recovery-page-'));
-  try {
-    writeFileSync(path.join(restartDataDir, 'agent-assistant-runs.json'), `${JSON.stringify([...exhaustedRecords, readyRecord], null, 2)}\n`);
-    const previousDataDir = process.env.SANMAO_DATA_DIR;
-    process.env.SANMAO_DATA_DIR = restartDataDir;
-    let restartedRuns;
-    try { restartedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs'); }
-    finally {
-      if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
-      else process.env.SANMAO_DATA_DIR = previousDataDir;
-    }
-
-    let resumedCalls = 0;
-    const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
-      resumedCalls += 1;
-      assert.match(input.body.messages.at(-1).content, new RegExp(readyRunId));
-      return { kind: 'json', body: { ok: true, message: '排在耗尽记录之后的任务已恢复。' } };
-    });
-    assert.deepEqual(reconciled, { considered: 1, interrupted: 1, resumed: 1, skipped: 0, failed: 0 });
-    const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, readyRunId,
-      (snapshot) => snapshot?.run?.state === 'succeeded');
-    assert.equal(resumedCalls, 1);
-    assert.equal(completed.result.message, '排在耗尽记录之后的任务已恢复。');
-  } finally {
-    await rm(restartDataDir, { recursive: true, force: true, maxRetries: 8 });
-  }
 });
 
 test('quota exhaustion is terminal and does not schedule an automatic retry', async () => {

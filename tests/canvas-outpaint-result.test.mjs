@@ -156,11 +156,8 @@ test("outpaint aspect is reduced or bounded without materially changing the canv
   }
 });
 
-test("outpaint keeps the source core exact and feathers only a narrow band at all four edges", async (t) => {
+test("outpaint copies the original rectangle back unchanged", async (t) => {
   const fixture = harness(t);
-  assert.equal(fixture.operations.canvasOutpaintFeatherWidth(originalRect), 14);
-  assert.equal(fixture.operations.canvasOutpaintFeatherWidth({ x: 0, y: 0, width: 128, height: 128 }), 3);
-  assert.equal(fixture.operations.canvasOutpaintFeatherWidth({ x: 0, y: 0, width: 8, height: 8 }), 1);
   const result = await fixture.operations.compositeCanvasOutpaintResult(
     "/padded.png", "/generated.png", outpaintOperation(),
   );
@@ -178,40 +175,11 @@ test("outpaint keeps the source core exact and feathers only a narrow band at al
   assert.deepEqual(calls[2], {
     kind: "draw",
     image: fixture.images.get("/padded.png"),
-    args: [214, 114, 972, 672, 214, 114, 972, 672],
+    args: [200, 100, 1000, 700, 200, 100, 1000, 700],
     smoothing: false,
     composite: "source-over",
   });
-
-  const expectedTiles = [
-    { x: 214, y: 100, width: 972, height: 14, gradients: [[0, 0, 0, 14]] },
-    { x: 214, y: 786, width: 972, height: 14, gradients: [[0, 14, 0, 0]] },
-    { x: 200, y: 114, width: 14, height: 672, gradients: [[0, 0, 14, 0]] },
-    { x: 1186, y: 114, width: 14, height: 672, gradients: [[14, 0, 0, 0]] },
-    { x: 200, y: 100, width: 14, height: 14, gradients: [[0, 0, 14, 0], [0, 0, 0, 14]] },
-    { x: 1186, y: 100, width: 14, height: 14, gradients: [[14, 0, 0, 0], [0, 0, 0, 14]] },
-    { x: 200, y: 786, width: 14, height: 14, gradients: [[0, 0, 14, 0], [0, 14, 0, 0]] },
-    { x: 1186, y: 786, width: 14, height: 14, gradients: [[14, 0, 0, 0], [0, 14, 0, 0]] },
-  ];
-  assert.equal(fixture.canvases.length, expectedTiles.length + 1);
-  for (const [index, expected] of expectedTiles.entries()) {
-    const tile = fixture.canvases[index + 1];
-    assert.deepEqual([tile.canvas.width, tile.canvas.height], [expected.width, expected.height]);
-    const sourceDraw = tile.calls.find((call) => call.kind === "draw");
-    assert.equal(sourceDraw.image, fixture.images.get("/padded.png"));
-    assert.deepEqual(sourceDraw.args, [expected.x, expected.y, expected.width, expected.height, 0, 0, expected.width, expected.height]);
-    const masks = tile.calls.filter((call) => call.kind === "fill");
-    assert.equal(masks.length, expected.gradients.length);
-    assert.ok(masks.every((mask) => mask.composite === "destination-in"));
-    for (const [maskIndex, mask] of masks.entries()) {
-      assert.deepEqual(mask.args, [0, 0, expected.width, expected.height]);
-      assert.deepEqual(mask.color.coordinates, expected.gradients[maskIndex]);
-      assert.deepEqual(mask.color.stops, [
-        { offset: 0, color: "rgba(255,255,255,0)" },
-        { offset: 1, color: "rgba(255,255,255,1)" },
-      ]);
-    }
-  }
+  assert.equal(fixture.canvases.length, 1);
   assert.equal(calls.at(-1).kind, "export");
   assert.equal(calls.at(-1).type, "image/png");
 });
@@ -253,12 +221,12 @@ test("outpaint finalization shares one saved image across concurrent HTTP and re
     await saved;
     return "/protected.png";
   });
-  const node = resultNode(outpaintOperation({ params: { left: 200, top: 100, right: 300, bottom: 200, maskedOutpaint: false } }));
+  const node = resultNode(outpaintOperation());
   const first = finalize(documentWithSource(), node, ["/generated.png"]);
   const second = finalize(documentWithSource(), node, ["/generated.png"]);
   await started;
   assert.equal(saveCount, 1);
-  assert.equal(fixture.canvases.length, 9);
+  assert.equal(fixture.canvases.length, 1);
   releaseSave();
   assert.deepEqual(await Promise.all([first, second]), [["/protected.png"], ["/protected.png"]]);
   assert.deepEqual(await finalize(documentWithSource(), node, ["/generated.png"]), ["/protected.png"]);
@@ -281,7 +249,9 @@ test("legacy masked outpaint results are not composited a second time", async (t
   assert.deepEqual(await finalize(documentWithSource(), node, ["/generated.png"]), ["/generated.png"]);
   assert.deepEqual(fixture.loaded, []);
   assert.equal(saves, 0);
-});test("outpaint recovery uses its immutable padded canvas URL after source nodes are removed", async (t) => {
+});
+
+test("outpaint recovery uses its immutable padded canvas URL after source nodes are removed", async (t) => {
   const fixture = harness(t, { "/immutable.png": { naturalWidth: 1500, naturalHeight: 1000 } });
   let saves = 0;
   const finalize = fixture.operations.createCanvasOutpaintFinalizer(async () => {
@@ -329,5 +299,5 @@ test("outpaint finalization retries saving after failure instead of caching a re
   await assert.rejects(finalize(documentWithSource(), resultNode(), ["/generated.png"]), /Disk unavailable/);
   assert.deepEqual(await finalize(documentWithSource(), resultNode(), ["/generated.png"]), ["/retried.png"]);
   assert.equal(saves, 2);
-  assert.equal(fixture.canvases.length, 18);
+  assert.equal(fixture.canvases.length, 2);
 });

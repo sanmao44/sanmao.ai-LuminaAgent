@@ -86,33 +86,10 @@ export function isAdminRequest(request: Request) {
   try { return timingSafeEqual(Buffer.from(actual), Buffer.from(expected)); } catch { return false; }
 }
 
-function isSameOriginBrowserRequest(request: Request) {
-  const isMarkedSameOrigin = String(request.headers.get('sec-fetch-site') || '').trim().toLowerCase() === 'same-origin';
-  const origin = request.headers.get('origin');
-  if (!origin || origin === 'null') return isMarkedSameOrigin;
-  try {
-    const source = new URL(origin);
-    if (source.protocol !== 'http:' && source.protocol !== 'https:') return false;
-    const requestUrl = new URL(request.url);
-    const forwardedProtocol = String(request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
-    const protocol = forwardedProtocol ? `${forwardedProtocol.replace(/:$/, '')}:` : requestUrl.protocol;
-    if (protocol !== 'http:' && protocol !== 'https:') return false;
-    const forwardedHost = String(request.headers.get('x-forwarded-host') || '').split(',')[0].trim();
-    const requestHost = forwardedHost || String(request.headers.get('host') || '').trim() || requestUrl.host;
-    const targetHost = new URL(`${protocol}//${requestHost}`).host;
-    return source.protocol === protocol && source.host.toLowerCase() === targetHost.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
 export function isTrustedAppRequest(request: Request) {
   // 这里也要先拦跨站：回环地址判断只看请求 URL，别的网页照样能构造出回环请求。
   if (isCrossSiteBrowserRequest(request)) return false;
-  // LAN clients may use ordinary app APIs from this app's same-origin page; admin-only routes remain protected by isAdminRequest.
-  return isLoopbackRequest(request)
-    || (networkMode() === 'lan' && isSameOriginBrowserRequest(request))
-    || isAdminRequest(request);
+  return isLoopbackRequest(request) || isAdminRequest(request);
 }
 
 /** Host-operated capabilities are available locally, or to authenticated admins in LAN mode. */

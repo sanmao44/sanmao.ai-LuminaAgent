@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { strToU8, zipSync } from 'fflate';
 import test, { afterEach } from 'node:test';
 import ts from 'typescript';
 import { validateUpdateManifest, validSha256 } from '../scripts/validate-update-manifest.mjs';
@@ -32,37 +31,14 @@ async function loadTs(fileUrl, replacements = []) {
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 }
 
-const updatePackage = await loadTs(new URL('../lib/update-package.ts', import.meta.url));
-
 const update = await loadTs(new URL('../lib/update.ts', import.meta.url), [
   ["import packageInfo from '../package.json';", "const packageInfo = { version: '0.7.0' };"],
 ]);
 const local = await loadTs(new URL('../lib/local-update.ts', import.meta.url), [
-  ["import { missingUpdateArchiveFiles } from '@/lib/update-package';", 'const missingUpdateArchiveFiles = () => [];'],
   ["import type { UpdateStatus } from '@/lib/update';", ''],
   ["import {\n  acquireRuntimeOperationLock,\n  beginRuntimeDrain,\n  cancelRuntimeDrain,\n  operationLockMatches,\n  removeOwnedRuntimeOperationLock,\n} from '@/lib/runtime-operation';", "const acquireRuntimeOperationLock = async () => ({ token: 'test' }); const beginRuntimeDrain = async () => ({ activeRequests: 0 }); const cancelRuntimeDrain = async () => {}; const operationLockMatches = async () => true; const removeOwnedRuntimeOperationLock = async () => true;"],
   ["import { resolveLocalDataDir } from '@/lib/data-paths';", "const resolveLocalDataDir = (cwd = process.cwd()) => process.env.SANMAO_DATA_DIR || join(cwd, '.data');"],
 ]);
-
-test('update archive validation catches missing files without extracting the archive', () => {
-  const archive = zipSync({
-    'package.json': strToU8(JSON.stringify({ version: '0.7.114' })),
-    'scripts/update-required-files.json': strToU8('{}'),
-  });
-  assert.deepEqual(
-    updatePackage.missingUpdateArchiveFiles(archive, ['package.json', 'app/agent-orb.css']),
-    ['app/agent-orb.css'],
-    'legacy packages do not require a manifest before checking the real startup files',
-  );
-  const legacyArchive = zipSync({
-    'package.json': strToU8(JSON.stringify({ version: '0.7.114' })),
-  });
-  assert.deepEqual(
-    updatePackage.missingUpdateArchiveFiles(legacyArchive, ['scripts/update-required-files.json']),
-    ['scripts/update-required-files.json'],
-  );
-  assert.throws(() => updatePackage.missingUpdateArchiveFiles(new Uint8Array([0, 1, 2]), ['package.json']), /ZIP 目录无效/);
-});
 
 test('completed progress is stale after the app reaches the recorded version', () => {
   assert.equal(local.isCompletedUpdateProgressStale({ stage: 'completed', version: '0.7.0' }, '0.7.2'), true);
@@ -112,11 +88,7 @@ test('update archives remain the single source of installed updater code', async
   assert.match(windowsUpdaterCore, /RedirectStandardError \$launcherStderrPath/);
   assert.match(windowsUpdaterCore, /-ArgumentList \$launcherArguments/);
   assert.doesNotMatch(windowsUpdaterCore, /\$launcherCommand =/);
-  assert.match(windowsUpdaterCore, /AddMinutes\(30\)/);
-  assert.match(windowsUpdaterCore, /update-required-files\.json/);
-  assert.match(windowsUpdaterCore, /旧版本备份已保留/);
-  assert.match(localUpdate, /missingUpdateArchiveFiles/);
-  assert.match(unixUpdater, /update-required-files\.json/);
+  assert.match(windowsUpdaterCore, /AddSeconds\(600\)/);
   assert.match(windowsUpdaterCore, /Write-UpdateProgress 'starting'/);
   assert.match(unixUpdater, /! -name \.agents/);
   assert.match(unixUpdater, /resolve_provider_config_dir/);
@@ -365,84 +337,6 @@ test('package download falls back to the next source and still checks SHA-256', 
     assert.equal(result.bytes, body.length);
     assert.equal(result.sha256, sha256);
     assert.ok(attempts.length >= 2);
-  } finally {
-    globalThis.fetch = originalFetch;
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test('package download keeps a slow stream alive while bytes continue arriving', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sanmao-update-test-'));
-  const destination = join(directory, 'app.zip');
-  const chunks = Array.from({ length: 4 }, () => Buffer.from('slow'));
-  const body = Buffer.concat(chunks).toString();
-  const sha256 = createHash('sha256').update(body).digest('hex');
-
-  globalThis.fetch = async (_url, init) => new Response(new ReadableStream({
-    async start(controller) {
-      for (const chunk of chunks) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        if (init.signal.aborted) {
-          controller.error(init.signal.reason);
-          return;
-        }
-        controller.enqueue(chunk);
-      }
-      controller.close();
-    },
-  }), { status: 200, headers: { 'content-length': String(body.length) } });
-
-  try {
-    const result = await local.downloadFromSources(
-      ['https://mirror.example.com/app.zip'],
-      destination,
-      sha256,
-      () => {},
-      undefined,
-      new Set(),
-      { officialMs: 250, mirrorMs: 250, idleMs: 25, totalMs: 500 },
-    );
-    assert.equal(result.bytes, body.length);
-    assert.equal(result.sha256, sha256);
-  } finally {
-    globalThis.fetch = originalFetch;
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test('package download skips a stalled source and falls back without retrying it', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sanmao-update-test-'));
-  const destination = join(directory, 'app.zip');
-  const body = 'fallback-package-body';
-  const sha256 = createHash('sha256').update(body).digest('hex');
-  const calls = [];
-
-  globalThis.fetch = async (url, init) => {
-    const value = String(url);
-    calls.push(value);
-    if (value === 'https://stalled.example.com/app.zip') {
-      return new Response(new ReadableStream({
-        start(controller) {
-          init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
-        },
-      }), { status: 200 });
-    }
-    return new Response(body, { status: 200, headers: { 'content-length': String(body.length) } });
-  };
-
-  try {
-    const result = await local.downloadFromSources(
-      ['https://stalled.example.com/app.zip', 'https://mirror.example.com/app.zip'],
-      destination,
-      sha256,
-      () => {},
-      undefined,
-      new Set(),
-      { officialMs: 100, mirrorMs: 100, idleMs: 20, totalMs: 500 },
-    );
-    assert.equal(result.bytes, body.length);
-    assert.equal(result.sha256, sha256);
-    assert.deepEqual(calls, ['https://stalled.example.com/app.zip', 'https://mirror.example.com/app.zip']);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(directory, { recursive: true, force: true });

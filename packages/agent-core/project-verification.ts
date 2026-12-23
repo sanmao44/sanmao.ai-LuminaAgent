@@ -144,12 +144,7 @@ export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
   for (const [kind, pattern] of Object.entries(checks)) {
     if (pattern.test(active) && !result.some(item => item.kind === kind)) result.push({ kind: kind as Check });
   }
-  const fileArtifactOnly = /(?:创建|写入|保存|落盘|生成|新增|编辑|修改|移动|复制|重命名).{0,80}(?:文件夹|文件|目录|文档|文本)|(?:文件夹|文件|目录|文档|文本).{0,80}(?:创建|写入|保存|落盘|生成|新增|编辑|修改|移动|复制|重命名)/iu.test(goal);
-  const codeArtifact = /(?:代码|源码|脚本|程序|应用功能|项目功能|组件|模块|接口|服务端|前端|后端|\bbug\b|\.(?:[cm]?[jt]sx?|py|go|rs|java|cs|cpp|c|h|sh|ps1|json|ya?ml|toml|sql|html|css|scss|vue|svelte)\b)/iu.test(goal);
-  const genericCodeWork = /修复|重构|实现|\b(?:fix|refactor|implement|verify)\b/iu.test(goal)
-    || (!fileArtifactOnly && /修改|编写|编辑|新增|验证|\bmodify\b/iu.test(goal))
-    || (fileArtifactOnly && codeArtifact && /写入|编写|编辑|新增|修改|实现|\b(?:implement|modify)\b/iu.test(goal));
-  if (!result.length && !excluded && genericCodeWork) result.push({ kind: 'verify' });
+  if (!result.length && !excluded && /修复|修改|重构|写入|编写|编辑|新增|实现|验证|\b(?:fix|refactor|implement|modify|verify)\b/iu.test(goal)) result.push({ kind: 'verify' });
   return result;
 }
 

@@ -279,6 +279,32 @@ test('canvas image generation sends the explicit image operation for references'
   }
 });
 
+test('canvas reference generation submits the connected image without an edit mask', async () => {
+  const mocks = withImageCanvas({ width: 1200, height: 800 });
+  try {
+    let request;
+    const reference = 'data:image/png;base64,reference';
+    await withFetch(async (input, options) => {
+      request = { input, options };
+      return jsonResponse({ images: [{ url: '/generated.png' }] });
+    }, () => api.generateCanvasImage({
+      prompt: '填充扩展画布中的白色区域，延续参考图现有画面',
+      model: 'gpt-image-2.6-sunburst',
+      imageOperation: 'reference-generate',
+      references: [{ url: reference, name: '扩图底图' }],
+    }));
+
+    assert.equal(request.input, '/api/generate');
+    const payload = JSON.parse(request.options.body);
+    assert.equal(payload.imageOperation, 'reference-generate');
+    assert.deepEqual(payload.references, [reference]);
+    assert.equal('mask' in payload, false);
+    assert.equal('preservationMask' in payload, false);
+  } finally {
+    mocks.restore();
+  }
+});
+
 test('canvas image generation rejects excess references before sending a request', async () => {
   let requestCount = 0;
   await assert.rejects(
@@ -1515,47 +1541,6 @@ test('canvas inline archiving reports data URLs that remain after partial archiv
   assert.deepEqual(result.remaining, ['data:image/png;base64,MASK==']);
 });
 
-test('canvas save preparation archives remote, layered, and embedded image references', async () => {
-  const requested = [];
-  const nodes = [
-    { data: {
-      kind: 'image',
-      url: 'https://task-cdn.example.com/fresh.png',
-      layerSet: { layers: [{ url: 'https://task-cdn.example.com/layer.png' }] },
-      mask: { sourceImageDataUrl: 'data:image/png;base64,AA==' },
-    } },
-    { data: { kind: 'image', url: '/api/storage/file?name=already-local.png' } },
-    { data: { kind: 'video', url: 'https://task-cdn.example.com/clip.mp4' } },
-  ];
-  const result = await withFetch(async (input, options) => {
-    assert.equal(String(input), '/api/storage/images');
-    const url = JSON.parse(options?.body || '{}').images?.[0]?.url;
-    requested.push(url);
-    return jsonResponse({ ok: true, images: [{ url: `/api/storage/file?name=archived-${requested.length}.png` }] });
-  }, () => api.archiveCanvasNodeMedia(nodes));
-
-  assert.deepEqual(requested, [
-    'https://task-cdn.example.com/fresh.png',
-    'https://task-cdn.example.com/layer.png',
-    'data:image/png;base64,AA==',
-  ]);
-  assert.equal(result.archived.size, 3);
-  assert.deepEqual([...result.archived.values()], [
-    '/api/storage/file?name=archived-1.png',
-    '/api/storage/file?name=archived-2.png',
-    '/api/storage/file?name=archived-3.png',
-  ]);
-  assert.deepEqual(result.remaining, []);
-});
-
-test('canvas save preparation leaves unarchived links detectable after a storage failure', async () => {
-  const remote = 'https://task-cdn.example.com/gone.png';
-  const result = await withFetch(async () => jsonResponse({ error: '图片保存失败' }, 400),
-    () => api.archiveCanvasNodeMedia([{ data: { kind: 'image', url: remote } }]));
-
-  assert.equal(result.archived.size, 0);
-  assert.deepEqual(result.remaining, [remote]);
-});
 test('canvas media archiving includes inline images and temporary remote image addresses', () => {
   const nodes = [
     { data: { kind: 'image', url: 'https://task-cdn.example.com/?url=fresh.png' } },

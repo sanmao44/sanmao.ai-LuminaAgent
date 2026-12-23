@@ -1,4 +1,3 @@
-import { createClientUuid } from './client-id';
 type DirectoryWritePermission = {
   queryPermission?: (options: { mode: 'readwrite' }) => Promise<PermissionState>;
   requestPermission?: (options: { mode: 'readwrite' }) => Promise<PermissionState>;
@@ -39,7 +38,7 @@ export async function saveImagesToDirectory(
   await requireDirectoryWritePermission(handle);
 
   const savedAt = Date.now();
-  const batchId = createClientUuid();
+  const batchId = globalThis.crypto.randomUUID();
   const failures: string[] = [];
   let savedCount = 0;
 

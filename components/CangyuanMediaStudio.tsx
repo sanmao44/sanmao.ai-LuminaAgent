@@ -1,5 +1,4 @@
 'use client';
-import { createClientUuid } from '@/lib/client-id';
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import WorkspaceEmptyArt from "@/components/WorkspaceEmptyArt";
@@ -539,7 +538,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
       }
       const response = await fetch(`/api/cangyuan/${kind === 'music' ? 'music' : '3d'}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': createClientUuid() },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify(input),
         cache: 'no-store',
       });

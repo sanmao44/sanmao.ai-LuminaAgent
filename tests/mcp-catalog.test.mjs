@@ -219,7 +219,7 @@ test('Linux tar.gz runtime install accepts regular directories, preserves execut
     const runtimeRoot = path.join(dataDir, 'mcp', 'computer-use', 'runtime-1.0.1');
     assert.equal(await readFile(path.join(runtimeRoot, 'computer-use'), 'utf8'), 'fake executable');
     assert.equal(await readFile(path.join(runtimeRoot, 'docs', 'README.txt'), 'utf8'), 'runtime docs');
-    if (process.platform !== 'win32') assert.equal((await stat(path.join(runtimeRoot, 'computer-use'))).mode & 0o111, 0o111);
+    if (process.platform !== 'win32') assert.equal((await stat(path.join(runtimeRoot, 'computer-use'))).mode & 0o100, 0o100);
     assert.equal(mcp.isCatalogInstalled(target, { dataDir }), true);
   });
 
@@ -376,102 +376,6 @@ test('启动参数是固定形态：独立 profile、受控输出目录、不开
     // 没探测到浏览器时不硬塞 --browser，让服务端自己报错，而不是悄悄去下一份 Chromium。
     const withoutBrowser = entry.args({ installRoot: 'x', dataDir, browser: null });
     assert.ok(!withoutBrowser.includes('--browser'));
-  });
-});
-
-test('managed Playwright uses its installed Chromium executable inside the isolated browser profile', async () => {
-  await withDataDir(async (dataDir) => {
-    const executablePath = path.join(dataDir, 'browser', 'browsers', 'chromium', process.platform === 'win32' ? 'chrome.exe' : 'chrome');
-    await mkdir(path.dirname(executablePath), { recursive: true });
-    await writeFile(executablePath, 'fake Chromium');
-    mcp.setCatalogEntryBrowserMode('playwright', 'managed', { dataDir });
-    mcp.setCatalogEntryBrowserExecutablePath('playwright', executablePath, { dataDir });
-    const server = mcp.catalogServerConfig(mcp.findCatalogEntry('playwright'), {
-      dataDir, enabled: true, browser: { channel: null }, browserMode: 'managed',
-    });
-    const executableIndex = server.args.indexOf('--executable-path');
-    assert.ok(executableIndex >= 0);
-    assert.equal(server.args[executableIndex + 1], executablePath);
-    assert.ok(server.args.includes('--user-data-dir'));
-    assert.ok(!server.args.includes('--extension'));
-  });
-});
-
-test('managed Playwright starts with the app-managed Chromium executable', async () => {
-  await withDataDir(async (dataDir) => {
-    const executablePath = path.join(dataDir, 'browser', 'browsers', 'chromium', process.platform === 'win32' ? 'chrome.exe' : 'chrome');
-    await mkdir(path.dirname(executablePath), { recursive: true });
-    await writeFile(executablePath, 'fake Chromium');
-    await fakeInstall(dataDir);
-    mcp.setCatalogEntryBrowserMode('playwright', 'managed', { dataDir });
-    mcp.setCatalogEntryBrowserExecutablePath('playwright', executablePath, { dataDir });
-    let serverConfig;
-    await mcp.startCatalogServer('playwright', { dataDir }, {
-      isAvailable: () => true,
-      isInstalled: () => true,
-      listTools: async (config) => { serverConfig = config; return []; },
-    });
-    assert.ok(serverConfig.args.includes('--executable-path'));
-    assert.equal(serverConfig.args[serverConfig.args.indexOf('--executable-path') + 1], executablePath);
-    assert.equal(mcp.catalogEntryEnabled('playwright', { dataDir }), true);
-  });
-});
-
-test('Agent browser runtime installs missing MCP and Chromium before start, but honors an explicit disable', async () => {
-  await withDataDir(async (dataDir) => {
-    const executablePath = path.join(dataDir, 'browser', 'browsers', 'chromium', process.platform === 'win32' ? 'chrome.exe' : 'chrome');
-    const calls = [];
-    const result = await mcp.prepareAgentBrowserRuntime({ dataDir }, {
-      platform: process.platform,
-      isAvailable: () => true,
-      isInstalled: () => false,
-      install: async (id) => { calls.push(['install', id]); },
-      detectBrowser: () => ({ channel: null, path: null }),
-      installBrowser: async () => {
-        await mkdir(path.dirname(executablePath), { recursive: true });
-        await writeFile(executablePath, 'fake Chromium');
-        calls.push(['browser-install']);
-        return executablePath;
-      },
-      start: async (id, options) => {
-        calls.push(['start', id, options.dataDir]);
-        mcp.setCatalogEntryEnabled(id, true, { dataDir: options.dataDir });
-      },
-    });
-    assert.deepEqual(result, { state: 'ready', installedNow: true, browserInstalledNow: true, catalogId: 'playwright' });
-    assert.deepEqual(calls.map((call) => call[0]), ['install', 'browser-install', 'start']);
-    assert.equal(mcp.catalogEntryBrowserMode('playwright', { dataDir }), 'managed');
-    assert.equal(mcp.catalogEntryBrowserExecutablePath('playwright', { dataDir }), executablePath);
-    assert.equal(mcp.catalogEntryEnabled('playwright', { dataDir }), true);
-
-    mcp.setCatalogEntryEnabled('playwright', false, { dataDir });
-    const disabled = await mcp.prepareAgentBrowserRuntime({ dataDir }, {
-      platform: process.platform,
-      isAvailable: () => { throw new Error('disabled browser must not check install availability'); },
-      isInstalled: () => { throw new Error('disabled browser must not install'); },
-      install: async () => { throw new Error('disabled browser must not install'); },
-      start: async () => { throw new Error('disabled browser must not start'); },
-      detectBrowser: () => ({ channel: null, path: null }),
-      installBrowser: async () => { throw new Error('disabled browser must not install Chromium'); },
-    });
-    assert.equal(disabled.state, 'disabled');
-    assert.match(disabled.reason, /MCP 设置中关闭/);
-  });
-});
-
-test('failed implicit browser start clears only its automatic enabled state so a later task can retry', async () => {
-  await withDataDir(async (dataDir) => {
-    await assert.rejects(() => mcp.prepareAgentBrowserRuntime({ dataDir }, {
-      platform: process.platform,
-      isAvailable: () => true,
-      isInstalled: () => true,
-      detectBrowser: () => ({ channel: 'chrome', path: '/fake/chrome' }),
-      start: async (id, options) => {
-        mcp.setCatalogEntryEnabled(id, true, { dataDir: options.dataDir });
-        throw new Error('temporary MCP startup failure');
-      },
-    }), /temporary MCP startup failure/);
-    assert.equal(mcp.readCatalogState({ dataDir }).playwright?.enabled, undefined);
   });
 });
 

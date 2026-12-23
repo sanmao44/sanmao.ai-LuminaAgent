@@ -110,10 +110,6 @@ export type AgentAssistantRunRecoveryContext = {
   executionContext?: AgentExecutionContext;
   /** Private, bounded receipts from completed tools; never returned from the public run status API. */
   toolReceipts?: AgentAssistantToolRecoveryReceipt[];
-  /** Private identity of the AgentRun worktree, cross-checked against its retained tool receipt on resume. */
-  projectWorktree?: import('./project-worktree').AgentProjectWorktreeIdentity;
-  /** Fail closed on resume even if the private identity/receipt was malformed or lost. */
-  projectWorktreeResumeRequired?: true;
   projectMutationFingerprints?: AgentAssistantProjectMutationFingerprint[];
   projectReadbackRequired?: boolean;
   projectReadbackTarget?: AgentAssistantProjectReadbackTarget;

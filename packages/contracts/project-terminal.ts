@@ -5,8 +5,6 @@ export const AGENT_PROJECT_TERMINAL_COMMAND_MAX_LENGTH = 2_048;
 export const AGENT_PROJECT_TERMINAL_EXIT_NONZERO = 'PROJECT_TERMINAL_EXIT_NONZERO';
 const NPM_RESTORE_OPTIONS = 'ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
 const PNPM_RESTORE_OPTIONS = ' -- pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts --ignore-pnpmfile --registry=https://registry.npmjs.org/';
-const BUN_RESTORE_OPTIONS = 'install --frozen-lockfile --ignore-scripts --no-save --no-env-file --registry=https://registry.npmjs.org/';
-export const PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND = 'bun ' + BUN_RESTORE_OPTIONS;
 // Keep the fixed bootstrap payload as data so Contracts has no runtime dependencies.
 const YARN_BOOTSTRAP_SCRIPT_BASE64 = 'Y29uc3QgZnM9cmVxdWlyZSgibm9kZTpmcyIpLHA9cmVxdWlyZSgibm9kZTpwYXRoIiksY3A9cmVxdWlyZSgibm9kZTpjaGlsZF9wcm9jZXNzIik7Y29uc3QgYmluPXByb2Nlc3MuZW52LlBBVEguc3BsaXQocC5kZWxpbWl0ZXIpLm1hcCh4PT5wLnJlc29sdmUoeCwiLi4iLCJjb3JlcGFjayIsImRpc3QiLCJjb3JlcGFjay5qcyIpKS5maW5kKHg9PmZzLmV4aXN0c1N5bmMoeCkpO2lmKCFiaW4pdGhyb3cgRXJyb3IoIlBpbm5lZCBDb3JlcGFjayBlbnRyeXBvaW50IHVuYXZhaWxhYmxlIik7Y29uc3Qgdj1wcm9jZXNzLmFyZ3ZbMV0sY2xhc3NpYz0vXnlhcm5AMVwuL3UudGVzdCh2KSxhcmdzPWNsYXNzaWM/W3YsImluc3RhbGwiLCItLWZyb3plbi1sb2NrZmlsZSIsIi0taWdub3JlLXNjcmlwdHMiLCItLW5vbi1pbnRlcmFjdGl2ZSIsIi0tcmVnaXN0cnk9aHR0cHM6Ly9yZWdpc3RyeS5ucG1qcy5vcmciLCItLWNhY2hlLWZvbGRlcj0iK3Byb2Nlc3MuZW52LllBUk5fQ0FDSEVfRk9MREVSXTpbdiwiaW5zdGFsbCIsIi0taW1tdXRhYmxlIiwiLS1tb2RlPXNraXAtYnVpbGQiXTtjb25zdCByPWNwLnNwYXduU3luYyhwcm9jZXNzLmV4ZWNQYXRoLFtiaW4sLi4uYXJnc10se3N0ZGlvOiJpbmhlcml0In0pO3Byb2Nlc3MuZXhpdENvZGU9ci5zdGF0dXM/PzE7';
 const COREPACK_VERSION = '0.37.0';
@@ -48,19 +46,6 @@ export function isFixedPnpmDependencyRestoreCommand(command: unknown): command i
     && /^npm(?:\.cmd|\.exe)? exec --yes --ignore-scripts --package=pnpm@\d{1,8}\.\d{1,8}\.\d{1,8} -- pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts --ignore-pnpmfile --registry=https:\/\/registry\.npmjs\.org\/$/iu.test(command);
 }
 
-export function projectBunDependencyRestoreCommand(version: string) {
-  return /^\d{1,3}\.\d{1,3}\.\d{1,4}$/u.test(version)
-    ? PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND
-    : undefined;
-}
-
-export function isFixedBunDependencyRestoreCommand(command: unknown): command is string {
-  return command === PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND
-    || command === PROJECT_BUN_DEPENDENCY_RESTORE_COMMAND.replace(/^bun/u, 'bun.exe');
-}
-
-
-
 export function projectYarnDependencyRestoreCommand(version: string, platform: NodeJS.Platform) {
   if (!/^\d{1,8}\.\d{1,8}\.\d{1,8}\+sha(?:224\.[a-f0-9]{56}|512\.[a-f0-9]{128})$/iu.test(version)) return undefined;
   const prefix = platform === 'win32'
@@ -90,7 +75,7 @@ export type AgentProjectFailureKind =
   | 'unknown';
 
 export type AgentProjectDependencyRuntime = 'node' | 'python' | 'go' | 'cargo' | 'dotnet' | 'unknown';
-export type AgentProjectPackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+export type AgentProjectPackageManager = 'npm' | 'pnpm' | 'yarn';
 
 /** A deliberately small Rustup configuration supported by automatic recovery. */
 export type AgentRustToolchainRequest = { channel: string; components: string[]; targets: string[] };
@@ -306,7 +291,6 @@ export type AgentProjectTerminalSupervisorSpawnRequest = {
 
 export type AgentProjectTerminalSupervisorToolchainSetup =
   | { kind: 'python'; requestedMinor?: string }
-  | { kind: 'bun'; version?: string }
   | { kind: 'go' }
   | { kind: 'dotnet'; sdkVersion?: string }
   | { kind: 'java'; featureVersion?: string }

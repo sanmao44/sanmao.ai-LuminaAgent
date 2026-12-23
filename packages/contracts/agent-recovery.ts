@@ -1,5 +1,4 @@
 import type { AgentProjectFailureKind, AgentProjectRepairTarget, ProjectTerminalObservation } from './project-terminal';
-import type { AgentProjectWorktreeIdentity } from './project-worktree';
 
 export type AgentAssistantToolRecoveryOutcome = 'completed' | 'failed' | 'deferred' | 'unknown';
 export type AgentAssistantToolRecoveryReplay = 'safe' | 'unsafe' | 'manual';
@@ -34,18 +33,6 @@ export type AgentAssistantToolRecoveryReceipt = {
         path?: string;
         verified?: boolean;
         createdFiles?: string[];
-      }
-    | ({ kind: 'worktree'; ok: true } & AgentProjectWorktreeIdentity)
-    | {
-        kind: 'worktree-apply';
-        ok: boolean;
-        applied: boolean;
-        alreadyApplied: boolean;
-        changedFiles: number;
-        added: number;
-        modified: number;
-        deleted: number;
-        identity: AgentProjectWorktreeIdentity;
       };
 };
 

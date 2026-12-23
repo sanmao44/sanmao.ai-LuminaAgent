@@ -100,27 +100,6 @@ test('English browser commands select Browser MCP while questions and web search
   assert.equal(search.tools.useBrowserMcp, false);
 });
 
-test('explicit file URLs with a download request enter the browser execution route', () => {
-  const url = 'https://files.example.test/releases/tool.zip?channel=stable';
-  for (const request of [`下载这个文件：${url}`, `Please download ${url}`]) {
-    const route = routing.classifyAgentRequest(request, {}, { webMode: 'off' });
-    assert.equal(route.route, 'browser', request);
-    assert.equal(route.browserAutomation, true, request);
-    assert.equal(route.browserIntent.destination, url, request);
-    assert.deepEqual(route.browserIntent.steps, ['navigate', 'inspect', 'download'], request);
-    assert.equal(route.tools.useBrowserMcp, true, request);
-    assert.equal(route.tools.useNativeWeb, false, request);
-  }
-
-  for (const request of [
-    `不要下载 ${url}`,
-    `示例：下载 ${url}`,
-    `Download this video https://www.youtube.com/watch?v=abc123`,
-  ]) {
-    assert.equal(routing.classifyAgentRequest(request, {}, { webMode: 'off' }).browserAutomation, false, request);
-  }
-});
-
 test('standalone HTTP links only navigate, without web search or a general action', () => {
   const url = 'https://example.test/?view=recent#/console/dashboard';
   const messages = [{ role: 'user', content: '讨论我之前的动画项目' }, { role: 'assistant', content: '需要我继续调整吗？' }];
@@ -228,6 +207,18 @@ test('routes concrete source-file evidence questions to the filesystem lane', ()
   const decision = routing.classifyAgentRequest('update.json 里 sha256 校验失败的完整调用链在哪？给出文件路径、行号和对应代码原文');
   assert.equal(decision.intent.mode, 'execute');
   assert.equal(decision.filesystem, true);
+  assert.equal(decision.route, 'filesystem');
+  assert.equal(decision.tools.useFilesystemMcp, true);
+});
+
+test('reading and quoting a source file does not enter the generated-file lane', () => {
+  const prompt = '只读读取当前测试项目中的 agent-execution-check.txt，返回原文和相对路径，不使用终端、不修改文件。';
+  const decision = routing.classifyAgentRequest(prompt, {}, { interactionMode: 'work', projectWritable: false, webMode: 'off' });
+  assert.equal(webApi.likelyFilesystemRequest(prompt), true);
+  assert.equal(webApi.isFilesystemReadbackRequest(prompt), true);
+  assert.equal(webApi.likelyFileGenerationRequest(prompt), false);
+  assert.equal(decision.filesystem, true);
+  assert.equal(decision.artifactKind, 'none');
   assert.equal(decision.route, 'filesystem');
   assert.equal(decision.tools.useFilesystemMcp, true);
 });

@@ -2,7 +2,7 @@ import type { McpToolMeta } from './mcp';
 
 export type ToolPermissions = 'network' | 'artifact:read' | 'artifact:write' | 'fs:read' | 'fs:write' | 'external:write' | 'process' | 'agent:plan';
 export type ToolSource = 'native' | 'mcp' | 'plugin';
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree' | 'project-worktree-create' | 'project-worktree-apply' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 export type ToolRisk = 'read' | 'write' | 'external_side_effect' | 'dangerous';
 
 export type ToolGatingContext = {
@@ -16,14 +16,6 @@ export type ToolGatingContext = {
   /** A selected project exists for an explicitly approved terminal command. */
   projectTerminalExecution?: boolean;
   projectFilesystemRead?: boolean;
-  /** This turn may inspect Git diffs through fixed read-only commands in the selected project. */
-  projectGitReview?: boolean;
-  /** This turn explicitly asks to inspect registered Git worktrees in the selected project. */
-  projectWorktreeInventory?: boolean;
-  /** This turn explicitly asks to create and use an isolated Git worktree. */
-  projectWorktreeCreate?: boolean;
-  /** This turn explicitly asks to apply the current AgentRun worktree diff back to its selected project. */
-  projectWorktreeApply?: boolean;
   projectFilesystemWrite?: boolean;
   /** A multi-step AgentRun may revise its uncompleted execution plan. */
   agentPlanUpdate?: boolean;

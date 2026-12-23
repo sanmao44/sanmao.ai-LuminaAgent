@@ -193,41 +193,6 @@ test('video download capability routes its output through project delivery witho
   assert.equal(JSON.stringify(payload).includes(videoRoot), false, 'host-local output paths stay internal');
 });
 
-test('public file download capability returns the saved artifact and project delivery receipt', async () => {
-  const { state, input } = createWindowsMcpTestContext({});
-  const delivered = [];
-  Object.assign(input, {
-    call: { id: 'public-file-download', function: { name: 'file_download', arguments: '{}' } },
-    args: { url: 'https://downloads.example/archive.zip' },
-    fileDownload: async ({ url }) => ({
-      artifact: { id: 'artifact-zip', kind: 'file', name: 'archive.zip', mimeType: 'application/zip', size: 42, downloadUrl: '/api/artifacts/artifact-zip', createdAt: 1 },
-      sourceUrl: url,
-      sha256: 'a'.repeat(64),
-      contentType: 'application/zip',
-    }),
-    deliverDownloadedFile: async (file) => {
-      const saved = { ...file, projectSaved: true, projectFileName: 'archive.zip' };
-      delivered.push(saved);
-      return saved;
-    },
-  });
-  const result = await capabilities.executeFileDownloadCapability({
-    callId: 'public-file-download',
-    args: input.args,
-    signal: new AbortController().signal,
-    fileDownload: input.fileDownload,
-    deliverDownloadedFile: input.deliverDownloadedFile,
-  });
-  assert.equal(delivered.length, 1);
-  assert.equal(result.files[0].projectSaved, true);
-  assert.equal(state.generatedFiles.length, 0, 'state is updated by the runtime adapter after capability receipt');
-  const receipt = JSON.parse(String(result.message.content));
-  assert.equal(receipt.ok, true);
-  assert.equal(receipt.file.downloadUrl, '/api/artifacts/artifact-zip');
-  assert.equal(receipt.sha256, 'a'.repeat(64));
-  assert.equal(receipt.savedToProject, 'archive.zip');
-});
-
 test('Playwright downloads are project-delivered before entering the Agent result list', async () => {
   const { state, input } = createWindowsMcpTestContext({ mcpCall: async () => ({ isError: false, text: 'download complete' }) });
   const server = { id: 'playwright-project', name: 'Playwright', url: 'stdio://playwright', catalogId: 'playwright', enabled: true, allowWrite: true };

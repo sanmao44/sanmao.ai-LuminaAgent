@@ -1,5 +1,4 @@
 "use client";
-import { createClientUuid } from "@/lib/client-id";
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
@@ -111,8 +110,9 @@ import {
 import type { GenerationLog } from "@/lib/generation-log";
 import { taskResultSoundPlayer } from "@/lib/task-result-audio";
 import {
+  archiveCanvasInlineImages,
   archiveCanvasImages,
-  archiveCanvasNodeMedia,
+  canvasInlineImageUrls,
   canvasMediaUrlsToArchive,
   replaceCanvasMediaUrls,
   canvasImageTaskOutputImages,
@@ -2601,23 +2601,26 @@ export default function SuperCanvas() {
       if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
       const save = async () => {
         try {
-          const { archived } = await archiveCanvasNodeMedia(canvasCoreRef.current.document().nodes);
-          if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
-          if (archived.size) {
-            updateDoc((value) => ({
-              ...value,
-              nodes: value.nodes.map((node) => {
-                const data = replaceCanvasMediaUrls(node.data, archived);
-                return data === node.data ? node : { ...node, data };
-              }),
-            }));
-          }
-          const remaining = canvasMediaUrlsToArchive(canvasCoreRef.current.document().nodes);
-          if (remaining.length) {
-            setSaving(false);
-            setSaveError(true);
-            notify(`仍有 ${remaining.length} 项画布图片链接未能归档，已暂停保存，避免临时链接过期后丢失。请检查本地素材存储后重试，或先导出工作流 JSON。`, "error");
-            return;
+          const inlineUrls = canvasInlineImageUrls(canvasCoreRef.current.document().nodes);
+          if (inlineUrls.length) {
+            const { archived } = await archiveCanvasInlineImages(canvasCoreRef.current.document().nodes);
+            if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
+            if (archived.size) {
+              updateDoc((value) => ({
+                ...value,
+                nodes: value.nodes.map((node) => {
+                  const data = replaceCanvasMediaUrls(node.data, archived);
+                  return data === node.data ? node : { ...node, data };
+                }),
+              }));
+            }
+            const remaining = canvasInlineImageUrls(canvasCoreRef.current.document().nodes);
+            if (remaining.length) {
+              setSaving(false);
+              setSaveError(true);
+              notify(`仍有 ${remaining.length} 项内嵌图片未能归档，已暂停本地保存以避免占满浏览器存储。修复图片存储后编辑画布重试，或先导出工作流 JSON。`, "error");
+              return;
+            }
           }
           const ok = await persistCurrentCanvas();
           const prunedCheckpoints = takeCanvasStorageAutomaticCheckpointCleanupCount();
@@ -4690,7 +4693,7 @@ export default function SuperCanvas() {
   );
   const newProject = useCallback(async () => {
     if (!await persistCurrentCanvas()) return notify(describeCanvasSaveFailure(), "error");
-    const id = `canvas_${createClientUuid()}`;
+    const id = `canvas_${crypto.randomUUID()}`;
     const project: CanvasProject = {
       id,
       projectId: creativeProjectIdForCanvas(id),
@@ -6840,14 +6843,14 @@ export default function SuperCanvas() {
       references: draft.references,
       params: outpaintParams,
       imageOperation: isOutpaintSource
-        ? "auto"
+        ? "reference-generate"
         : canvasImageRequestOperation(paramsWithMask, { useCurrentImageAsReference }),
     });
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
     const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n这是同一张连续画面的扩展，不是拼贴：沿原图四周延续同一场景、视角、地平线、消失点、景深、光线方向、色调和材质尺度。交界处要在宽过渡带内自然重绘衔接；不要在左右两侧各造一张独立场景、重复主体、加画框或保留白色占位。原图中央主体区域保持不变。`
+      ? `${prompt}\n\n把参考图中新增的白色空白区域补画成与已有画面自然连续的内容。以原图为视觉参考，延续画面中的场景、空间关系、视角、光线和材质；不要拼贴，不要重新生成已有画面，也不要在原图里重绘接缝。`
       : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
@@ -7017,7 +7020,7 @@ export default function SuperCanvas() {
     let imageIntent: Awaited<ReturnType<typeof resolveCanvasImageIntentForSubmit>>;
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
-        requestMode: isOutpaintSource ? "auto" : imageReferenceRequest.imageOperation,
+        requestMode: isOutpaintSource ? "reference-generate" : imageReferenceRequest.imageOperation,
         imageReferenceCount: apiReferences.length,
         hasMask: Boolean(params.mask),
         modelId: params.model,

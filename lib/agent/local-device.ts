@@ -1,15 +1,12 @@
 import { execFile } from 'node:child_process';
-import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, realpath, rmdir, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, homedir, release, totalmem, type, uptime } from 'node:os';
-import { pipeline } from 'node:stream/promises';
-import { basename, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { matchesInstalledPackage, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
 import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
 import type { LocalDevicePort, LocalPackageDownload } from '@/packages/contracts/local-device';
-import { createHomebrewPackageManager, type HomebrewRunner } from './homebrew-package-manager';
-import type { HomebrewBootstrap } from './homebrew-bootstrap';
 
 // Select the Microsoft App Installer alias explicitly, never a project executable on PATH.
 function winget(args: string[], signal: AbortSignal, timeout = 22_000, platform: NodeJS.Platform = process.platform): Promise<{ code: number; output: string }> {
@@ -85,12 +82,9 @@ const windowsQueries = {
 type WindowsQuery = (query: keyof typeof windowsQueries, signal: AbortSignal) => Promise<unknown>;
 type LocalDeviceDependencies = {
   platform?: NodeJS.Platform;
-  architecture?: NodeJS.Architecture;
   homeDirectory?: string;
   runWinget?: WingetRunner;
   repairWingetPackageManager?: WingetRepairRunner;
-  runHomebrew?: HomebrewRunner;
-  bootstrapHomebrew?: HomebrewBootstrap;
   readWindows?: WindowsQuery;
 };
 
@@ -122,22 +116,8 @@ async function installedApplications(query: WindowsQuery, signal: AbortSignal) {
   });
 }
 
-async function resolveDesktopDirectory(signal: AbortSignal, query: WindowsQuery, platform: NodeJS.Platform, homeDirectory: string) {
-  let desktop: unknown;
-  if (platform === 'win32') desktop = await query('desktop', signal);
-  else if (platform === 'darwin') desktop = join(homeDirectory, 'Desktop');
-  else if (platform === 'linux') {
-    try {
-      desktop = await new Promise<string>((done, reject) => execFile('xdg-user-dir', ['DESKTOP'], {
-        shell: false, windowsHide: true, timeout: 5_000, signal, maxBuffer: 8 * 1024,
-        encoding: 'utf8', env: { NODE_ENV: 'production', HOME: homeDirectory, PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' },
-      }, (error, stdout) => error ? reject(error) : done(stdout.trim())));
-    } catch (error) {
-      if (signal.aborted) throw signal.reason;
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') desktop = join(homeDirectory, 'Desktop');
-      else throw new Error('DESKTOP_LOCATION_UNAVAILABLE');
-    }
-  } else throw new Error('DESKTOP_LOCATION_UNAVAILABLE');
+async function resolveDesktopDirectory(signal: AbortSignal, query: WindowsQuery) {
+  const desktop = await query('desktop', signal);
   if (typeof desktop !== 'string' || !isAbsolute(desktop) || /^[\\/]{2}/u.test(desktop)
     || (sep === '\\' && !/^[a-z]:[\\/]/iu.test(desktop)) || resolve(desktop) === parse(resolve(desktop)).root) {
     throw new Error('DESKTOP_LOCATION_UNAVAILABLE');
@@ -186,62 +166,6 @@ async function listDownloadedFiles(root: string, signal: AbortSignal) {
   return files;
 }
 
-async function materializeHomebrewArchives(
-  homeDirectory: string,
-  platform: NodeJS.Platform,
-  query: WindowsQuery,
-  packageId: string,
-  version: string,
-  destination: 'downloads' | 'desktop',
-  signal: AbortSignal,
-  cache: { cacheDirectory: string; files: string[] },
-): Promise<LocalPackageDownload> {
-  const cacheDirectory = await realpath(cache.cacheDirectory);
-  const sources: Array<{ path: string; size: number }> = [];
-  let totalBytes = 0;
-  for (const candidate of cache.files) {
-    signal.throwIfAborted();
-    const details = await lstat(candidate);
-    if (details.isSymbolicLink() || !details.isFile() || !Number.isSafeInteger(details.size) || details.size <= 0
-      || details.size > LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES - totalBytes) throw new Error('HOMEBREW_CACHE_UNCONFIRMED');
-    const source = await realpath(candidate);
-    if (!isChildPath(cacheDirectory, source)) throw new Error('HOMEBREW_CACHE_UNCONFIRMED');
-    totalBytes += details.size;
-    sources.push({ path: source, size: details.size });
-    if (sources.length > LOCAL_PACKAGE_DOWNLOAD_MAX_FILES) throw new Error('HOMEBREW_CACHE_UNCONFIRMED');
-  }
-  if (!sources.length) throw new Error('HOMEBREW_CACHE_UNCONFIRMED');
-  const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, platform);
-  const created: string[] = [];
-  try {
-    for (const [index, source] of sources.entries()) {
-      signal.throwIfAborted();
-      const safeName = basename(source.path).replace(/[\u0000-\u001f\u007f<>:"|?*\p{Cf}]/gu, '_').slice(0, 180) || `package-${index + 1}.archive`;
-      const name = sources.length > 1 ? `${String(index + 1).padStart(2, '0')}-${safeName}` : safeName;
-      const target = join(directory, name);
-      created.push(target);
-      const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
-      const sourceHandle = await open(source.path, fsConstants.O_RDONLY | noFollow);
-      try {
-        await pipeline(
-          sourceHandle.createReadStream({ signal }),
-          createWriteStream(target, { flags: 'wx', mode: 0o600 }),
-          { signal },
-        );
-      } finally {
-        await sourceHandle.close().catch(() => undefined);
-      }
-    }
-    const files = await listDownloadedFiles(directory, signal);
-    if (files.length !== sources.length) throw new Error('HOMEBREW_DOWNLOAD_UNCONFIRMED');
-    return { status: 'completed', directory, files };
-  } catch (error) {
-    for (const file of created) await unlink(file).catch(() => undefined);
-    await rmdir(directory).catch(() => undefined);
-    throw error;
-  }
-}
-
 async function createDownloadDirectory(
   homeDirectory: string,
   packageId: string,
@@ -249,11 +173,10 @@ async function createDownloadDirectory(
   destination: 'downloads' | 'desktop',
   signal: AbortSignal,
   query: WindowsQuery,
-  platform: NodeJS.Platform,
 ) {
   if (!isAbsolute(homeDirectory)) throw new Error('DOWNLOAD_HOME_UNAVAILABLE');
   const baseDirectory = destination === 'desktop'
-    ? await resolveDesktopDirectory(signal, query, platform, homeDirectory)
+    ? await resolveDesktopDirectory(signal, query)
     : join(homeDirectory, 'Downloads');
   if (destination === 'downloads') await mkdir(baseDirectory, { recursive: true });
   const realBaseDirectory = await realpath(baseDirectory);
@@ -338,13 +261,10 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
   const homeDirectory = dependencies.homeDirectory || homedir();
   const runWinget: WingetRunner = dependencies.runWinget || ((args, signal, timeout) => winget(args, signal, timeout, platform));
   const repairWinget = dependencies.repairWingetPackageManager || ((signal) => repairWingetPackageManager(signal, platform));
-  const homebrewSupported = platform === 'darwin' || platform === 'linux';
-  const homebrew = createHomebrewPackageManager({ platform, architecture: dependencies.architecture || process.arch, homeDirectory, ...(dependencies.runHomebrew ? { runHomebrew: dependencies.runHomebrew } : {}), ...(dependencies.bootstrapHomebrew ? { bootstrap: dependencies.bootstrapHomebrew } : {}) });
   const query = dependencies.readWindows || readWindows;
   const checkSource = (signal: AbortSignal) => verifySource(signal, runWinget);
 
   return {
-    packageManager: platform === 'win32' ? 'winget' : homebrewSupported ? 'homebrew' : undefined,
     async applications(signal) {
       if (platform !== 'win32') throw new Error('APPLICATION_INVENTORY_UNAVAILABLE');
       const names = new Map<string, string>();
@@ -368,9 +288,8 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       return { cpu: processors[0]?.model.trim() || arch(), threads: processors.length, os: [type(), release()].join(' ') + ' · ' + arch(),
         uptime: uptime(), memory: totalmem(), freeMemory: freemem() };
     },
-    async preparePackageManager(signal, options) {
-      if (homebrewSupported) return homebrew.prepare(signal, options);
-      if (platform !== 'win32') throw new Error('LOCAL_PACKAGE_MANAGER_UNAVAILABLE');
+    async preparePackageManager(signal) {
+      if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
       try {
         await checkSource(signal);
       } catch (error) {
@@ -382,8 +301,7 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       }
     },
     async resolvePackage(query, signal) {
-      if (homebrewSupported) return homebrew.resolvePackage(query, signal);
-      if (platform !== 'win32') throw new Error('LOCAL_PACKAGE_MANAGER_UNAVAILABLE');
+      if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
       if (typeof query !== 'string' || query.trim().length < 2 || query.length > 80 || /[\p{Cc}\p{Cf}`'"“”《》<>/\\;|&]/u.test(query)) {
         throw new Error('INVALID_PACKAGE_QUERY');
       }
@@ -396,8 +314,6 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       return byId ? readWingetPackageIdMatches(query, result) : readWingetPackageNameMatches(query, result);
     },
     async inspect(packageId, signal, purpose = 'inspect') {
-      if (homebrewSupported) return homebrew.inspect(packageId, signal, purpose);
-      if (platform !== 'win32') throw new Error('LOCAL_PACKAGE_MANAGER_UNAVAILABLE');
       const args = exactArgs(packageId);
       if (purpose === 'inspect') {
         if (platform !== 'win32') throw new Error('APPLICATION_INVENTORY_UNAVAILABLE');
@@ -414,8 +330,6 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       return { installed, available };
     },
     async install(packageId, version, signal) {
-      if (homebrewSupported) return homebrew.install(packageId, version, signal);
-      if (platform !== 'win32') throw new Error('LOCAL_PACKAGE_MANAGER_UNAVAILABLE');
       const args = exactArgs(packageId);
       if (!validPackageVersion(version)) throw new Error('INVALID_VERSION');
       await checkSource(signal);
@@ -425,15 +339,11 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       } catch { return 'unknown'; }
     },
     async download(packageId, version, signal, destination = 'downloads'): Promise<LocalPackageDownload> {
-      if (destination !== 'downloads' && destination !== 'desktop') throw new Error('INVALID_DESTINATION');
-      if (homebrewSupported) {
-        const cache = await homebrew.download(packageId, version, signal);
-        return materializeHomebrewArchives(homeDirectory, platform, query, packageId, version, destination, signal, cache);
-      }
       const args = exactArgs(packageId);
       if (platform !== 'win32' || !validPackageVersion(version)) throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');
+      if (destination !== 'downloads' && destination !== 'desktop') throw new Error('INVALID_DESTINATION');
       await checkSource(signal);
-      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, platform);
+      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query);
       let status: LocalPackageDownload['status'] = 'unknown';
       try {
         const { code } = await runWinget(['download', ...args, '--version', version, '--download-directory', directory], signal, 300_000);

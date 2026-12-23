@@ -297,12 +297,8 @@ export function createAgentProjectFilesystemPort(options: AgentProjectFilesystem
         input.signal?.throwIfAborted();
         const roots = options.listAuthorizedRoots();
         const directory = await validateProjectRoot(input.directory, roots);
-        const authorizationRoot = input.writeAuthorization === 'full-access-selected-project'
-          ? await validateProjectRoot(input.authorizationRoot || input.directory, roots).catch(() => null)
-          : null;
-        const fullAccessWrite = Boolean(authorizationRoot
-          && await isExactAuthorizedProjectRoot(authorizationRoot, roots)
-          && isPathInside(directory, authorizationRoot));
+        const fullAccessWrite = input.writeAuthorization === 'full-access-selected-project'
+          && await isExactAuthorizedProjectRoot(directory, roots);
         const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir, fullAccessWrite);
         if (operation === 'create_tree') {
           const relative = relativePath(input.request.path);

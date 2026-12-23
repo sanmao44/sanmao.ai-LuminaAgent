@@ -1,4 +1,3 @@
-import { createClientUuid } from "@/lib/client-id";
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasAudioDraft, CanvasAudioGenerationMeta, CanvasAudioMusicDraft, CanvasAudioMusicTask, CanvasAudioTranscriptionDraft, CanvasAudioTranscriptionMeta, CanvasNode } from "@/lib/canvas/types";
@@ -394,7 +393,7 @@ export default function CanvasAudioNodePanel({
       const input = buildCanvasMusicRequest(activeMusicModel.id, activeMusicModel.rawId, activeMusicDraft.prompt, activeMusicDraft.options);
       const response = await fetch("/api/cangyuan/music", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": createClientUuid() },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify(input),
         cache: "no-store",
       });

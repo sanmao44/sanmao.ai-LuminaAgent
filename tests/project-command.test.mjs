@@ -167,7 +167,9 @@ test('does not spawn after cancellation and maps a confirmed process timeout', a
 function useWindowsPlatform(t) {
   const platform = Object.getOwnPropertyDescriptor(globalThis.process, 'platform');
   Object.defineProperty(globalThis.process, 'platform', { ...platform, value: 'win32' });
-  t.after(() => Object.defineProperty(globalThis.process, 'platform', platform));
+  const restore = () => Object.defineProperty(globalThis.process, 'platform', platform);
+  t.after(restore);
+  return restore;
 }
 
 function controlledWindowsCommand(t) {
@@ -225,7 +227,7 @@ test('Windows command timeout requires a successful tree cleanup and closed comm
 });
 
 test('Windows command timeout keeps failed tree cleanup unconfirmed even after the command closes', async (t) => {
-  useWindowsPlatform(t);
+  const restorePlatform = useWindowsPlatform(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const process = controlledWindowsCommand(t);
   const pending = process.run({ id: 'timeout', label: 'slow', directory: 'C:\\project', executable: 'cmd.exe', args: [], timeoutMs: 1_000 });
@@ -239,6 +241,7 @@ test('Windows command timeout keeps failed tree cleanup unconfirmed even after t
   assert.match(result.error, /无法确认所有子进程均已退出/u);
   assert.deepEqual(process.command.kills, ['SIGKILL']);
 
+  restorePlatform();
   const root = fixtureDirectory(t);
   const project = createProject(root, 'unconfirmed', { test: 'node -e ""' });
   const unknownLoad = createTsRequire(globalThis.process.cwd(), {

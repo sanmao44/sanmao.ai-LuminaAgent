@@ -59,7 +59,7 @@ import { listFilesystemRoots, listFilesystemWriteRoots } from '@/lib/mcp/filesys
 import { recordMcpCall, summarizeMcpAuditText, type McpAuditDecision } from '@/lib/mcp/audit';
 import { runMcpManageAction } from '@/lib/mcp/admin';
 import { isMcpRuntimeAction, runMcpRuntimeAction } from '@/lib/mcp/runtime-admin';
-import { prepareAgentBrowserRuntime, prepareAgentDesktopRuntime } from '@/lib/mcp/catalog-runtime';
+import { prepareAgentDesktopRuntime } from '@/lib/mcp/catalog-runtime';
 import { nativeSearchIsEnabled, runNativeWebSearch, stripNativeSearchProcess, type NativeSearchResult } from '@/lib/native-web-search';
 import { isTabbitCliAvailable, runTabbitBrowserAction } from '@/lib/tabbit-cli';
 import { importLocalImage, isLocalImageRead } from '@/lib/agent/local-image';
@@ -77,8 +77,6 @@ import { BufferedRuntimeObserver, CompositeRuntimeObserver, type RuntimeObserver
 import type { SkillCapabilityPorts } from '@/packages/contracts/skill';
 import type { AgentAssetDiscoveryPort } from '@/packages/contracts/asset-discovery';
 import { FileRuntimeObserver } from '@/packages/observability/index';
-import { createAgentFileDownloadPort } from '@/lib/agent/file-download';
-import type { AgentFileDownloadPort } from '@/packages/contracts/file-download';
 import { createProviderCoordinator, type ProviderRuntime } from '@/packages/model-runtime/provider-coordinator';
 import { createAgentModelInvoker } from '@/packages/model-runtime/agent-invoker';
 import {
@@ -121,9 +119,7 @@ import type { ModelBilling } from '@/lib/types';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
-import type { AgentProjectWorktreeInfrastructurePort } from '@/packages/contracts/project-worktree';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
-import { projectWorktreeInfrastructure } from '@/lib/agent/project-worktree-infrastructure';
 import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
 import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
 import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
@@ -180,7 +176,6 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
-  projectWorktree: AgentProjectWorktreeInfrastructurePort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
@@ -200,7 +195,6 @@ export type AgentApplicationInfrastructure = {
   };
   artifacts: {
     textFiles?: import('@/packages/contracts/artifact').TextArtifactDeliveryPort;
-    fileDownload: AgentFileDownloadPort['download'];
     collectArchiveEntries: typeof collectArchiveEntries;
     generateArchiveArtifact: typeof generateArchiveArtifact;
     generateDocumentArtifact: typeof generateDocumentArtifact;
@@ -271,7 +265,6 @@ export type AgentApplicationInfrastructure = {
     runMcpManageAction: typeof runMcpManageAction;
     isMcpRuntimeAction: typeof isMcpRuntimeAction;
     runMcpRuntimeAction: typeof runMcpRuntimeAction;
-    prepareAgentBrowserRuntime: typeof prepareAgentBrowserRuntime;
     prepareAgentDesktopRuntime: typeof prepareAgentDesktopRuntime;
     discoverMcpForRequest: typeof discoverMcpForRequest;
   };
@@ -375,7 +368,6 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
-    projectWorktree: projectWorktreeInfrastructure,
     projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,
@@ -398,7 +390,6 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
       generateSpreadsheetArtifact,
       exportOfficeArtifactToPdf: (input, signal, onProgress) => exportOfficeArtifactToPdf(input, signal, { onProgress }),
       isValidArtifactId, artifactDownloadUrl, getStorageRoots,
-      fileDownload: createAgentFileDownloadPort(artifactStore).download,
       textFiles: {
         save: ({ name, mimeType, data }, signal) => artifactStore.save({ kind: 'file', name, mimeType, data: Buffer.from(data), signal }),
         read: async (id, size, signal) => {
@@ -475,7 +466,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     models: { getPublicState, getRuntimeImageGenerationModel, getRuntimeImageModelCandidates, getRuntimeImageModelForCapability, getRuntimeModel, getRuntimeModelCandidates, getRuntimeIntentClassifierModel, filterModelsByActiveProviders, getProviderPreset },
     persistence: { appendGenerationLog, finishGenerationLog, startGenerationLog, persistGenerationResult },
     web: { planSearch, searchWeb },
-    mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentBrowserRuntime, prepareAgentDesktopRuntime, discoverMcpForRequest },
+    mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentDesktopRuntime, discoverMcpForRequest },
     browser: { isTabbitCliAvailable, runTabbitBrowserAction },
     filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall,
       projectFiles: createAgentProjectFilesystemPort({ listAuthorizedRoots: listFilesystemRoots, listAuthorizedWriteRoots: listFilesystemWriteRoots, dataDir: resolveLocalDataDir() }) },

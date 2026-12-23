@@ -13,7 +13,7 @@ import type {
 import type { SkillRouteDecision, SkillRouteOptions } from '../contracts/skill';
 import { connectorRoute } from './connector-request';
 import { resolveAgentInteractionMode } from '../contracts/planning';
-import { isAgentExplicitProjectCodeWorkRequest, isAgentSelectedProjectCodeWorkRequest } from './interaction-mode';
+import { isAgentExplicitProjectCodeWorkRequest } from './interaction-mode';
 import { isSoftwareProjectBuildRequest, priorAgentProjectWorkRequest } from './software-project-request';
 
 export type { AgentPlanningMessage } from '../contracts/planning';
@@ -81,11 +81,6 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   const softwareBuildInstruction = inheritedSoftwareInstruction || (isSoftwareProjectBuildRequest(latestInstruction) ? latestInstruction : undefined);
   const explicitProjectCodeWorkRequest = !contentOnly && interactionMode === 'work'
     && isAgentExplicitProjectCodeWorkRequest(routeInstruction);
-  const selectedProjectCodeWorkRequest = !contentOnly && isAgentSelectedProjectCodeWorkRequest({
-    instruction: routeInstruction,
-    interactionMode,
-    projectWritable: input.projectWritable === true,
-  });
   const previousImagePlan = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant'
     && /(?:^|\n)\s*1[\.\u3002\u3001)]/.test(message.content)
     && isExplicitImageBatchPlan(message.content)
@@ -142,7 +137,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
   });
   const intentDecision: AgentIntentDecision = !contentOnly
     && interactionMode === 'work'
-    && (softwareBuildRequest || explicitProjectCodeWorkRequest || selectedProjectCodeWorkRequest)
+    && (softwareBuildRequest || explicitProjectCodeWorkRequest)
     ? {
       ...classifiedIntent,
       mode: 'execute',

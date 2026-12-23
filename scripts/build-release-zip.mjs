@@ -52,19 +52,6 @@ if (!ref || !outputArgument) {
 }
 
 const tree = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{tree}`], { encoding: 'utf8' }).trim();
-let updateRequiredFiles;
-try {
-  const manifest = JSON.parse(execFileSync('git', ['show', `${tree}:scripts/update-required-files.json`], { encoding: 'utf8' }));
-  if (manifest.format !== 'sanmao-update-required-files' || !Array.isArray(manifest.files) || manifest.files.length === 0) {
-    throw new Error('更新包关键文件清单格式无效');
-  }
-  updateRequiredFiles = [...new Set(['scripts/update-required-files.json', ...manifest.files])];
-  if (updateRequiredFiles.some((file) => typeof file !== 'string' || !file || file.startsWith('/') || file.includes('\\') || file.split('/').includes('..'))) {
-    throw new Error('更新包关键文件清单包含无效路径');
-  }
-} catch (error) {
-  throw new Error('发布源码 ' + ref + ' 缺少有效的 scripts/update-required-files.json：' + (error instanceof Error ? error.message : String(error)));
-}
 let releaseRelayConfig;
 try {
   const serialized = execFileSync('git', ['show', `${tree}:relay/default-config.json`], { encoding: 'utf8' });
@@ -85,12 +72,6 @@ execFileSync('git', [
 ], { stdio: 'inherit', env: { ...process.env, TZ: 'UTC0' } });
 
 const entries = readCentralDirectory(readFileSync(output));
-const archivedPaths = new Set(entries.map((entry) => entry.name.replace(/\/$/, '')));
-const missingRequiredFiles = updateRequiredFiles.filter((file) => !archivedPaths.has(file));
-if (missingRequiredFiles.length > 0) {
-  unlinkSync(output);
-  throw new Error('发布 ZIP 缺少启动所需文件：' + missingRequiredFiles.join('、'));
-}
 const nonUtf8Names = entries.filter((entry) => entry.hasNonAsciiName && !entry.utf8Flag);
 if (nonUtf8Names.length > 0) {
   unlinkSync(output);
@@ -99,5 +80,4 @@ if (nonUtf8Names.length > 0) {
 
 console.log(`已生成 ${output}`);
 console.log(`文件数：${entries.length}`);
-console.log(`更新包关键文件校验通过：${updateRequiredFiles.length} 个`);
 console.log(`中文文件名 UTF-8 校验通过：${entries.filter((entry) => entry.hasNonAsciiName).length} 个`);

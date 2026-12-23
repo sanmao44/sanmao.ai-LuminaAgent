@@ -79,42 +79,26 @@ test('same-origin LAN requests use Host when Next is bound to a wildcard address
   process.env.SANMAO_ADMIN_PASSWORD = 'lan-test-password';
   const internalUrl = 'http://0.0.0.0:3210/api/workspace';
   const lanHost = '192.168.1.20:3210';
+  const cookie = auth.adminCookie(request(`http://${lanHost}/api/workspace`)).split(';', 1)[0];
   const sameOrigin = new Request(internalUrl, {
     headers: {
       host: lanHost,
       origin: `http://${lanHost}`,
       'sec-fetch-site': 'same-origin',
+      cookie,
     },
   });
   assert.equal(auth.isTrustedAppRequest(sameOrigin), true);
-  assert.equal(auth.isAdminRequest(sameOrigin), false, 'ordinary LAN app access must not grant admin configuration access');
-  assert.equal(auth.isAuthorizedHostRequest(sameOrigin), false, 'host-only operations still require the admin cookie');
-
-  const sameOriginWithoutOriginHeader = new Request(internalUrl, {
-    headers: { host: lanHost, 'sec-fetch-site': 'same-origin' },
-  });
-  assert.equal(auth.isTrustedAppRequest(sameOriginWithoutOriginHeader), true);
-
-  const mismatchedOrigin = new Request(internalUrl, {
-    headers: {
-      host: lanHost,
-      origin: 'https://evil.example',
-      'sec-fetch-site': 'same-origin',
-    },
-  });
-  assert.equal(auth.isTrustedAppRequest(mismatchedOrigin), false, 'a conflicting Origin header must not be overridden by fetch metadata');
 
   const crossSite = new Request(internalUrl, {
     headers: {
       host: lanHost,
       origin: 'https://evil.example',
       'sec-fetch-site': 'cross-site',
+      cookie,
     },
   });
   assert.equal(auth.isTrustedAppRequest(crossSite), false);
-
-  const remoteWithoutOrigin = new Request(internalUrl, { headers: { host: lanHost } });
-  assert.equal(auth.isTrustedAppRequest(remoteWithoutOrigin), false, 'unmarked remote requests still need admin authentication');
 });
 
 test('本机模式下也拦跨站请求，命令行与同源页面不受影响', () => {
