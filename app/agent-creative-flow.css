@@ -1,0 +1,89 @@
+/* Empty conversation. Keep the input and starter actions in one reading column. */
+.agent-welcome-heading { display: flex; align-items: center; gap: 15px; text-align: left; margin-bottom: 24px; }
+.agent-welcome-heading .agent-welcome-orb { --aorb-size: 48px; margin: 0; flex: none; }
+.agent-welcome-heading .agent-idle-mark { color: var(--modern-accent-ink); border-radius: 14px; background: var(--modern-accent-soft); }
+.agent-welcome-heading .agent-idle-mark .workspace-icon { width: 30px; height: 30px; }
+.agent-welcome-heading h1 { font-size: 24px; line-height: 1.35; font-weight: 650; letter-spacing: 0; margin: 0 0 4px; }
+.agent-welcome-heading p { margin: 0; color: var(--modern-muted); font-size: var(--type-control); line-height: 1.6; }
+.agent-welcome-mode { display: grid; justify-items: center; gap: 7px; margin: -7px 0 22px; }
+.agent-plan-proposal-message { width: min(760px, 100%); margin-top: 10px; }
+.agent-plan-proposal-error { margin: 6px 0 0; color: var(--danger, #c2414b); font-size: 12px; }
+.agent-welcome-mode-label { color: var(--modern-secondary); font-size: var(--type-caption); font-weight: 650; }
+.agent-welcome-mode .agent-interaction-mode-control { width: min(300px, 100%); }
+.agent-welcome-mode .agent-interaction-mode-control > button { min-height: 34px; font-size: var(--type-control); }
+.agent-welcome-mode > small { color: var(--modern-muted); font-size: var(--type-caption); line-height: 1.5; text-align: center; }
+.agent-welcome .creative-flow-grid {
+  gap: 0;
+  padding: 5px;
+  border: 1px solid var(--modern-line);
+  border-radius: var(--radius-surface);
+  background: var(--modern-panel);
+}
+.agent-welcome .creative-flow-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 78px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  transition: background-color .16s;
+}
+.agent-welcome .creative-flow-card:is(:hover, :focus-visible) { background: var(--modern-panel-2); }
+.creative-flow-card-content { display: grid; min-width: 0; gap: 5px; }
+.creative-flow-card-head strong { font-size: var(--type-body); font-weight: 650; }
+.agent-welcome .creative-flow-card-content > small { color: var(--modern-muted); font-size: var(--type-caption); line-height: 1.55; text-wrap: pretty; }
+.creative-flow-art { color: var(--flow-color); }
+.creative-flow-art > svg { width: 100%; height: auto; display: block; }
+.creative-flow-art-film { --flow-color: #6b57bf; }
+.creative-flow-art-visual { --flow-color: #b4662d; }
+.creative-flow-art-character { --flow-color: #247e78; }
+.creative-flow-art-iterate { --flow-color: #456cc0; }
+html[data-theme="dark"] .creative-flow-art-film { --flow-color: #b79aff; }
+html[data-theme="dark"] .creative-flow-art-visual { --flow-color: #f1ad6d; }
+html[data-theme="dark"] .creative-flow-art-character { --flow-color: #69cbc2; }
+html[data-theme="dark"] .creative-flow-art-iterate { --flow-color: #90b2ff; }
+.creative-flow-card-arrow, .agent-recent-draft-arrow { display: grid; flex: none; color: var(--modern-accent); }
+.creative-flow-card-arrow { opacity: 0; }
+.creative-flow-card:is(:hover, :focus-visible) .creative-flow-card-arrow { opacity: 1; }
+.creative-flow-card-arrow > svg, .agent-recent-draft-arrow > svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+html[data-motion="on"] .creative-flow-card-arrow { transform: translateX(-3px); transition: transform .18s ease, opacity .16s; }
+html[data-motion="on"] .creative-flow-card:is(:hover, :focus-visible) .creative-flow-card-arrow { transform: none; }
+.agent-welcome button:focus-visible { outline: var(--focus-width) solid var(--modern-focus); outline-offset: var(--focus-offset); }
+@media (min-width: 1024px) {
+  html[data-theme] .agent-page:has(> .agent-welcome) {
+    --starter-width: min(976px, 100%);
+    flex-direction: column;
+    gap: 26px;
+    padding: 82px 32px 12vh;
+    background: var(--modern-bg);
+  }
+  .agent-page:has(> .agent-welcome) > .agent-welcome,
+  .agent-page:has(> .agent-welcome) > .agent-composer-wrap { width: var(--starter-width); margin: 0; }
+  .agent-page:has(> .agent-welcome) > .agent-composer-wrap { position: relative; inset: auto; padding: 0; background: none; }
+  .agent-page:has(> .agent-welcome) .agent-composer { max-width: none; }
+  .creative-flow-card + .creative-flow-card::before {
+    content: ""; position: absolute; left: 0; height: 40px; width: 1px; background: var(--modern-line);
+  }
+  .agent-welcome .agent-recent-draft { width: 100%; margin-top: 12px; padding: 10px 16px; border-color: var(--modern-line); background: var(--modern-panel); }
+  .agent-welcome .agent-recent-draft:is(:hover, :focus-visible) { background: var(--modern-panel-2); }
+  .agent-recent-draft .agent-recent-draft-copy strong { font-size: var(--type-control); }
+  .agent-recent-draft .agent-recent-draft-copy small { font-size: var(--type-caption); }
+  .agent-page .agent-example-fallback:not(:empty) { display: flex; flex-wrap: wrap; max-width: none; width: 100%; gap: 4px 14px; margin: 8px 0 0; }
+  .agent-page .agent-example-fallback:empty { display: none; }
+  .agent-page .agent-example-fallback button { min-height: 32px; padding: 4px 6px; border: 0; background: none; color: var(--modern-muted); font-size: var(--type-caption); }
+  .agent-page .agent-example-fallback button:is(:hover, :focus-visible) { color: var(--modern-accent-ink); text-decoration: underline; text-underline-offset: 4px; }
+  .agent-page .agent-example-fallback button:focus-visible { outline: var(--focus-width) solid var(--modern-focus); }
+  .agent-memory-dock .agent-context-tools { gap: 3px; }
+  .agent-context-tools > button:has(> .workspace-icon):not(.conversation-share-entry) {
+    border-color: transparent; background: transparent; box-shadow: none; color: var(--modern-secondary);
+  }
+  .agent-context-tools > button:enabled:has(> .workspace-icon):is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--modern-accent-ink); background: var(--modern-accent-soft); }
+}

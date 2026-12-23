@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tabbit"
+  short_description: "Control Tabbit through Browser-owned Playwright tasks"
+  default_prompt: "Use $tabbit and its installed CLI to complete this browser task using task-owned tabs in Tabbit."

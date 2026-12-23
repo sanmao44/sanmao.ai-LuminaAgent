@@ -1,0 +1,6 @@
+import { markers, scripts } from '@/packages/tool-runtime/project-observation';
+
+// Same literal for PowerShell and POSIX sh. Fixed probes only; no user input or package code is executed.
+const observationScript = `const fs=require('node:fs'),path=require('node:path'),m=${JSON.stringify(markers).replaceAll('"', "'")}.filter(p=>fs.existsSync(p)),p='package.json';let scripts=[];try{const s=fs.lstatSync(p);if(s.isFile()&&s.size<=262144){const a=JSON.parse(fs.readFileSync(p,'utf8')).scripts;scripts=${JSON.stringify(scripts).replaceAll('"', "'")}.filter(k=>typeof a?.[k]==='string')}}catch{}const dirs=(process.env.PATH||'').split(path.delimiter).filter(Boolean),exts=process.platform==='win32'?(process.env.PATHEXT||'.COM;.EXE;.BAT;.CMD').toLowerCase().split(';'):[''],names={ffmpeg:['ffmpeg'],ffprobe:['ffprobe'],pandoc:['pandoc'],soffice:['soffice','libreoffice']},tools={};for(const [name,bases] of Object.entries(names)){tools[name]=dirs.some(dir=>bases.some(base=>exts.some(ext=>{try{const file=path.join(dir,base+ext);const stat=fs.statSync(file);if(!stat.isFile())return false;if(process.platform!=='win32')fs.accessSync(file,fs.constants.X_OK);return true}catch{return false}})))}console.log(JSON.stringify({markers:m,scripts,tools}))`;
+
+export const PROJECT_OBSERVATION_COMMAND = `node -e "${observationScript}"`;
