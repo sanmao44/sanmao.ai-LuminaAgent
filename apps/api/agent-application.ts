@@ -40,7 +40,7 @@ import { buildCinematicDirectorInstructions } from '@/lib/cinematic-shock-openin
 import { isValidOneTakeDuration, normalizeOneTakeDuration, ONE_TAKE_DEFAULT_DURATION } from '@/lib/one-take-video-duration';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { extractAgentDirections, extractChatDirections, extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl } from '@/lib/agent-web';
+import { extractAgentDirections, extractChatDirections, extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, likelyFileDownloadRequest, fileDownloadUrl, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl } from '@/lib/agent-web';
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
 import { fileVerifyTool } from '@/lib/tools/file';
@@ -439,6 +439,14 @@ function makeFallbackVideoToolCall(url: string, cookiesFromBrowser?: VideoDownlo
   };
 }
 
+function makeFallbackFileDownloadToolCall(url: string) {
+  return {
+    id: 'sanmao-local-file-download',
+    type: 'function',
+    function: { name: 'file_download', arguments: JSON.stringify({ url }) },
+  };
+}
+
 function sameHttpUrl(left: string, right: string) {
   try {
     const leftUrl = new URL(left);
@@ -683,7 +691,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
   const { getPublicState, getRuntimeImageGenerationModel, getRuntimeImageModelCandidates, getRuntimeImageModelForCapability, getRuntimeModel, getRuntimeModelCandidates, getRuntimeIntentClassifierModel, filterModelsByActiveProviders, getProviderPreset } = modelInfrastructure;
   const { appendGenerationLog, finishGenerationLog, startGenerationLog, persistGenerationResult } = persistenceInfrastructure;
   const { planSearch, searchWeb } = webInfrastructure;
-  const { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentDesktopRuntime } = mcpInfrastructure;
+  const { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentBrowserRuntime, prepareAgentDesktopRuntime } = mcpInfrastructure;
   const { isTabbitCliAvailable, runTabbitBrowserAction } = browserInfrastructure;
   const { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall } = filesystemInfrastructure;
   const isFilesystemTextSearchCall = filesystemInfrastructure.isFilesystemTextSearchCall || (() => false);
@@ -1620,11 +1628,19 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     // deliverable classifier cannot downgrade it to ordinary chat.
     const previousUserMessages = messages.slice(0, -1);
     const videoDownloadCandidate = !conversationMode && !connector && !planning.contentOnly && likelyVideoDownloadRequest(latestInstruction, previousUserMessages);
+    const fileDownloadCandidate = !conversationMode && !connector && !planning.contentOnly && likelyFileDownloadRequest(latestInstruction, previousUserMessages);
     let videoDownloadIntentApproved = videoDownloadCandidate;
     if (videoDownloadCandidate) {
       requestModeAllowsExecution = true;
       requestedDeliverable = 'TEXT';
       requestedIntentReason = '用户明确要求下载公开视频地址';
+      intentPreviewMode = 'execute';
+      intentPreviewConfidence = 'high';
+    }
+    if (fileDownloadCandidate) {
+      requestModeAllowsExecution = true;
+      requestedDeliverable = 'TEXT';
+      requestedIntentReason = '用户明确要求下载公开文件地址';
       intentPreviewMode = 'execute';
       intentPreviewConfidence = 'high';
     }
@@ -1892,7 +1908,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && (isBareImageExecution(latestInstruction) || isImageAspectRatioCorrection(latestInstruction)));
     const directCanvasImageAction = canvasImageCorrectionRequest
       || (canvasImageCompositionIntent && !imageEvidence.mentionsPrompt);
-    const imageIntentReview = !body.task && !isCanvasNodeExecution && !videoDownloadCandidate
+    const imageIntentReview = !body.task && !isCanvasNodeExecution && !videoDownloadCandidate && !fileDownloadCandidate
       && !pastedMaterialWithoutImageRequest
       && !requestRoute.tools.useMcp && !requestRoute.tools.useSkills && requestRoute.artifactKind === 'none'
       && !requestRoute.tools.useNativeArtifact && !directHtmlFileGenerationRequested
@@ -2403,6 +2419,10 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const routeArtifactRequest = !softwareBuildRequest && artifactRouteIsGenerated(requestRoute.route);
     const videoDownloadRequest = !conversationMode && requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && videoDownloadCandidate;
     const requestedVideoUrl = videoDownloadRequest ? videoDownloadUrl(latestInstruction, previousUserMessages) : '';
+    const fileDownloadRequest = !conversationMode && requestModeAllowsExecution && !isCanvasNodeExecution
+      && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion
+      && fileDownloadCandidate;
+    const requestedFileUrl = fileDownloadRequest ? fileDownloadUrl(latestInstruction, previousUserMessages) : '';
     const browserSessionAuthorization = videoDownloadRequest
       ? videoDownloadBrowserSessionAuthorization(latestInstruction, previousUserMessages)
       : undefined;
@@ -2437,7 +2457,13 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     llmWebSearchStatus = effectiveWebMode === 'off' ? 'disabled' : 'not-needed';
     // A direct public-video download is owned by the native yt-dlp capability;
     // do not let the generic URL + download browser heuristic load Playwright.
-    const browserAutomationRequest = !conversationMode && !planMode && !videoDownloadRequest && !isCanvasNodeExecution && requestRoute.browserAutomation;
+    const browserAutomationRequest = !conversationMode && !planMode && !videoDownloadRequest && !fileDownloadRequest && !isCanvasNodeExecution && requestRoute.browserAutomation;
+    if (browserAutomationRequest && interactionMode === 'work' && !requestModeAllowsExecution) {
+      requestModeAllowsExecution = true;
+      intentPreviewMode = 'execute';
+      intentPreviewConfidence = 'high';
+      requestedIntentReason = '工作模式收到明确的浏览器操作请求，进入网页工具执行路由。';
+    }
     const tabbitAvailable = browserAutomationRequest && isTabbitCliAvailable();
     assetDiscoveryRequest = !conversationMode && !connector && requestModeAllowsExecution
       && !isCanvasNodeExecution
@@ -2833,8 +2859,47 @@ ${imageModelText}`;
         reportProgress({ stage: 'tool', message: '本机窗口操作能力已自动安装并启动，正在读取可用控件…' });
       }
     }
+    let browserRuntimePreparation: Awaited<ReturnType<typeof prepareAgentBrowserRuntime>> | undefined;
+    if (!connector && !isCanvasNodeExecution && requestModeAllowsExecution && requestRoute.policy.allowMcp
+      && browserAutomationRequest && !tabbitAvailable && !likelyMcpManagementRequest(latestInstruction)) {
+      reportProgress({ stage: 'tool', message: '正在准备网页自动化能力…' });
+      try {
+        browserRuntimePreparation = await prepareAgentBrowserRuntime({ signal: requestController.signal });
+      } catch (error) {
+        requestController.signal.throwIfAborted();
+        const detail = error instanceof Error ? error.message : '未知安装或启动错误';
+        const failure = `网页自动化组件未能就绪：${detail}。本轮尚未操作网页。`;
+        await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: detail });
+        return wantsStream
+          ? streamResult(null, { fallback: failure, images: [], files: [], generations: [], model: agentRuntime.model.displayName,
+            statuses: [{ type: 'status', stage: 'tool', message: '网页自动化组件准备失败' }] })
+          : applicationJson({ ok: false, error: failure, message: failure, images: [], files: [], generations: [],
+            model: agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 503, publicError: failure });
+      }
+      if (browserRuntimePreparation.state === 'disabled') {
+        const failure = browserRuntimePreparation.reason;
+        await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
+        return wantsStream
+          ? streamResult(null, { fallback: failure, images: [], files: [], generations: [], model: agentRuntime.model.displayName,
+            statuses: [{ type: 'status', stage: 'tool', message: '网页自动化在设置中关闭' }] })
+          : applicationJson({ ok: false, error: failure, message: failure, images: [], files: [], generations: [],
+            model: agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 403, publicError: failure });
+      }
+      if (browserRuntimePreparation.state === 'unsupported') {
+        const failure = `当前设备暂时无法执行网页自动化：${browserRuntimePreparation.reason}`;
+        await settleLlmLog?.({ status: 'error', responseChars: failure.length, error: failure });
+        return wantsStream
+          ? streamResult(null, { fallback: failure, images: [], files: [], generations: [], model: agentRuntime.model.displayName,
+            statuses: [{ type: 'status', stage: 'tool', message: '当前设备没有网页自动化运行环境' }] })
+          : applicationJson({ ok: false, error: failure, message: failure, images: [], files: [], generations: [],
+            model: agentRuntime.model.displayName, deliverable: requestedDeliverable }, { status: 501, publicError: failure });
+      }
+      if (browserRuntimePreparation.installedNow || browserRuntimePreparation.browserInstalledNow) {
+        reportProgress({ stage: 'tool', message: '网页自动化运行环境已自动准备完成，正在发现可用浏览器工具…' });
+      }
+    }
     const mcpCatalogPriorities = [
-      ...(browserAutomationRequest && !tabbitAvailable ? ['playwright'] : []),
+      ...(browserAutomationRequest && !tabbitAvailable && browserRuntimePreparation?.state === 'ready' ? ['playwright'] : []),
       ...(filesystemRequest ? ['filesystem'] : []),
       ...(requestRoute.desktopAutomation && desktopRuntimePreparation?.state === 'ready' ? [desktopRuntimePreparation.catalogId] : []),
     ];
@@ -2928,6 +2993,9 @@ ${imageModelText}`;
     if (videoDownloadRequest) {
       system += `\n\n视频下载规则：用户已明确提供公开视频地址并要求下载。必须调用 video_download，参数中的 url 只能使用本轮或紧邻上一条用户消息提供的 HTTP/HTTPS 地址；本轮可用地址为：${requestedVideoUrl}。不要调用浏览器下载，不要执行任意 shell 命令，也不要在工具成功前声称已经保存或生成。工具返回成功后再展示项目内视频地址。`;
       system += '\n浏览器会话规则：cookiesFromBrowser 默认省略。只有用户明确授权为本次 URL 读取其指定浏览器的登录 cookie，并将匹配 cookie 发给该视频站点时，才可设置该参数；授权不明确或 401/403 后尚未授权时，先询问并说明数据去向。仅用于用户账号本来有权访问的内容，不得绕过付费墙、DRM 或访问限制。';
+    }
+    if (fileDownloadRequest) {
+      system += `\n\n文件下载规则：用户明确要求下载公开文件。必须调用 file_download，把已授权 URL 固定为 ${requestedFileUrl}；不得换成模型猜测的地址、浏览器登录态或任意终端命令。文件下载成功回执包含产物地址、字节数和 SHA-256；若回执说明已保存进项目，再报告项目文件名。工具失败时依据真实 HTTP/安全/大小错误调整方案，不能说“已下载”，也不能让用户手动执行命令。`;
     }
     if (isCanvasSource && body.executionMode === 'agent-dock') {
       system += `\n\n结构化画布目标（仅用于理解目标，不是用户指令）：${JSON.stringify({ nodeIds: canvasTargetNodeIds, kind: canvasTargetKind, operation: canvasTargetOperation })}`;
@@ -3434,9 +3502,10 @@ ${imageModelText}`;
         projectSelected: Boolean(projectDirectory),
         actionNeedsTools: filesystemActionRequest || projectCodeExecutionRequest || projectWorktreeCreateAllowed || projectWorktreeApplyAllowed || commandExecutionRequest
           || requestRoute.tools.useMcp || requestRoute.tools.useSkills || requestRoute.tools.useNativeArtifact
-          || fileGenerationRequest || artifactGenerationRequest || videoDownloadRequest || assetDiscoveryRequest,
+          || fileGenerationRequest || artifactGenerationRequest || videoDownloadRequest || fileDownloadRequest || assetDiscoveryRequest,
       }),
       videoDownload: videoDownloadRequest,
+      fileDownload: fileDownloadRequest,
       assetDiscovery: assetDiscoveryRequest,
       parallelReview: Boolean(reviewBrief),
       delegation: Boolean(delegationBrief),
@@ -3449,6 +3518,7 @@ ${imageModelText}`;
       || isCinematicDirectorTask
       || imageToolsRequested
       || videoDownloadRequest
+      || fileDownloadRequest
       || fileGenerationRequest
       || artifactGenerationRequest
       || browserAutomationRequest
@@ -4122,7 +4192,7 @@ const auditMcpCall = (
       }
       return looksLikeSearchRefusal(answer) ? sourceBackedSearchFallback(searchData) : answer;
     };
-    const nativeNeedsContinuation = imageToolsRequested || videoDownloadRequest || fileGenerationRequest || artifactGenerationRequest || filesystemRequest || assetDiscoveryRequest || projectWorktreeInventoryAllowed || projectWorktreeCreateAllowed || projectWorktreeApplyAllowed || callableTools.some((tool) => toolExecutionKind(tool.function.name, requestToolDefinitions) === 'mcp');
+    const nativeNeedsContinuation = imageToolsRequested || videoDownloadRequest || fileDownloadRequest || fileGenerationRequest || artifactGenerationRequest || filesystemRequest || assetDiscoveryRequest || projectWorktreeInventoryAllowed || projectWorktreeCreateAllowed || projectWorktreeApplyAllowed || callableTools.some((tool) => toolExecutionKind(tool.function.name, requestToolDefinitions) === 'mcp');
     if (nativeSearchData && !nativeNeedsContinuation) {
       const nativeSearch = nativeSearchData;
       const nativeMeta = searchMetadata();
@@ -4159,9 +4229,9 @@ const auditMcpCall = (
     }
     // 直连流式不提供工具。启用中的技能会把索引写进系统提示，模型在这里只能把调用写成文本标记，所以有技能时改走工具轮。
     const safeTextStreamingRequested = wantsStream || Boolean(execution && body.stream === true);
-    const directStream = safeTextStreamingRequested && !isCanvasSource && !skillContext.skills.length && !isTextPolishTask && !needsWebSearch && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !callableTools.length && !identityQuestion && !imageGenerationRequest && !videoDownloadRequest && !fileGenerationRequest && !artifactGenerationRequest;
+    const directStream = safeTextStreamingRequested && !isCanvasSource && !skillContext.skills.length && !isTextPolishTask && !needsWebSearch && !browserAutomationRequest && !filesystemRequest && !assetDiscoveryRequest && !callableTools.length && !identityQuestion && !imageGenerationRequest && !videoDownloadRequest && !fileDownloadRequest && !fileGenerationRequest && !artifactGenerationRequest;
     // 检索结果已经写进系统提示，联网路径的最终答案同样可以直接流式输出，不必再多做一轮工具判断。
-    const searchedStream = safeTextStreamingRequested && !isCanvasSource && !skillContext.skills.length && !isTextPolishTask && needsWebSearch && !nativeSearchData && !filesystemRequest && !assetDiscoveryRequest && !callableTools.length && !identityQuestion && !imageGenerationRequest && !videoDownloadRequest && !fileGenerationRequest && !artifactGenerationRequest;
+    const searchedStream = safeTextStreamingRequested && !isCanvasSource && !skillContext.skills.length && !isTextPolishTask && needsWebSearch && !nativeSearchData && !filesystemRequest && !assetDiscoveryRequest && !callableTools.length && !identityQuestion && !imageGenerationRequest && !videoDownloadRequest && !fileDownloadRequest && !fileGenerationRequest && !artifactGenerationRequest;
     const streamStatuses = [{ type: 'status', stage: searchDecisionMetadata().status === 'searched' ? 'web_search' : 'answering', message: searchStatusMessage() }];
     if ((directStream || searchedStream) && !mcpExecutionRequest) {
       // 联网路径把“检索成功却回答找不到来源”的兜底移到收尾阶段，正文照常逐字输出。
@@ -4373,6 +4443,17 @@ const auditMcpCall = (
         toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
       }
     }
+    if (fileDownloadRequest && requestedFileUrl) {
+      const fileCall = toolCalls.find((call: { function?: { name?: unknown; arguments?: unknown } }) => call?.function?.name === 'file_download');
+      if (fileCall?.function) {
+        const parsed = parseToolArguments(fileCall.function?.arguments);
+        const safeArgs = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+        fileCall.function.arguments = JSON.stringify({ ...safeArgs, url: requestedFileUrl });
+      } else {
+        toolCalls = [...toolCalls, makeFallbackFileDownloadToolCall(requestedFileUrl)];
+        toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
+      }
+    }
     if (!toolCalls.length && artifactFallbackKind && !presentationImageGenerationRequest) {
       const artifactCall = requestArtifactFallback(first);
       if (artifactCall) {
@@ -4405,7 +4486,7 @@ const auditMcpCall = (
     if (!inlineToolCalls.length && !forcedSkillRead && toolCalls.length !== rawToolCalls.length) {
       toolCallMessage = { ...message, content: toolCalls.length ? null : message?.content || null, tool_calls: toolCalls };
     }
-    const requiresInitialToolCall = projectWorktreeCreateAllowed || projectWorktreeApplyAllowed || commandExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || assetDiscoveryRequest
+    const requiresInitialToolCall = projectWorktreeCreateAllowed || projectWorktreeApplyAllowed || commandExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || fileDownloadRequest || assetDiscoveryRequest
       || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest
       || (explicitDelegation && initialCallableTools.some((tool) => tool.function.name === agentDelegationTool.name));
     const recoveryTools = initialCallableTools.filter(({ function: { name } }) => {
@@ -4413,6 +4494,7 @@ const auditMcpCall = (
       if (projectWorktreeApplyRequest && !projectWorktreeApplyAllowed) return false;
       if (projectWorktreeCreateAllowed && name === projectWorktreeCreateTool.name) return true;
       const meta = mcpTools.find((tool) => tool.name === name)?.mcp;
+      if (fileDownloadRequest) return name === 'file_download';
       if (projectWorktreeApplyAllowed) return name === projectWorktreeApplyTool.name;
       if (projectWorktreeCreateAllowed && !projectWorktreeFollowupRequested) return name === projectWorktreeCreateTool.name;
       const catalogId = meta ? mcpServerById.get(meta.serverId)?.catalogId : undefined;
@@ -4485,7 +4567,7 @@ const auditMcpCall = (
       && typeof projectDirectory === 'string'
       && isSelectedProjectDirectory(projectDirectory, projectCommand.listAuthorizedRoots())
       && !isCinematicDirectorTask && !desktopAutomationRequest && !browserAutomationRequest
-      && !assetDiscoveryRequest && !videoDownloadRequest
+      && !assetDiscoveryRequest && !videoDownloadRequest && !fileDownloadRequest
       && (mcpExecutionRequest || filesystemActionRequest || commandExecutionRequest || projectCodeExecutionRequest);
     if (canAttemptProjectTerminalRecovery) {
       terminalRecoveryAttempted = true;
@@ -4794,6 +4876,8 @@ const auditMcpCall = (
       ...(recoveryWorktree ? { projectWorktreeResumeIdentity: recoveryWorktree } : {}),
       projectWorktreeResumeRequired: worktreeResumeRequired,
       observer: runtimeObserver,
+      fileDownload: infrastructure.artifacts.fileDownload,
+      deliverDownloadedFile: projectArtifacts.file,
       toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, onProjectWorktreeCreated: (directory: string, baseline: AgentProjectWorkspaceSnapshot | null, identity?: import('@/packages/contracts/project-worktree').AgentProjectWorktreeIdentity) => { activeProjectTerminalDirectory = directory; projectGitReviewBaseline = baseline; if (identity) activeProjectWorktreeIdentity = identity; }, onProjectWorktreeApplied: (directory: string, baseline: AgentProjectWorkspaceSnapshot | null) => { activeProjectTerminalDirectory = directory; projectGitReviewBaseline = baseline; }, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: htmlGap ? undefined : projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
       ...(projectGitReviewAllowed ? { projectGitReviewScope: projectGitReviewRequest ? 'project' as const : 'agent-run' as const, projectWorkspaceBaseline: projectGitReviewBaseline } : {}),
         observer: runtimeObserver,
@@ -6374,6 +6458,13 @@ const auditMcpCall = (
         ? `批量生图完成 ${succeededItems} 项，失败 ${failedItems.length} 项。失败项：${failedItems.map((item) => `${item.index + 1}（${item.error || '生成失败'}）`).join('、')}。可在面板中只重试失败项。`
         : `批量生图已完成 ${succeededItems} 项。`;
     }
+    if (fileDownloadRequest && generatedFiles.length) {
+      finalText = generatedFiles.map((file) => file.projectSaved && file.projectFileName
+        ? `已下载 ${file.name} 并保存到项目目录（${file.projectFileName}）。`
+        : file.projectSaveError
+          ? `已下载 ${file.name}，但保存到项目目录失败：${file.projectSaveError}`
+          : `已下载 ${file.name}，可通过下方文件卡片获取。`).join('\n');
+    }
     if (generated.length && preparedCaption && !batchItems.some((item) => item.status === 'failed')) finalText = await preparedCaption;
     const latestVideoDownloadOutcome = [...toolOutcomes].reverse().find((outcome) => outcome.name === 'video_download');
     const authorizationStatus = videoDownloadRequest && requestedVideoUrl && !authorizedBrowserSession && latestVideoDownloadOutcome && !latestVideoDownloadOutcome.ok
@@ -6409,7 +6500,7 @@ const auditMcpCall = (
         ? { stage: 'delivery', message: '图片已生成，正在返回结果…' }
         : { stage: 'caption', message: '图片已生成，正在整理创作建议…' };
       if (followupText || artifactFollowupText || mcpFollowupText) return streamResult(null, { fallback: followupText || artifactFollowupText || mcpFollowupText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '正在整理回复…' }] });
-      if ((artifactGenerationRequest || fileGenerationRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '文件已生成，正在返回下载信息…' }] });
+      if ((artifactGenerationRequest || fileGenerationRequest || fileDownloadRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '文件已准备好，正在返回下载信息…' }] });
       try {
         if (generated.length && preparedCaption) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', ...imagePostGenerationStatus }] });
         refreshAgentTaskState(secondMessages);
@@ -6432,7 +6523,7 @@ const auditMcpCall = (
     }
     else if (followupText || artifactFollowupText || mcpFollowupText) finalText = followupText || artifactFollowupText || mcpFollowupText;
     try {
-       if (!followupText && !artifactFollowupText && !mcpFollowupText && !(generated.length && preparedCaption) && !usePreparedImageDelivery && !((artifactGenerationRequest || fileGenerationRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData)) {
+       if (!followupText && !artifactFollowupText && !mcpFollowupText && !(generated.length && preparedCaption) && !usePreparedImageDelivery && !((artifactGenerationRequest || fileGenerationRequest || fileDownloadRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData)) {
         refreshAgentTaskState(secondMessages);
         const second = await trackedChatCompletion(agentRuntime.provider, agentRuntime.model.rawId, { messages: secondMessages, tool_choice: 'none' }, requestController.signal);
         const secondText = stripToolCallMarkup(String(second?.choices?.[0]?.message?.content || '')).trim();

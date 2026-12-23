@@ -52,6 +52,7 @@ export {
   catalogEntryBinPath,
   catalogEntryBrowserMode,
   catalogEntryEnabled,
+  clearCatalogEntryEnabled,
   catalogEntryError,
   catalogEntryReady,
   catalogEntryToolsets,
@@ -143,6 +144,7 @@ export {
   cancelCatalogInstall,
   catalogRuntimeStatus,
   installCatalogServer,
+  prepareAgentBrowserRuntime,
   prepareAgentDesktopRuntime,
   resolveCatalogInstallLogFile,
   resolveNpmCliPath,
@@ -150,7 +152,7 @@ export {
   startCatalogServer,
   stopCatalogServer,
 } from './catalog-runtime';
-export type { McpCatalogRuntimeState, McpCatalogRuntimeStatus } from './catalog-runtime';
+export type { AgentBrowserRuntimePreparation, McpCatalogRuntimeState, McpCatalogRuntimeStatus } from './catalog-runtime';
 export { ensureLinuxDesktopDependencies, linuxDesktopPackagePlan, parseOsRelease } from './linux-desktop-dependencies';
 export {
   MCP_LAZY_KEYWORD_LIMIT,

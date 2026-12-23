@@ -1,6 +1,6 @@
 import { projectExecutionExcluded } from '@/packages/agent-core/local-project-check';
 import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
-import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
+import { isAgentSelectedProjectCodeWorkRequest, isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 import type { AgentInteractionMode } from '@/packages/contracts/planning';
 
 export type ProjectTerminalFallbackGate = {
@@ -36,6 +36,11 @@ export type ProjectCodeExecutionInput = {
 export function isExecutableProjectCodeRequest(input: ProjectCodeExecutionInput): boolean {
   const softwareBuildRequest = isSoftwareProjectBuildRequest(input.requestText);
   const workModeIncident = input.interactionMode === 'work' && input.projectWritable === true && isWorkModeProjectIncident(input.requestText);
+  const selectedProjectCodeWork = isAgentSelectedProjectCodeWorkRequest({
+    instruction: input.requestText,
+    interactionMode: input.interactionMode || 'auto',
+    projectWritable: input.projectWritable === true,
+  });
   return input.executionAllowed
     && input.projectSelected
     && input.interactionMode !== 'conversation'
@@ -43,7 +48,7 @@ export function isExecutableProjectCodeRequest(input: ProjectCodeExecutionInput)
     && !projectExecutionExcluded(input.requestText)
     && !PROJECT_CODE_INFORMATION_QUESTION.test(input.requestText)
     && !REMOTE_REPOSITORY_DATA_REQUEST.test(input.requestText)
-    && (softwareBuildRequest || workModeIncident
+    && (softwareBuildRequest || workModeIncident || selectedProjectCodeWork
       || (PROJECT_INCIDENT.test(input.requestText)
         ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(input.requestText)
         : PROJECT_CODE_WORK_TERMS.test(input.requestText) && PROJECT_CODE_ACTION_TERMS.test(input.requestText)));

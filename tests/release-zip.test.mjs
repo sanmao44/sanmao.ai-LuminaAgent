@@ -6,7 +6,6 @@ import { constants } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { isReleaseMediaRelayConfigValid } from '../scripts/media-relay-policy.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -47,11 +46,13 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
     await mkdir(join(cwd, 'relay'));
     await writeFile(join(cwd, 'relay/default-config.json'), JSON.stringify({ defaultMediaRelayUrl: '' }));
     await writeFile(join(cwd, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    await mkdir(join(cwd, 'scripts'));
+    await writeFile(join(cwd, 'scripts/update-required-files.json'), JSON.stringify({ format: 'sanmao-update-required-files', files: ['package.json'] }));
     await writeFile(join(cwd, 'update.json'), '{}');
     await mkdir(join(cwd, 'nested-workspace'));
     await writeFile(join(cwd, '.gitattributes'), 'nested-workspace/** export-ignore\n');
     await writeFile(join(cwd, 'nested-workspace/private-preview.png'), 'excluded fixture');
-    await execFileAsync('git', ['add', '--force', '.gitattributes', 'nested-workspace/private-preview.png', 'relay/default-config.json', 'package.json', 'update.json'], { cwd });
+    await execFileAsync('git', ['add', '--force', '.gitattributes', 'nested-workspace/private-preview.png', 'relay/default-config.json', 'package.json', 'scripts/update-required-files.json', 'update.json'], { cwd });
     const { stdout } = await execFileAsync('git', ['write-tree'], { cwd });
     await execFileAsync(process.execPath, [
       resolve('scripts/build-release-zip.mjs'), '--ref', stdout.trim(), '--output', output,
@@ -68,26 +69,32 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
   }
 });
 
-let committedRelayConfig = {};
-try {
-  const committedConfig = await execFileAsync('git', ['show', 'HEAD:relay/default-config.json'], { cwd: resolve('.') });
-  committedRelayConfig = JSON.parse(committedConfig.stdout);
-} catch {}
-
-test('发布 ZIP 为中文文件名设置 UTF-8 标志', {
-  skip: !isReleaseMediaRelayConfigValid(committedRelayConfig),
-}, async () => {
+test('发布 ZIP 校验启动所需文件并为中文文件名设置 UTF-8 标志', async () => {
   const temporaryDirectory = await mkdtemp(join(resolve('.data'), 'release-zip-test-'));
   const output = join(temporaryDirectory, 'release.zip');
   try {
+    const cwd = temporaryDirectory;
+    await execFileAsync('git', ['init', '--quiet'], { cwd });
+    await mkdir(join(cwd, 'relay'));
+    await mkdir(join(cwd, 'scripts'));
+    await writeFile(join(cwd, 'relay/default-config.json'), JSON.stringify({ defaultMediaRelayUrl: '' }));
+    await writeFile(join(cwd, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    await writeFile(join(cwd, '启动说明.txt'), 'ready');
+    await writeFile(join(cwd, 'scripts/update-required-files.json'), JSON.stringify({
+      format: 'sanmao-update-required-files',
+      files: ['package.json', '启动说明.txt'],
+    }));
+    await execFileAsync('git', ['add', '--force', 'relay/default-config.json', 'package.json', '启动说明.txt', 'scripts/update-required-files.json'], { cwd });
+    const { stdout } = await execFileAsync('git', ['write-tree'], { cwd });
     await execFileAsync(process.execPath, [
-      'scripts/build-release-zip.mjs', '--ref', 'HEAD', '--output', output,
-    ], { cwd: resolve('.') });
+      resolve('scripts/build-release-zip.mjs'), '--ref', stdout.trim(), '--output', output,
+    ], { cwd });
 
     const entries = readCentralDirectory(await readFile(output));
     const nonAsciiEntries = entries.filter((entry) => entry.nameBytes.some((byte) => byte >= 0x80));
     assert.ok(nonAsciiEntries.length > 0, '发布包应包含当前项目的中文文件名');
     assert.ok(nonAsciiEntries.every((entry) => (entry.flags & 0x0800) !== 0));
+    assert.ok(entries.some((entry) => entry.name === 'scripts/update-required-files.json'));
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }

@@ -166,7 +166,7 @@ function Restore-PreviousProgram {
       Remove-Item -Recurse -Force
   }
   Get-ChildItem -LiteralPath $backupPath -Force | ForEach-Object {
-    Move-Item -LiteralPath $_.FullName -Destination $TargetPath -Force
+    Copy-Item -LiteralPath $_.FullName -Destination $TargetPath -Recurse -Force
   }
   return $true
 }
@@ -196,7 +196,7 @@ function Start-RolledBackService {
     Remove-Item -LiteralPath $launcherStdoutPath, $launcherStderrPath -Force -ErrorAction SilentlyContinue
     $script:launcherProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WorkingDirectory $TargetPath -WindowStyle Hidden -RedirectStandardOutput $launcherStdoutPath -RedirectStandardError $launcherStderrPath -PassThru
     $ports = if ($Port -ge 1024 -and $Port -le 65525) { @($Port) } else { @(3210) }
-    $deadline = (Get-Date).AddSeconds(600)
+    $deadline = (Get-Date).AddMinutes(30)
     while ((Get-Date) -lt $deadline) {
       foreach ($probePort in $ports) {
         if (Test-SanmaoHealthEndpoint -Port $probePort) { return $true }
@@ -261,6 +261,31 @@ try {
   }
   Write-UpdateLog "更新包版本校验通过：$($package.version)"
 
+  $archiveManifestPath = Join-Path $packageRoot 'scripts\update-required-files.json'
+  $manifestIsInArchive = Test-Path -LiteralPath $archiveManifestPath -PathType Leaf
+  $requiredFilesManifestPath = if ($manifestIsInArchive) { $archiveManifestPath } else { Join-Path $TargetPath 'scripts\update-required-files.json' }
+  if (-not (Test-Path -LiteralPath $requiredFilesManifestPath -PathType Leaf)) {
+    throw '当前程序缺少更新包关键文件清单，已取消更新。'
+  }
+  $requiredFilesManifest = Get-Content -LiteralPath $requiredFilesManifestPath -Raw | ConvertFrom-Json
+  if ($requiredFilesManifest.format -ne 'sanmao-update-required-files' -or $null -eq $requiredFilesManifest.files -or @($requiredFilesManifest.files).Count -eq 0) {
+    throw '更新包关键文件清单无效，服务未停止。'
+  }
+  $requiredFiles = @($requiredFilesManifest.files)
+  if ($manifestIsInArchive) { $requiredFiles = @('scripts\update-required-files.json') + $requiredFiles }
+  foreach ($requiredFile in $requiredFiles) {
+    $relativePath = ([string]$requiredFile).Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+    if ([string]::IsNullOrWhiteSpace($relativePath) -or [System.IO.Path]::IsPathRooted($relativePath) -or $relativePath -match '(^|[\\/])\.\.([\\/]|$)') {
+      throw '更新包关键文件清单包含无效路径，服务未停止。'
+    }
+    $candidatePath = [System.IO.Path]::GetFullPath((Join-Path $packageRoot $relativePath))
+    $packagePrefix = [System.IO.Path]::GetFullPath($packageRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $candidatePath.StartsWith($packagePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
+      throw "更新包不完整，缺少关键文件：$requiredFile。服务未停止。"
+    }
+  }
+  Write-UpdateLog "更新包关键文件校验通过：$(@($requiredFilesManifest.files).Count) 个"
+
   Stop-CurrentServer
 
   # 只替换程序文件；用户数据、环境变量和已安装依赖保留不动。
@@ -317,7 +342,7 @@ try {
   } else {
     $restartPorts = @(3210)
   }
-  $deadline = (Get-Date).AddSeconds(600)
+  $deadline = (Get-Date).AddMinutes(30)
   $ready = $false
   $lastProgressAt = Get-Date
   while ((Get-Date) -lt $deadline) {
@@ -363,12 +388,17 @@ try {
   if ($rollbackSucceeded) {
     Write-UpdateLog '旧版本服务已恢复'
     Write-UpdateProgress 'failed' '更新失败，已自动恢复旧服务，可重新尝试更新。' 0
+    if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Recurse -Force -ErrorAction SilentlyContinue }
   } else {
-    Write-UpdateProgress 'failed' '更新失败，请检查更新日志后重试' 0
+    if (Test-Path -LiteralPath $backupPath) {
+      Write-UpdateLog "旧版本备份已保留，可用于恢复：$backupPath"
+      Write-UpdateProgress 'failed' '更新失败且自动恢复未完成；旧版本备份已保留，请检查更新日志后恢复。' 0
+    } else {
+      Write-UpdateProgress 'failed' '更新失败，请检查更新日志后重试' 0
+    }
   }
   Remove-UpdateDrainMarker
   Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-OwnedUpdateLock
   throw
 }

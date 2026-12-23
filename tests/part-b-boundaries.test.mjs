@@ -219,6 +219,7 @@ test('work mode preserves explicit project implementation work when intent wordi
   for (const requestText of [
     '请修复当前项目的 Bug。',
     '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。',
+    '请修复这个 Bug，然后运行相关测试。',
   ]) {
     const repair = plan(requestText, 'work');
     assert.equal(repair.intentDecision.mode, 'execute', requestText);

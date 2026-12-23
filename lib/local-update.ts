@@ -12,6 +12,7 @@ import {
   removeOwnedRuntimeOperationLock,
 } from '@/lib/runtime-operation';
 import { resolveLocalDataDir } from '@/lib/data-paths';
+import { missingUpdateArchiveFiles } from '@/lib/update-package';
 
 const MAX_UPDATE_BYTES = 150 * 1024 * 1024;
 const MAX_PACKAGE_SOURCES = 6;
@@ -589,6 +590,27 @@ export async function runLocalUpdate(status: UpdateStatus, options: LocalUpdateO
       new Set([status.packageUrl, status.packageUrl ? githubArchiveFallback(status.packageUrl) : undefined].filter(Boolean) as string[]),
     );
     setUpdateProgress(jobId, { stage: 'verifying', message: '正在校验更新包完整性…', percent: 96, downloadedBytes: download.bytes, totalBytes: download.bytes });
+    const requiredManifestPath = join(root, 'scripts', 'update-required-files.json');
+    const requiredManifest = JSON.parse(await readFile(requiredManifestPath, 'utf8')) as { format?: unknown; files?: unknown };
+    if (requiredManifest.format !== 'sanmao-update-required-files' || !Array.isArray(requiredManifest.files) || requiredManifest.files.length === 0) {
+      throw new Error('本地更新关键文件清单无效，已取消更新');
+    }
+    const archiveBytes = await readFile(archivePath);
+    const requiredFiles: string[] = [];
+    if (missingUpdateArchiveFiles(archiveBytes, ['scripts/update-required-files.json']).length === 0) {
+      requiredFiles.push('scripts/update-required-files.json');
+    }
+    for (const candidate of requiredManifest.files as unknown[]) {
+      if (typeof candidate !== 'string' || !candidate || candidate.startsWith('/') || candidate.includes('\\') || candidate.split('/').includes('..')) {
+        throw new Error('本地更新关键文件清单包含无效路径，已取消更新');
+      }
+      requiredFiles.push(candidate);
+    }
+    const missingFiles = missingUpdateArchiveFiles(archiveBytes, requiredFiles);
+    if (missingFiles.length > 0) {
+      throw new Error('更新包不完整，缺少关键文件：' + missingFiles.join('、') + '。应用保持运行，未应用更新');
+    }
+
     await writeFile(metadataPath, JSON.stringify({
       format: 'sanmao-local-update',
       version: status.latestVersion,

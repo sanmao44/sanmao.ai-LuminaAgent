@@ -14,15 +14,20 @@ import {
   catalogBrowserBridge,
   catalogEntryBrowserMode,
   catalogEntryEnabled,
+  catalogEntryBrowserExecutablePath,
   catalogServerConfig,
   catalogDataDir,
   detectSystemBrowser,
+  readCatalogState,
   requireStdioCatalogEntry,
   isCatalogInstalled,
   resolveCatalogInstallRoot,
   resolveCatalogUvExecutable,
   catalogEntryAvailable,
+  setCatalogEntryBrowserMode,
+  setCatalogEntryBrowserExecutablePath,
   setCatalogEntryEnabled,
+  clearCatalogEntryEnabled,
   type McpCatalogBrowser,
   type McpCatalogBrowserMode,
   type McpStdioCatalogEntry,
@@ -36,6 +41,7 @@ import type { McpCatalogRuntimeState, McpCatalogRuntimeSummary } from '@/package
 export const MCP_CATALOG_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const MCP_CATALOG_UV_INSTALL_TIMEOUT_MS = 20 * 60_000;
 const MCP_CATALOG_ARCHIVE_INSTALL_TIMEOUT_MS = 30 * 60_000;
+const MCP_PLAYWRIGHT_BROWSER_INSTALL_TIMEOUT_MS = 30 * 60_000;
 const LOG_TAIL_CHARS = 4000;
 const NPM_MIRROR = 'https://registry.npmmirror.com';
 
@@ -69,7 +75,7 @@ export type McpCatalogRuntimeStatus = McpCatalogRuntimeSummary & {
    * 用户看到的就是「扩展明明装着，却说没装」。面板据此提示重启。
    */
   argsStale: boolean;
-  /** 进程启动时接的浏览器可执行文件；没有或不是扩展模式就是 null。 */
+  /** 进程启动时接的浏览器可执行文件；系统浏览器按 channel 启动时为 null。 */
   startedBrowserPath: string | null;
 };
 
@@ -473,6 +479,7 @@ export async function startCatalogServer(
   }
   const browser = detectSystemBrowser();
   const browserMode = catalogEntryBrowserMode(entry.id, options);
+  const configuredBrowserExecutablePath = catalogEntryBrowserExecutablePath(entry.id, options);
   if (browserMode === 'extension') {
     if (!entry.browserExtension) throw new Error(`${entry.name}没有「接日常浏览器」这种用法`);
     const bridge = catalogBrowserBridge(entry, options);
@@ -483,7 +490,7 @@ export async function startCatalogServer(
     if (bridge && bridge.extensionInstalled === false) {
       throw new Error(`在「${bridge.browserName}」里没找到 Playwright Extension（查的是 ${bridge.userDataDir}）：先在它的扩展页装好并启用，或者把浏览器路径改成装了扩展的那个`);
     }
-  } else if (entry.needsBrowser && !browser.channel) {
+  } else if (entry.needsBrowser && !browser.channel && !configuredBrowserExecutablePath) {
     throw new Error('没有找到可用的浏览器：请先安装 Google Chrome 或 Microsoft Edge，再回来打开这个服务');
   }
   // 没有授权目录时服务会打印用法后直接退出：与其让用户看到一段 stderr，不如在这里说清楚缺什么。
@@ -510,6 +517,11 @@ export type AgentDesktopRuntimePreparation =
   | { state: 'ready'; installedNow: boolean; catalogId: string }
   | { state: 'unsupported'; reason: string };
 
+export type AgentBrowserRuntimePreparation =
+  | { state: 'ready'; installedNow: boolean; browserInstalledNow: boolean; catalogId: 'playwright' }
+  | { state: 'disabled'; reason: string }
+  | { state: 'unsupported'; reason: string };
+
 type CatalogServerStartDependencies = {
   platform?: string;
   isAvailable?: (entry: McpStdioCatalogEntry) => boolean;
@@ -526,6 +538,135 @@ type AgentDesktopRuntimePreparationDependencies = {
   install: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
   start: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
 };
+
+type AgentBrowserRuntimePreparationDependencies = {
+  platform: NodeJS.Platform;
+  isAvailable: (entry: McpStdioCatalogEntry) => boolean;
+  isInstalled: (entry: McpStdioCatalogEntry, options: { dataDir?: string }) => boolean;
+  install: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
+  start: (id: string, options: { dataDir?: string; signal?: AbortSignal }) => Promise<unknown>;
+  detectBrowser: (platform?: string) => { channel: McpCatalogBrowser | null; path: string | null };
+  installBrowser: (options: { dataDir?: string; signal?: AbortSignal }) => Promise<string>;
+};
+
+async function installPlaywrightManagedChromium(options: { dataDir?: string; signal?: AbortSignal } = {}) {
+  const entry = requireStdioCatalogEntry('playwright');
+  const installRoot = resolveCatalogInstallRoot(entry.id, options);
+  const cliCandidates = [
+    path.join(installRoot, 'node_modules', 'playwright', 'cli.js'),
+    path.join(installRoot, 'node_modules', '@playwright', 'mcp', 'node_modules', 'playwright', 'cli.js'),
+  ];
+  const playwrightCli = cliCandidates.find((candidate) => existsSync(candidate));
+  if (!playwrightCli) throw new Error('Playwright MCP 已安装，但缺少随包提供的浏览器安装器');
+  const browserRoot = path.join(catalogDataDir(options), 'browser', 'browsers');
+  mkdirSync(browserRoot, { recursive: true });
+  const env = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browserRoot };
+
+  const run = (args: string[], label: string, recordLog = true) => new Promise<string>((resolve, reject) => {
+    options.signal?.throwIfAborted();
+    const child = spawn(process.execPath, args, {
+      shell: false,
+      windowsHide: true,
+      cwd: installRoot,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve(stdout);
+    };
+    const abort = () => {
+      try { child.kill(); } catch {}
+      finish(options.signal?.reason instanceof Error ? options.signal.reason : new Error('浏览器运行时安装已取消'));
+    };
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout = (stdout + chunk).slice(-12_000);
+      if (recordLog) appendLog(entry, chunk, options);
+    });
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-12_000);
+      if (recordLog) appendLog(entry, chunk, options);
+    });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish(new Error(`${label}超时（30 分钟），请检查网络后重试`));
+    }, MCP_PLAYWRIGHT_BROWSER_INSTALL_TIMEOUT_MS);
+    timer.unref?.();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    if (options.signal?.aborted) abort();
+    child.on('error', (error) => finish(new Error(`${label}：${error.message}`)));
+    child.on('exit', (code) => code === 0
+      ? finish()
+      : finish(new Error(`${label}（退出码 ${code ?? 'null'}）：${(stderr || stdout).trim().slice(-800) || '没有更多信息'}`)));
+  });
+
+  appendLog(entry, '[安装器] 没检测到可用的系统浏览器，正在把 Chromium 安装到 SANMAO.AI 数据目录。\n', options);
+  await run([playwrightCli, 'install', 'chromium'], 'Chromium 安装失败');
+  options.signal?.throwIfAborted();
+  const resolveScript = "const { createRequire } = require('node:module'); const local = createRequire(process.argv[1]); process.stdout.write(local('playwright').chromium.executablePath());";
+  const executablePath = path.resolve((await run(['-e', resolveScript, playwrightCli], 'Chromium 路径读取失败', false)).trim());
+  const relative = path.relative(browserRoot, executablePath);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !existsSync(executablePath)) {
+    throw new Error('Chromium 安装后没有找到数据目录内的浏览器可执行文件');
+  }
+  return executablePath;
+}
+
+/** Prepare browser automation only for explicit browser tasks, before MCP discovery. */
+export async function prepareAgentBrowserRuntime(
+  options: { dataDir?: string; signal?: AbortSignal } = {},
+  dependencies: Partial<AgentBrowserRuntimePreparationDependencies> = {},
+): Promise<AgentBrowserRuntimePreparation> {
+  const platform = dependencies.platform ?? process.platform;
+  const entry = requireStdioCatalogEntry('playwright');
+  const runtimeOptions = { ...(options.dataDir ? { dataDir: options.dataDir } : {}) };
+  const saved = readCatalogState(runtimeOptions)[entry.id];
+  if (saved?.enabled === false) {
+    return { state: 'disabled', reason: '浏览器控制已在 MCP 设置中关闭；本轮没有重新启用它。' };
+  }
+  const isAvailable = dependencies.isAvailable ?? ((candidate) => catalogEntryAvailable(candidate, platform));
+  if (!isAvailable(entry)) return { state: 'unsupported', reason: `当前系统 ${platform} 没有可用的 Playwright 浏览器运行包。` };
+  options.signal?.throwIfAborted();
+
+  const isInstalled = dependencies.isInstalled ?? isCatalogInstalled;
+  const installedNow = !isInstalled(entry, runtimeOptions);
+  if (installedNow) await (dependencies.install ?? installCatalogServer)(entry.id, { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) });
+  options.signal?.throwIfAborted();
+
+  // Default extension mode requires a separate browser extension. Automatic browser tasks use an
+  // isolated managed profile unless the user deliberately configured extension mode.
+  if (!saved?.browserMode) setCatalogEntryBrowserMode(entry.id, 'managed', runtimeOptions);
+  const browserMode = catalogEntryBrowserMode(entry.id, runtimeOptions);
+  const detectedBrowser = (dependencies.detectBrowser ?? detectSystemBrowser)(platform);
+  const configuredExecutable = catalogEntryBrowserExecutablePath(entry.id, runtimeOptions);
+  let browserInstalledNow = false;
+  if (browserMode === 'managed' && !detectedBrowser.channel && !configuredExecutable) {
+    const executablePath = await (dependencies.installBrowser ?? installPlaywrightManagedChromium)(
+      { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) },
+    );
+    setCatalogEntryBrowserExecutablePath(entry.id, executablePath, runtimeOptions);
+    browserInstalledNow = true;
+  }
+  options.signal?.throwIfAborted();
+  try {
+    await (dependencies.start ?? startCatalogServer)(entry.id, { ...runtimeOptions, ...(options.signal ? { signal: options.signal } : {}) });
+  } catch (error) {
+    // startCatalogServer disables a failed service. Undo only the implicit default so a transient
+    // failure can be retried on the next explicit browser task; keep a user's saved disable intact.
+    if (saved?.enabled !== true) clearCatalogEntryEnabled(entry.id, runtimeOptions);
+    throw error;
+  }
+  return { state: 'ready', installedNow, browserInstalledNow, catalogId: 'playwright' };
+}
 
 /** Prepare local desktop automation only when an Agent turn explicitly needs it. */
 export async function prepareAgentDesktopRuntime(

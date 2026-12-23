@@ -1,4 +1,4 @@
-import { TEXT_FILE_MAX_PER_CALL } from '../contracts/artifact';
+import { TEXT_FILE_MAX_PER_CALL, type ArtifactDescriptor } from '../contracts/artifact';
 import type { AgentGeneratedFile } from '../contracts/agent';
 import type { CanvasPatch } from '../contracts/canvas';
 import type { ChatMessage } from '../contracts/chat';
@@ -8,6 +8,16 @@ export type NativeCapabilityResult = {
   message: ChatMessage;
   files?: Array<{ name: string; size: number; [key: string]: unknown }>;
   canvasPatch?: CanvasPatch;
+};
+
+export type FileDownloadCapabilityInput = NativeCapabilityInput & {
+  fileDownload?: (input: { url: string; filename?: string; signal: AbortSignal; onProgress?: (message: string) => void }) => Promise<{
+    artifact: ArtifactDescriptor;
+    sourceUrl: string;
+    sha256: string;
+    contentType: string;
+  }>;
+  deliverDownloadedFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
 };
 
 const VIDEO_DOWNLOAD_AUTO_BROWSER_SESSIONS: VideoDownloadBrowserSession[] = [
@@ -68,6 +78,43 @@ export function executeFileCapability(input: NativeCapabilityInput): { message: 
     files.push(file);
   }
   return { message: toolMessage(input.callId, { ok: true, count: files.length, files: files.map((file) => ({ name: file.name, size: file.size })) }), files };
+}
+
+/** Execute a bounded public file download and persist it as an artifact. */
+export async function executeFileDownloadCapability(input: FileDownloadCapabilityInput): Promise<NativeCapabilityResult & { files?: AgentGeneratedFile[] }> {
+  const url = String(input.args.url || '').trim();
+  if (!url || !input.fileDownload) return { message: toolMessage(input.callId, { ok: false, error: '当前未配置可用的文件下载器' }) };
+  try {
+    const result = await input.fileDownload({
+      url,
+      ...(typeof input.args.filename === 'string' && input.args.filename.trim() ? { filename: input.args.filename.trim() } : {}),
+      signal: input.signal,
+      onProgress: (message) => input.onProgress?.(message),
+    });
+    const file: AgentGeneratedFile = {
+      name: result.artifact.name,
+      mimeType: result.artifact.mimeType,
+      size: result.artifact.size,
+      artifactId: result.artifact.id,
+      downloadUrl: result.artifact.downloadUrl,
+    };
+    const delivered = input.deliverDownloadedFile ? await input.deliverDownloadedFile(file) : file;
+    return {
+      message: toolMessage(input.callId, {
+        ok: true,
+        file: delivered,
+        sourceUrl: result.sourceUrl,
+        sha256: result.sha256,
+        contentType: result.contentType,
+        ...(delivered.projectSaved && delivered.projectFileName ? { savedToProject: delivered.projectFileName } : {}),
+        ...(delivered.projectSaveError ? { projectSaveError: delivered.projectSaveError } : {}),
+      }),
+      files: [delivered],
+    };
+  } catch (error) {
+    if (input.signal.aborted) throw input.signal.reason || error;
+    return { message: toolMessage(input.callId, { ok: false, error: error instanceof Error ? error.message : String(error) }) };
+  }
 }
 
 export function executeCanvasCapability(input: NativeCapabilityInput): NativeCapabilityResult {

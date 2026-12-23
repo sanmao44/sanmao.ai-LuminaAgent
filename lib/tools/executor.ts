@@ -8,7 +8,7 @@
  */
 import type { ToolDefinition, ToolTag } from './registry';
 
-export type ToolExecutionKind = 'web' | 'file' | 'project-filesystem' | 'project-git-review' | 'project-worktree-inventory' | 'project-worktree-create' | 'project-worktree-apply' | 'video-download' | 'artifact' | 'image' | 'skill' | 'tabbit' | 'mcp' | 'mcp-manage' | 'canvas' | 'command' | 'asset-discovery' | 'plan-update';
+export type ToolExecutionKind = 'web' | 'file' | 'file-download' | 'project-filesystem' | 'project-git-review' | 'project-worktree-inventory' | 'project-worktree-create' | 'project-worktree-apply' | 'video-download' | 'artifact' | 'image' | 'skill' | 'tabbit' | 'mcp' | 'mcp-manage' | 'canvas' | 'command' | 'asset-discovery' | 'plan-update';
 
 /** 一个工具只归入第一类命中的标签；archive_generate 带 artifact + archive，复用 artifact 分支。 */
 const KIND_BY_TAG: ReadonlyArray<readonly [ToolTag, ToolExecutionKind]> = [
@@ -36,6 +36,7 @@ export function kindForTool(definition: Pick<ToolDefinition, 'name' | 'tags' | '
   // asset_discovery intentionally reuses the existing `file` contract tag;
   // keep its read-only adapter isolated without widening packages/contracts.
   if (definition.name === 'asset_discovery') return 'asset-discovery';
+  if (definition.name === 'file_download') return 'file-download';
   if (definition.tags.includes('tabbit')) return 'tabbit';
   if (definition.source === 'mcp') return 'mcp';
   for (const [tag, kind] of KIND_BY_TAG) {

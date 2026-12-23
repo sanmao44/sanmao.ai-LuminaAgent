@@ -76,6 +76,7 @@ const MODULES = [
   'lib/tools/mcp-admin',
   'lib/tools/canvas',
   'lib/tools/video',
+  'lib/tools/file-download',
   'lib/tools/command',
   'lib/tools/index',
   'lib/mcp/types',

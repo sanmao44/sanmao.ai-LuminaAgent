@@ -38,6 +38,24 @@ test('a full read requires adapter evidence for the exact bytes even if a previe
   }
 });
 
+test('simple file delivery needs exact readback, not a project code check', () => {
+  const content = 'SANMAO agent file delivery check 2026-12-23';
+  const verification = createDeliveryVerification({ ...scope, projectWork: true,
+    plan: { objective: '仅创建文件 agent-execution-check.txt 并写入指定内容', acceptanceCriteria: ['读回文件并确认内容完全一致'] } }, hash);
+  const observe = (name, args, receipt) => verification.observe(name, JSON.stringify(args), JSON.stringify({ ok: true, ...receipt }));
+  const path = '测试/agent-execution-check.txt';
+  assert.equal(verification.gap(false), undefined);
+  observe('write_file', { path, content });
+  assert.equal(verification.gap(false), 'readback');
+  observe('read_text_file', { path }, { content, fileTextSha256: hash(content) });
+  assert.equal(verification.gap(false), undefined);
+});
+
+test('code changes described as file edits still require a project check', () => {
+  const { check, gap } = fixture('修改 src/agent.ts 文件修复路由 Bug');
+  assert.equal(gap(), 'project_check');
+  assert.equal(check.canCheck(JSON.stringify({ command: 'npm run check' }), false), true);
+});
 test('moves preserve pending content checks and verified edits must match the pre-edit bytes', () => {
   const { observe, gap } = fixture();
   observe('write_file', { path: 'a', content: 'hello' });

@@ -252,12 +252,18 @@ export default function UpdateNotice() {
     void check(Date.now() - lastChecked > CHECK_INTERVAL);
   }, [check]);
 
+  const rejectedPackage = Boolean(
+    updateProgress?.stage === 'failed'
+    && updateProgress.version === status?.latestVersion
+    && updateProgress.error?.startsWith('更新包不完整，缺少关键文件：'),
+  );
   const updateLabel = useMemo(() => {
     if (applyState === 'working') return '正在启动更新…';
     if (applyState === 'started') return '更新进行中…';
+    if (rejectedPackage) return '此版本发布包不完整';
     if (status?.applyUnavailableReason === 'missing-package' || status?.applyUnavailableReason === 'missing-checksum') return '暂不可安全更新';
     return status?.canApply ? '立即更新并重启' : '前往下载';
-  }, [applyState, status?.applyUnavailableReason, status?.canApply]);
+  }, [applyState, rejectedPackage, status?.applyUnavailableReason, status?.canApply]);
 
   function dismissUpdate() {
     if (status?.latestVersion) window.localStorage.setItem(DISMISSED_KEY, status.latestVersion);
@@ -460,13 +466,13 @@ export default function UpdateNotice() {
             </div>
             <div className="update-modal-actions">
               <button type="button" className="ghost-button" disabled={applyState === 'working'} onClick={dismissUpdate}>稍后提醒</button>
-              {status?.canApply && applyState === 'idle' ? <button type="button" className="ghost-button update-background-button" onClick={() => void applyUpdate(true)}>后台更新</button> : null}
-              <button type="button" className="primary-small" disabled={manifestIncomplete || applyState === 'working' || applyState === 'started'} onClick={() => void applyUpdate()}>
+              {status?.canApply && applyState === 'idle' && !rejectedPackage ? <button type="button" className="ghost-button update-background-button" onClick={() => void applyUpdate(true)}>后台更新</button> : null}
+              <button type="button" className="primary-small" disabled={manifestIncomplete || rejectedPackage || applyState === 'working' || applyState === 'started'} onClick={() => void applyUpdate()}>
                 {applyState === 'working' ? <span className="mini-loader" /> : null}
                 {updateLabel}
               </button>
             </div>
-            {status?.canApply ? <small className="update-modal-safe-note">已启用本地安全更新：下载包会校验 SHA-256。</small> : <small className="update-modal-safe-note">{unavailableNote}</small>}
+            {rejectedPackage ? <small className="update-modal-safe-note">此版本发布包缺少启动文件。请等待修复后的版本，再重新检查更新。</small> : status?.canApply ? <small className="update-modal-safe-note">已启用本地安全更新：下载包会校验 SHA-256。</small> : <small className="update-modal-safe-note">{unavailableNote}</small>}
           </section>
         </div>
       ) : null}

@@ -114,7 +114,7 @@ start_rollback_service() {
     PROBE_START=3210
     PROBE_END=3210
   fi
-  for _ in $(seq 1 360); do
+  for _ in $(seq 1 3600); do
     PROBE_PORT=$PROBE_START
     while [ "$PROBE_PORT" -le "$PROBE_END" ]; do
       if curl --noproxy '*' -fsS --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$PROBE_PORT/api/health" >/dev/null 2>&1; then return 0; fi
@@ -136,8 +136,9 @@ rollback_update() {
       ! -name .data ! -name data ! -name node_modules ! -name .git ! -name .agents ! -name "$DATA_TOP_LEVEL" ! -name "$PROVIDER_TOP_LEVEL" ! -name '.env*' \
       -exec rm -rf {} +
   fi
-  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -exec mv {} "$TARGET_PATH"/ \;
+  cp -R "$BACKUP_DIR"/. "$TARGET_PATH"/
   if start_rollback_service; then
+    rm -rf "$BACKUP_DIR"
     BACKUP_CREATED=0
     BACKUP_COMPLETE=0
     write_log '旧版本服务已恢复'
@@ -177,6 +178,36 @@ if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
   printf '更新包版本不匹配：期望 %s，实际 %s\n' "$EXPECTED_VERSION" "$ACTUAL_VERSION" >&2
   exit 1
 fi
+
+UPDATE_MANIFEST_PATH="$PACKAGE_ROOT/scripts/update-required-files.json"
+if [ ! -f "$UPDATE_MANIFEST_PATH" ]; then
+  UPDATE_MANIFEST_PATH="$TARGET_PATH/scripts/update-required-files.json"
+fi
+node - "$PACKAGE_ROOT" "$UPDATE_MANIFEST_PATH" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const root = path.resolve(process.argv[2]);
+const manifestPath = path.resolve(process.argv[3]);
+let manifest;
+try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); }
+catch { throw new Error('当前程序缺少更新包关键文件清单，服务未停止。'); }
+if (manifest.format !== 'sanmao-update-required-files' || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+  throw new Error('更新包关键文件清单无效，服务未停止。');
+}
+const requiredFiles = [...manifest.files];
+if (manifestPath === path.join(root, 'scripts', 'update-required-files.json')) requiredFiles.unshift('scripts/update-required-files.json');
+for (const relativePath of requiredFiles) {
+  if (typeof relativePath !== 'string' || !relativePath.trim() || path.isAbsolute(relativePath) || relativePath.includes('\\') || relativePath.split('/').includes('..')) {
+    throw new Error('更新包关键文件清单包含无效路径，服务未停止。');
+  }
+  const candidate = path.resolve(root, relativePath);
+  if (!candidate.startsWith(root + path.sep) || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+    throw new Error('更新包不完整，缺少关键文件：' + relativePath + '。服务未停止。');
+  }
+}
+NODE
+write_log '更新包关键文件校验通过'
+
 
 sleep 1
 kill "$PROCESS_ID" 2>/dev/null || true
@@ -243,7 +274,7 @@ sanmao_init "$TARGET_PATH" "$PROBE_START" "$PROBE_END" 3000 3010 "$DATA_DIR/logs
 write_progress starting '程序文件已替换，正在等待新服务就绪…' 99
 READY=0
 ATTEMPT=0
-while [ $ATTEMPT -lt 360 ]; do
+while [ $ATTEMPT -lt 3600 ]; do
   PROBE_PORT=$PROBE_START
   while [ $PROBE_PORT -le $PROBE_END ]; do
     if sanmao_server_health "$PROBE_PORT"; then READY=1; break; fi
@@ -256,7 +287,7 @@ done
 
 if [ $READY -ne 1 ]; then
   rollback_update || true
-  printf '%s\n' '更新后服务未在 180 秒内就绪，请查看 .data/logs/launcher.log 与更新日志后重试。' >&2
+  printf '%s\n' '更新后服务未在 1800 秒内就绪，请查看 .data/logs/launcher.log 与更新日志后重试。' >&2
   exit 1
 fi
 

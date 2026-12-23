@@ -7,8 +7,9 @@ const LOCAL_ACTION = /(?:读取|查看|列出|修改|编辑|修复|删除|写入
 const PROJECT_CODE_ACTION = /(?:读取|查看|看看|列出|搜索|查找|修改|编辑|修复|修补|修好|改正|解决|删除|写入|新建|创建|重命名|移动|运行|执行|测试|构建|编译|安装|启动|打开|审查|排查|定位|诊断|验证|检查|read|search|find|review|inspect|edit|fix|repair|resolve|delete|write|run|execute|test|build|install|open|verify|create|implement)/iu;
 const PROJECT_DIRECT_ACTION = /^(?:(?:请(?!问)|麻烦(?!问)|帮我|请你|直接|开始|please|can you|could you)\s*){0,3}(?:读取|查看|看看|列出|搜索|查找|修改|编辑|修复|修补|修好|改正|解决|删除|写入|新建|创建|重命名|移动|运行|执行|测试|构建|编译|安装|启动|打开|审查|排查|定位|诊断|验证|检查|read|search|find|review|inspect|edit|fix|repair|resolve|implement|delete|write|run|execute|test|build|install|open|verify|create)/iu;
 const PROJECT_ACTION_REQUEST_LEAD = /(?:请(?!问)|麻烦(?!问)|帮我|需要你|我需要你|我想让你|请你|你来|please|can you|could you).{0,80}(?:读取|查看|看看|列出|搜索|查找|修改|编辑|修复|修补|修好|改正|解决|删除|写入|新建|创建|重命名|移动|运行|执行|测试|构建|编译|安装|启动|打开|审查|排查|定位|诊断|验证|检查|read|search|find|review|inspect|edit|fix|repair|resolve|implement|delete|write|run|execute|test|build|install|open|verify|create)/iu;
-const PROJECT_INFORMATION_QUESTION = /^\s*(?:(?:请问|如何|怎么|怎样|为什么|为何|说明|解释)|(?:please\s+)?(?:explain|describe|what(?:\s+is|\s+does)?|how(?:\s+do\s+i|\s+to)?|why|tell\s+me|i\s+want\s+to\s+know)\b|(?:please\s+)?(?:can|could)\s+you\s+(?:explain|describe|tell\s+me|show\s+me|help\s+me\s+understand)\b)/iu;
+const PROJECT_INFORMATION_QUESTION = /^\s*(?:(?:请问|如何|怎么|怎样|为什么|为何|说明|解释|能否|能不能|可不可以|可以吗)|(?:please\s+)?(?:explain|describe|what(?:\s+is|\s+does)?|how(?:\s+do\s+i|\s+to)?|why|tell\s+me|i\s+want\s+to\s+know)\b|(?:please\s+)?(?:can|could)\s+you\s+(?:explain|describe|tell\s+me|show\s+me|help\s+me\s+understand)\b)/iu;
 const PROJECT_CODE_REQUEST_EXCLUDED = /(?:原文|示例|举例|假设|例如|引用|翻译|教程|只(?:需|要)?(?:解释|说明|告诉我|分析|给出建议)|(?:请|帮我)(?:解释|介绍|说明|教我)|我想了解|(?:不要|不能|不用|无需|禁止|不必|别)\s*(?:实际|真的|直接|自动|再)?\s*(?:运行|执行|启动|跑|调用|操作|测试|构建|检查)|\b(?:don['’]t|do not|never|example|quote|translate|explain how)\b|^(?:(?:请|麻烦|帮我|请你)\s*)?(?:不要|禁止|别|无需|不用)(?:修改|更改|删除|写入))/iu;
+const SELECTED_PROJECT_CODE_SCOPE = /(?:\b(?:bug(?:s|fix)?|code|source\s*code|script|test(?:s|ing)?|build|compile|lint|typecheck|repository|codebase)\b|代码|源码|源代码|脚本|测试|构建|编译|代码库|仓库)/iu;
 const COMMAND_LINE = /(?:^|\s)(?:npm|npx|pnpm|yarn|bun|node|python(?:3)?|pip|pytest|cargo|rustc|go|dotnet|git)(?:\s|$)/iu;
 const BROWSER_ACTION = /(?:打开|访问|浏览|点击|输入|滚动|登录|提交|下载|截图).{0,32}(?:网页|网址|链接|网站|浏览器|页面)|(?:网页|网址|链接|网站|浏览器|页面).{0,32}(?:打开|访问|浏览|点击|输入|滚动|登录|提交|下载|截图)/iu;
 const SKILL_INSTALLATION = /(?:skill|技能).{0,40}(?:安装|导入|创建|制作|install|import|create)|(?:安装|导入|创建|制作|install|import|create).{0,40}(?:skill|技能)/iu;
@@ -27,6 +28,26 @@ export function isAgentExplicitProjectCodeWorkRequest(input: string) {
   return Boolean(instruction)
     && PROJECT_CODE_SCOPE.test(instruction)
     && explicitAction
+    && PROJECT_CODE_ACTION.test(instruction)
+    && !PROJECT_INFORMATION_QUESTION.test(instruction)
+    && !quoted
+    && !PROJECT_CODE_REQUEST_EXCLUDED.test(instruction);
+}
+
+/** Treat a concrete code repair as project work when the server already confirmed a writable project. */
+export function isAgentSelectedProjectCodeWorkRequest(input: {
+  instruction: string;
+  interactionMode: AgentInteractionMode;
+  projectWritable: boolean;
+}) {
+  const instruction = String(input.instruction || '').replace(/\s+/gu, ' ').trim();
+  const quoted = ['「', '『', '“', '"', "'", String.fromCharCode(96)].some((prefix) => instruction.startsWith(prefix));
+  return input.interactionMode === 'work'
+    && input.projectWritable
+    && Boolean(instruction)
+    && !/(?:[?？]|\b(?:can|could)\s+you\b)/iu.test(instruction)
+    && SELECTED_PROJECT_CODE_SCOPE.test(instruction)
+    && (PROJECT_DIRECT_ACTION.test(instruction) || PROJECT_ACTION_REQUEST_LEAD.test(instruction))
     && PROJECT_CODE_ACTION.test(instruction)
     && !PROJECT_INFORMATION_QUESTION.test(instruction)
     && !quoted

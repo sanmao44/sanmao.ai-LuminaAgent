@@ -107,11 +107,15 @@ test('系统提示里的浏览器约定要写清 ref 的取法', () => {
 
 test('Tabbit 提示按 CLI 生命周期创建任务并为新程序生成独立 requestId', () => {
   assert.match(TABBIT_BROWSER_TOOL_GUIDE, /明确的新网址.*直接调用 nodejs/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /已有标签页时，先用 create/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /已有标签页时.*diagnose 获取真实数字 tabId\/groupId.*claim/);
+  assert.doesNotMatch(TABBIT_BROWSER_TOOL_GUIDE, /先用 create/);
+  assert.doesNotMatch(TABBIT_BROWSER_TOOL_GUIDE, /用 tabs 查看/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /不要调用不存在的 create、tabs 或 resource 命令/);
   assert.match(TABBIT_BROWSER_TOOL_GUIDE, /task 名称（允许空格）/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /diagnose 只检查运行状态，不创建 task/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /每个新的 nodejs 程序必须使用新的 requestId/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /Unknown task name.*先用 create/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /每个新的 nodejs 程序使用新的 requestId/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /20 秒.*timeoutMs.*600000/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /用 receipt.*跟进同一操作/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /resume\(task\)/);
 });
 
 test('浏览器循环不会把“现在继续提交评论”当成最终回复', () => {

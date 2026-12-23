@@ -77,6 +77,8 @@ export type ToolGatingContext = {
   agentPlanUpdate?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
+  /** The current request explicitly asks to download a public non-video file URL. */
+  fileDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
   assetDiscovery?: boolean;
   parallelReview?: boolean;
@@ -138,6 +140,7 @@ export const TOOL_GATE = {
   projectFilesystemWrite: (context: ToolGatingContext) => Boolean(context.projectFilesystemWrite),
   planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
+  fileDownload: (context: ToolGatingContext) => Boolean(context.fileDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 
 export function defineTool<const T extends ToolDefinition>(definition: T) {

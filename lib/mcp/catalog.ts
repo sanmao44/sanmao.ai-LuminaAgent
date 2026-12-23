@@ -565,6 +565,7 @@ export const MCP_CATALOG_ENTRIES: readonly McpCatalogEntry[] = [
       return [
         cli,
         ...(browser ? ['--browser', browser] : []),
+        ...(browserExecutable ? ['--executable-path', browserExecutable] : []),
         // 独立 profile：不复用用户日常浏览器的登录态，也避免和用户自己开的窗口打架。
         '--user-data-dir',
         path.join(dataDir, 'browser', 'profiles', 'default'),
@@ -950,6 +951,11 @@ export function setCatalogEntryEnabled(id: unknown, enabled: boolean, options: {
   return patchCatalogState(id, { enabled }, options);
 }
 
+/** Remove the enabled override after an implicit on-demand start failed. */
+export function clearCatalogEntryEnabled(id: unknown, options: { dataDir?: string } = {}) {
+  return patchCatalogState(id, { enabled: undefined }, options);
+}
+
 /** 写权限：没设置过时返回条目的默认值（defaultReadOnly 的反面）。 */
 export function catalogEntryAllowWrite(id: unknown, options: { dataDir?: string } = {}) {
   const entry = findCatalogEntry(id);
@@ -1294,7 +1300,9 @@ export function catalogServerConfig(
   const browser = options.browser ?? detectSystemBrowser();
   const browserMode = options.browserMode ?? catalogEntryBrowserMode(entry.id, options);
   // 扩展模式下要接的是用户自己那份浏览器：路径按「手填 > 系统默认 > 候选」认出来。
-  const browserExecutable = browserMode === 'extension' ? resolveCatalogBrowserExecutable(entry, options).path : null;
+  const browserExecutable = browserMode === 'extension'
+    ? resolveCatalogBrowserExecutable(entry, options).path
+    : catalogEntryBrowserExecutablePath(entry.id, options) || null;
   // 免点击连接码只走环境变量：写进命令行等于把凭据摊在进程列表里。
   const extensionToken = browserMode === 'extension' ? catalogEntryExtensionToken(entry.id, options) : '';
   const env = extensionToken ? { [PLAYWRIGHT_EXTENSION_TOKEN_ENV]: extensionToken } : null;

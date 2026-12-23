@@ -373,6 +373,14 @@ test('does not route GitHub Skill repositories to video download', () => {
   assert.equal(web.extractGithubMcpInstallRequest('安装', '请把这个 GitHub 仓库做成 Skill', 'https://github.com/yt-dlp/yt-dlp'), null);
 });
 
+test('routes public file download links to the native file downloader', () => {
+  assert.equal(web.likelyFileDownloadRequest('下载 https://example.com/archive.zip'), true);
+  assert.equal(web.likelyFileDownloadRequest('保存 https://example.com/image.png'), true);
+  assert.equal(web.likelyFileDownloadRequest('下载 https://www.youtube.com/watch?v=abc'), false);
+  assert.equal(web.likelyFileDownloadRequest('请打开 https://example.com 并下载页面里的文件'), false);
+  assert.equal(web.fileDownloadUrl('下载 https://example.com/archive.zip'), 'https://example.com/archive.zip');
+});
+
 test('bare video URL continues an explicit earlier download-on-link instruction', () => {
   const url = 'https://www.youtube.com/watch?v=plN7JMbadRg';
   const instruction = '把 https://github.com/yt-dlp/yt-dlp 做成 Skill，以后给视频链接就下载';

@@ -10,7 +10,7 @@ test('注册表登记全部内置工具，且每个工具都声明了 schema / �
   assert.deepEqual(tools.TOOL_REGISTRY.map((tool) => tool.name), [
     'document_generate', 'spreadsheet_generate', 'presentation_generate', 'image_generate', 'image_edit',
     'file_generate', 'archive_generate', 'web_search', 'skill_search', 'skill_read', 'skill_install',
-    'mcp_manage', 'canvas_patch', 'video_download', 'project_terminal', 'project_terminal_jobs', 'project_terminal_job_cancel', 'project_terminal_job_detach', 'project_files_read', 'project_files_write', 'project_git_review', 'project_worktree_inventory', 'project_worktree_create', 'project_worktree_apply', 'agent_plan_update',
+    'mcp_manage', 'canvas_patch', 'video_download', 'file_download', 'project_terminal', 'project_terminal_jobs', 'project_terminal_job_cancel', 'project_terminal_job_detach', 'project_files_read', 'project_files_write', 'project_git_review', 'project_worktree_inventory', 'project_worktree_create', 'project_worktree_apply', 'agent_plan_update',
   ]);
   assert.equal(new Set(tools.TOOL_REGISTRY.map((tool) => tool.name)).size, tools.TOOL_REGISTRY.length);
   for (const tool of tools.TOOL_REGISTRY) {
@@ -56,6 +56,7 @@ test('门控由注册表统一决定：普通对话不下发任何工具', () =>
   assert.deepEqual(namesFor({ ...NONE, agentPlanUpdate: true }), ['agent_plan_update']);
   assert.deepEqual(namesFor({ ...NONE, commandExecution: true }), []);
   assert.deepEqual(namesFor({ ...NONE, videoDownload: true }), ['video_download']);
+  assert.deepEqual(namesFor({ ...NONE, fileDownload: true }), ['file_download']);
   assert.ok(!namesFor({ ...NONE, fileGeneration: true, deliveryRequest: true, skillsEnabled: true, imageAllowed: true }).includes('web_search'));
 });
 
@@ -77,6 +78,7 @@ test('能力标签支撑执行类别和调用判断', () => {
   assert.equal(tools.toolExecutionKind('skill_read'), 'skill');
   assert.equal(tools.toolExecutionKind('canvas_patch'), 'canvas');
   assert.equal(tools.toolExecutionKind('video_download'), 'video-download');
+  assert.equal(tools.toolExecutionKind('file_download'), 'file-download');
   assert.equal(tools.toolExecutionKind('project_terminal'), 'command');
   assert.equal(tools.toolExecutionKind('project_terminal_jobs'), 'command');
   assert.equal(tools.toolExecutionKind('project_terminal_job_cancel'), 'command');

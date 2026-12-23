@@ -407,6 +407,35 @@ function videoUrlInText(text: string) {
   return text.match(/https?:\/\/\S+/i)?.[0]?.replace(/[\]\)>,.;!?]+$/g, '') || '';
 }
 
+function genericDownloadUrlInText(text: string) {
+  return text.match(/https?:\/\/[^\s<>"'`]+/i)?.[0]?.replace(/[\]\)>,.;!?]+$/g, '') || '';
+}
+
+/** Identify a direct public file download without routing video pages through yt-dlp or Playwright. */
+export function fileDownloadUrl(input: string, context: readonly VideoDownloadContextMessage[] = []) {
+  const current = genericDownloadUrlInText(String(input || ''));
+  if (current) return current;
+  const previous = [...context].reverse().find((message) => message.role === 'user');
+  return genericDownloadUrlInText(String(previous?.content || ''));
+}
+
+export function likelyFileDownloadRequest(input: string, context: readonly VideoDownloadContextMessage[] = []) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!text || !/(?:下载|保存|获取|拉取|download|save|fetch)/i.test(text)) return false;
+  if (likelyVideoDownloadRequest(text, context)) return false;
+  if (/(?:打开|访问|浏览|点击|登录|填表|搜索).{0,32}(?:网页|网站|页面|浏览器|链接|网址)/i.test(text)) return false;
+  if (/https?:\/\/(?:www\.)?github\.com\//i.test(text) && /(?:skill|repo|仓库|源码|代码)/i.test(text)) return false;
+  const url = fileDownloadUrl(text, context);
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (['youtube.com', 'youtu.be', 'bilibili.com', 'douyin.com', 'vimeo.com'].some((item) => host === item || host.endsWith(`.${item}`))) return false;
+  } catch { return false; }
+  return true;
+}
+
 export function videoDownloadBrowserSessionAuthorization(input: string, context: readonly VideoDownloadContextMessage[] = []): VideoDownloadBrowserSessionAuthorization | undefined {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   // URL query strings may contain "?", "cookie", or a browser name. Only

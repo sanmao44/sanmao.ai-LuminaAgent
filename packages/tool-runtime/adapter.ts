@@ -7,8 +7,9 @@ import type { ToolRuntimeCall } from './runtime';
 import type { RuntimeObserver } from '../contracts/observability';
 import type { ToolRuntimeState, ToolCall } from './capability-state';
 import type { AgentGeneratedFile } from '../contracts/agent';
-import { executeCanvasCapability, executeFileCapability, executeVideoDownloadCapability } from './native-capabilities';
+import { executeCanvasCapability, executeFileCapability, executeFileDownloadCapability, executeVideoDownloadCapability } from './native-capabilities';
 import type { VideoDownloadBrowserSession } from '../contracts/video-download';
+import type { AgentFileDownloadPort } from '../contracts/file-download';
 import { executeImageCapability, type ImageCapabilityPorts } from './image-capability';
 import { executeSkillCapability } from './skill-capability';
 import { executeArtifactCapability, type ArtifactCapabilityInfrastructure } from './artifact-capability';
@@ -56,6 +57,8 @@ export interface ToolExecutionAdapterBindings {
   videoDownload?: (input: { url: string; outputDirectory: string; format?: 'best' | 'bestvideo+bestaudio/best'; cookiesFromBrowser?: VideoDownloadBrowserSession; signal: AbortSignal; onProgress?: (line: string) => void }) => Promise<{ filePath: string; bytes: number }>;
   deliverVideoToProject?: (input: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => Promise<AgentGeneratedFile>;
   videoStoragePath?: string;
+  fileDownload?: AgentFileDownloadPort['download'];
+  deliverDownloadedFile?: (file: AgentGeneratedFile) => Promise<AgentGeneratedFile>;
   projectCommand?: AgentProjectCommandPort;
   projectTerminal?: AgentProjectTerminalPort;
   projectWorktree?: AgentProjectWorktreeInfrastructurePort;
@@ -79,7 +82,7 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectWorktree, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, projectFilesystemAuthorizationRoot, authorizeFullAccessProjectWrite, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, deliverDownloadedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, fileDownload, projectCommand, projectTerminal, projectWorktree, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, projectFilesystemAuthorizationRoot, authorizeFullAccessProjectWrite, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
   let activeProjectTerminalDirectory = projectTerminalDirectory;
   let activeProjectWorktreeIdentity = dependencies.projectWorktreeResumeIdentity;
   let activeProjectFilesystemDirectory = projectFilesystemDirectory;
@@ -227,6 +230,19 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           deliverVideoToProject,
           videoStoragePath,
           onProgress: (line) => reportToolProgress(agentToolProgress('video-download', line.slice(0, 160))),
+        });
+        if (execution.files?.length) generatedFiles.push(...execution.files);
+        results.push(execution.message);
+        return { results };
+      }
+      if (kind === 'file-download') {
+        const execution = await executeFileDownloadCapability({
+          callId: call.id,
+          args,
+          signal: requestController.signal,
+          fileDownload,
+          deliverDownloadedFile,
+          onProgress: (line) => reportToolProgress(agentToolProgress('file-download', line.slice(0, 160))),
         });
         if (execution.files?.length) generatedFiles.push(...execution.files);
         results.push(execution.message);

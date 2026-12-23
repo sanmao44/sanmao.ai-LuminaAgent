@@ -4,7 +4,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest, priorAgentProjectWorkRequest, priorSoftwareProjectBuildRequest } = load('./packages/agent-core/software-project-request');
-const { isAgentExplicitProjectCodeWorkRequest } = load('./packages/agent-core/interaction-mode');
+const { isAgentExplicitProjectCodeWorkRequest, isAgentSelectedProjectCodeWorkRequest } = load('./packages/agent-core/interaction-mode');
 const projectExecution = load('./lib/agent/project-terminal-fallback');
 const { htmlFileRequirementIssues, isTextFileFallbackRequested, isHtmlFileGenerationRequested, makeTextFileFallbackCall } = load('./lib/agent/text-file-fallback');
 
@@ -135,6 +135,25 @@ test('explicit project code work selects the sole writable project in work mode'
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'auto', writableProjects: ['/work'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'conversation', writableProjects: ['/work'] }), null);
+  const implicitRepair = '请修复这个 Bug，然后运行相关测试。';
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: implicitRepair, interactionMode: 'work', writableProjects: ['/work'] }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: implicitRepair, interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: implicitRepair, interactionMode: 'conversation', writableProjects: ['/work'] }), null);
+});
+test('implicit code repair is executable only in work mode with confirmed write access', () => {
+  const decide = (instruction, interactionMode, projectWritable) => isAgentSelectedProjectCodeWorkRequest({
+    instruction, interactionMode, projectWritable,
+  });
+  assert.equal(decide('Please fix this Bug and run related tests', 'work', true), true);
+  assert.equal(decide('Please fix this Bug and run related tests', 'work', false), false);
+  assert.equal(decide('Please fix this Bug and run related tests', 'auto', true), false);
+  assert.equal(decide('Please fix this Bug and run related tests', 'conversation', true), false);
+  assert.equal(decide('Please fix this Bug and run related tests', 'plan', true), false);
+  assert.equal(decide('Please fix this Bug and run related tests', 'work', false), false);
+  assert.equal(decide('How do I fix this Bug?', 'work', true), false);
+  assert.equal(decide('Can you fix this Bug?', 'work', true), false);
+  assert.equal(decide('Do not fix this Bug', 'work', true), false);
+  assert.equal(decide('"Please fix this Bug"', 'work', true), false);
 });
 test('work requests auto-select only one previously writable project root', () => {
   const requestText = '帮我做一个支持音频、视频一键转码的小工具。';

@@ -29,6 +29,7 @@ test('Windows updater preserves an enumerated but unaddressable program entry th
   await Promise.all([mkdir(scripts), mkdir(skippedPath)]);
   await Promise.all([
     writeFile(join(target, 'package.json'), JSON.stringify({ version: '0.7.112' })),
+    writeFile(join(scripts, 'update-required-files.json'), JSON.stringify({ format: 'sanmao-update-required-files', files: ['package.json'] })),
     writeFile(join(scripts, 'launcher-common.ps1'), 'function Test-SanmaoHealthEndpoint { return $true }\n'),
     writeFile(join(scripts, 'start.ps1'), previousStartScript),
     writeFile(sentinelPath, 'keep this directory untouched'),
@@ -84,6 +85,7 @@ test('Windows updater preserves an enumerated but unaddressable program entry th
   assert.equal(await readFile(sentinelPath, 'utf8'), 'keep this directory untouched');
   assert.deepEqual(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')), { version: '0.7.112' });
   assert.equal(await readFile(join(target, 'scripts', 'start.ps1'), 'utf8'), previousStartScript);
+  assert.deepEqual(JSON.parse(await readFile(join(target, 'scripts', 'update-required-files.json'), 'utf8')), { format: 'sanmao-update-required-files', files: ['package.json'] });
 
   const log = await readFile(logPath, 'utf8');
   assert.match(log, /旧程序项已不可访问，保留原位并跳过备份/);

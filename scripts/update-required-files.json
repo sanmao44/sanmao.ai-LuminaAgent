@@ -1,0 +1,23 @@
+{
+  "format": "sanmao-update-required-files",
+  "files": [
+    "package.json",
+    "package-lock.json",
+    "next.config.ts",
+    "app/page.tsx",
+    "app/layout.tsx",
+    "app/globals.css",
+    "app/agent-creative-flow.css",
+    "app/agent-orb.css",
+    "app/agent-selection-push.css",
+    "app/agent-upgrades.css",
+    "app/canvas-activity.css",
+    "app/api/health/route.ts",
+    "scripts/build-app.mjs",
+    "scripts/start-app.mjs",
+    "scripts/start.ps1",
+    "scripts/launcher-common.ps1",
+    "scripts/start-macos.sh",
+    "scripts/launcher-common.sh"
+  ]
+}

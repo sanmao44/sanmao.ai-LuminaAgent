@@ -54,6 +54,7 @@ function harness(options = {}) {
   const officePdfEvents = [];
   const transcriptionCalls = [];
   const savedSubtitleArtifacts = [];
+  const fileDownloadCalls = [];
   const generationLogFinishes = [];
   const testFilesystemRoots = options.filesystemRoots ?? (options.mcpServers?.some((server) => server.catalogId === 'filesystem') ? ['C:\Temp\repo'] : []);
   const model = { id: 'test-chat', rawId: 'test-chat', displayName: 'Test', capabilities: options.chatCapabilities || [], kind: 'chat', ...(options.contextWindow ? { contextWindow: options.contextWindow } : {}) };
@@ -119,6 +120,11 @@ function harness(options = {}) {
           },
           artifacts: {
             collectArchiveEntries: async () => [],
+            fileDownload: async (input) => {
+              fileDownloadCalls.push(input);
+              if (typeof options.fileDownload === 'function') return options.fileDownload(input);
+              throw new Error('test file downloader unavailable');
+            },
             generateArchiveArtifact: options.generateArchiveArtifact || (async () => ({ files: [] })),
             generateDocumentArtifact: async (input) => {
               documentCalls.push(input);
@@ -254,6 +260,7 @@ function harness(options = {}) {
             runMcpManageAction: mcpAdminApi.runMcpManageAction,
             isMcpRuntimeAction: () => false,
             runMcpRuntimeAction: async () => ({ ok: false }),
+            prepareAgentBrowserRuntime: options.prepareAgentBrowserRuntime || (async () => ({ state: 'ready', installedNow: false, browserInstalledNow: false, catalogId: 'playwright' })),
             prepareAgentDesktopRuntime: options.prepareAgentDesktopRuntime || (async () => ({ state: 'ready', installedNow: false, catalogId: 'windows-mcp' })),
             discoverMcpForRequest: mcpDiscoveryApi.discoverMcpForRequest,
           },
@@ -487,7 +494,7 @@ function harness(options = {}) {
     '@/lib/web-search': { planSearch: () => ({ intent: { entities: [] }, queries: [] }) },
     '@/lib/native-web-search': { nativeSearchIsEnabled: () => Boolean(options.runNativeWebSearch) },
     '@/lib/mcp/store': { listMcpServers: () => options.mcpServers || [] },
-    '@/lib/mcp/discovery': { discoverMcpForRequest: async (input) => { discoveryCalls.push(input.servers.map((server) => server.id)); return { serverIds: options.discoveredMcpIds ?? input.servers.map((server) => server.id), unavailable: [] }; } },
+    '@/lib/mcp/discovery': { discoverMcpForRequest: async (input) => { options.executionTrace?.push('discover'); discoveryCalls.push(input.servers.map((server) => server.id)); return { serverIds: options.discoveredMcpIds ?? input.servers.map((server) => server.id), unavailable: [] }; } },
     '@/lib/mcp/tools': {
       mcpServersForTurn: (servers, userText, priorityServerIds = []) => {
         const priority = new Set(priorityServerIds);
@@ -565,7 +572,7 @@ function harness(options = {}) {
   if (options.textArtifacts) infrastructure.artifacts.textFiles = options.textArtifacts;
   const application = createTsRequire(process.cwd(), mocks)('./apps/api/agent-application');
   return {
-    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, projectTerminalCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, documentCalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts,
+    calls, searchCalls, modelCalls, externalRouteClassifierCalls, candidateCalls, modelTimeouts, mcpCalls, projectTerminalCalls, mcpAuditCalls, discoveryCalls, mcpSelectionCalls, tabbitCalls, manageCalls, runtimeLoads, images, imageModelCalls, imageRuntimeRequests, bundledSkillInstalls, documentCalls, spreadsheetCalls, presentationCalls, transcriptionCalls, savedSubtitleArtifacts, fileDownloadCalls,
     generationLogFinishes,
     officePdfCalls, officePdfEvents,
     async post(messages, extra = {}) {
@@ -3790,6 +3797,52 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
   assert.doesNotMatch(JSON.stringify(browserSteps), /收藏|Snapshot/u, '执行记录不复制网页正文');
 });
 
+test('explicit browser tasks prepare Playwright before lazy MCP discovery', async () => {
+  const server = { id: 'playwright-test', name: 'Browser Control', catalogId: 'playwright', enabled: true, allowWrite: true, lazy: true };
+  const browserNavigate = {
+    id: 'mcp:playwright-test:browser_navigate', name: 'playwright-test__browser_navigate', source: 'mcp',
+    description: 'Navigate the browser to a URL', schema: { type: 'object', properties: { url: { type: 'string' } } }, tags: ['mcp'],
+    risk: 'external_side_effect', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'browser_navigate', readOnly: false, blocked: false },
+  };
+  const browserSnapshot = {
+    id: 'mcp:playwright-test:browser_snapshot', name: 'playwright-test__browser_snapshot', source: 'mcp',
+    description: 'Read the current browser page', schema: { type: 'object', properties: {} }, tags: ['mcp'],
+    risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'browser_snapshot', readOnly: true, blocked: false },
+  };
+  const preparationSignals = [];
+  const executionTrace = [];
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [browserNavigate, browserSnapshot],
+    executionTrace,
+    prepareAgentBrowserRuntime: async (options) => {
+      executionTrace.push('prepare');
+      preparationSignals.push(options.signal);
+      return { state: 'ready', installedNow: true, browserInstalledNow: true, catalogId: 'playwright' };
+    },
+    callMcpTool: async (_server, name, args) => ({ isError: false, text: name === 'browser_snapshot' ? '### Snapshot\n- heading "bilibili"' : `Navigated to ${args.url}` }),
+    reply: (_payload, count) => count === 1
+      ? { tool_calls: [{ id: 'navigate', function: { name: browserNavigate.name, arguments: JSON.stringify({ url: 'https://bilibili.com' }) } }] }
+      : count === 2
+        ? { tool_calls: [{ id: 'snapshot', function: { name: browserSnapshot.name, arguments: '{}' } }] }
+        : { content: '已打开 bilibili。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '打开 bilibili' }], { interactionMode: 'work' });
+  assert.equal(preparationSignals.length, 1, JSON.stringify(result.intentPreview));
+  assert.deepEqual(executionTrace, ['prepare', 'discover']);
+  assert.ok(preparationSignals[0] instanceof AbortSignal);
+  assert.deepEqual(agent.discoveryCalls, [[server.id]]);
+  assert.deepEqual(agent.runtimeLoads[0].servers.map((candidate) => candidate.id), [server.id]);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['browser_navigate', 'browser_snapshot']);
+  assert.match(result.message, /已打开 bilibili/);
+
+  const ordinary = harness({ prepareAgentBrowserRuntime: async () => { throw new Error('ordinary chat must not install a browser'); } });
+  await ordinary.post([{ role: 'user', content: '解释一下 Playwright 是什么' }]);
+});
+
 test('browser Agent cannot settle a click as completed without a fresh observation', async () => {
   const agent = harness({
     tabbitAvailable: true,
@@ -6824,6 +6877,70 @@ test('video download falls back to the canonical native call when the model retu
   assert.match(data.message, /已经|完成|下载/);
 });
 
+test('public file download is executed and saved to the selected project even when the model only returns prose', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-file-download-project-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const artifact = {
+    id: 'ed5716fb-c47b-46ee-93d3-94f97775eb7c', kind: 'file', name: 'widget.zip', mimeType: 'application/zip',
+    size: 777, downloadUrl: '/api/artifacts/ed5716fb-c47b-46ee-93d3-94f97775eb7c', createdAt: 1,
+  };
+  const projectSaves = [];
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [root],
+    projectArtifactDelivery: { save: async (input) => {
+      projectSaves.push(input);
+      return { ok: true, artifactId: input.artifactId, fileName: 'widget.zip', size: artifact.size };
+    } },
+    fileDownload: async ({ url }) => ({
+      artifact, sourceUrl: url, sha256: 'a'.repeat(64), contentType: 'application/zip',
+    }),
+    reply: (payload) => payload.messages.some((message) => message.role === 'tool')
+      ? { content: '已下载 widget.zip 并保存到当前项目。' }
+      : { content: '我会帮你下载这个文件。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请下载 https://downloads.example/widget.zip 并保存到当前项目' }], {
+    projectDirectory: root,
+  });
+
+  assert.deepEqual(agent.fileDownloadCalls.map(({ url }) => url), ['https://downloads.example/widget.zip'], JSON.stringify({
+    result, modelCalls: agent.modelCalls.map(({ payload }) => ({ toolNames: (payload.tools || []).map((tool) => tool.function.name), user: payload.messages.at(-1)?.content })),
+  }));
+  assert.deepEqual(projectSaves, [{ artifactId: artifact.id, directory: root }]);
+  assert.equal(result.files.length, 1);
+  assert.deepEqual({
+    name: result.files[0].name,
+    size: result.files[0].size,
+    artifactId: result.files[0].artifactId,
+    projectSaved: result.files[0].projectSaved,
+    projectFileName: result.files[0].projectFileName,
+  }, { name: artifact.name, size: artifact.size, artifactId: artifact.id, projectSaved: true, projectFileName: 'widget.zip' });
+  assert.match(result.message, /已下载 widget\.zip/u);
+  assert.equal(agent.searchCalls.length + agent.discoveryCalls.length + agent.mcpCalls.length, 0);
+});
+
+test('public file download replaces a model supplied URL with the exact URL from the user request', async () => {
+  const requestedUrl = 'https://downloads.example/signed-release.zip?version=7';
+  const agent = harness({
+    fileDownload: async ({ url }) => ({
+      artifact: { id: 'ed5716fb-c47b-46ee-93d3-94f97775eb7c', kind: 'file', name: 'release.zip', mimeType: 'application/zip', size: 18,
+        downloadUrl: '/api/artifacts/ed5716fb-c47b-46ee-93d3-94f97775eb7c', createdAt: 1 },
+      sourceUrl: url, sha256: 'b'.repeat(64), contentType: 'application/zip',
+    }),
+    reply: (payload) => payload.messages.some((message) => message.role === 'tool')
+      ? { content: '下载回执已收到。' }
+      : { content: null, tool_calls: [{ id: 'wrong-download-url', type: 'function', function: {
+        name: 'file_download', arguments: JSON.stringify({ url: 'https://downloads.example/unrequested.zip' }),
+      } }] },
+  });
+
+  const result = await agent.post([{ role: 'user', content: `下载 ${requestedUrl}` }]);
+
+  assert.deepEqual(agent.fileDownloadCalls.map(({ url }) => url), [requestedUrl], JSON.stringify({
+    result, modelCalls: agent.modelCalls.map(({ payload }) => ({ toolNames: (payload.tools || []).map((tool) => tool.function.name), user: payload.messages.at(-1)?.content })),
+  }));
+});
+
 test('video download remains available when JEV is not configured', async () => {
   const downloaded = [];
   const agent = harness({
@@ -8715,6 +8832,7 @@ test('explicit command request falls back through the project sandbox adapter wh
         return { warnings: [], async wait() { return { exitCode: 0, timedOut: false }; } };
       },
     }),
+    getNodeVersion: () => 'v26.13.0',
   });
   const projectTerminalPort = createProjectTerminalPort({
     listAuthorizedRoots: () => [root],
@@ -10047,6 +10165,55 @@ test('work mode activates a terse project-failure diagnosis only for a server-au
   });
   assert.match(readOnlyResult.message, /解释常见原因/);
   assert.equal(readOnlyAgent.projectTerminalCalls.length, 0);
+});
+
+test('work mode executes an implicit code repair only inside the server-confirmed writable project', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-implicit-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'src', 'bug.js');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'export const value = 1;\n');
+  const calls = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      calls.push(request);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok((payload.tools || []).some((tool) => tool.function.name === 'project_files_read'));
+        assert.ok((payload.tools || []).some((tool) => tool.function.name === 'project_files_write'));
+        assert.ok((payload.tools || []).some((tool) => tool.function.name === 'project_terminal'));
+        return { content: null, tool_calls: [call('implicit-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      }
+      if (count === 2) {
+        assert.match(lastTool?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [call('implicit-edit', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+        ] })] };
+      }
+      if (count === 3) {
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        assert.match(lastTool?.content || '', /"ok":true/u);
+        return { content: null, tool_calls: [call('implicit-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      assert.match(lastTool?.content || '', /"exitCode":0/u);
+      return { content: '已修改项目源码并运行测试，真实测试退出码为 0。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '请修复这个 Bug，然后运行相关测试。' }], {
+    interactionMode: 'work', projectDirectory: root,
+  });
+  assert.equal(result.message, '已修改项目源码并运行测试，真实测试退出码为 0。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(calls.map((request) => request.command), ['npm test']);
 });
 
 test('work mode infers the only authorized project and repairs code when the client has no selected path', async (t) => {
