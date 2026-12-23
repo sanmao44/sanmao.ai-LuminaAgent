@@ -81,10 +81,17 @@ test('treats perspective and role-voice questions as creative execution', () => 
 });
 
 test('recognizes clear English browser commands without turning questions into execution', () => {
-  for (const input of ['Open bilibili', 'Please open bilibili', 'Visit example.com', 'Go to example.com', 'Navigate to example.com']) {
+  for (const input of [
+    'Open bilibili', 'Please open bilibili', 'Visit example.com', 'Go to example.com', 'Navigate to example.com',
+    'Please download https://files.example.test/releases/tool.zip',
+    'Download this file from https://files.example.test/releases/tool.zip',
+  ]) {
     assert.equal(intent.inferAgentRequestMode(input), 'execute', input);
   }
-  for (const input of ['Can you open bilibili?', 'How do I open bilibili?', 'Should I visit example.com?']) {
+  for (const input of [
+    'Can you open bilibili?', 'How do I open bilibili?', 'Should I visit example.com?',
+    'Can you download https://files.example.test/releases/tool.zip?',
+  ]) {
     assert.equal(intent.inferAgentRequestMode(input), 'ask', input);
   }
 });

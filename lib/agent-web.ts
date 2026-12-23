@@ -29,6 +29,8 @@ const BROWSER_SEARCH_PATTERN = /(?:搜索|查找|检索|搜一下|搜索一下|f
 const BROWSER_SELECTION_PATTERN = /(?:第\s*[一二三四五六七八九十\d]+|第一条|第一个|最(?:多|少|高|低|新|旧)|最高|最低|下载量|排名|排序|哪个|哪一个|挑选|选择|most|highest|lowest|top\s*\d+)/i;
 const BROWSER_DOWNLOAD_ACTION_PATTERN = /(?:下载|保存|导出)(?!量|数|次数)|\b(?:download|save)\b/i;
 const BROWSER_DOWNLOAD_METRIC_PATTERN = /(?:最多下载|下载最多|下载量|下载数|下载次数)/i;
+const DIRECT_FILE_DOWNLOAD_ACTION_PATTERN = /(?:下载|下载下来|下载文件|\bdownload\b|保存[^，,。！？!?；;]{0,16}(?:到本地|到电脑|到项目|到文件夹|文件))/iu;
+const DECLINED_DIRECT_FILE_DOWNLOAD = /(?:不要|别|禁止|请勿|无需|不需要|不必)\s*(?:再\s*)?(?:帮我\s*)?(?:下载|保存)|\b(?:do not|don['’]t|never|no need to)\s+(?:download|save)\b/iu;
 const BROWSER_INTERACTION_PATTERN = /(?:点击|点赞|点踩|收藏|关注|评论|回复|填写|登录|提交|播放|滚动|切换|选中|发帖|购买|click|like|comment|fill|submit|play)/i;
 const DESKTOP_ACTION_PATTERN = /(?:打开|启动|启用|开启|切换|点击|输入|打字|滚动|截图|截屏|操作|控制|按键|关闭|禁用|launch|open|click|type|scroll|screenshot|enable|disable|toggle)/i;
 
@@ -84,6 +86,22 @@ function browserDestinationFrom(text: string) {
   return candidate;
 }
 
+/** A user supplied URL plus an explicit file-download request is a browser task. */
+function directBrowserDownloadUrl(text: string) {
+  if (!DIRECT_FILE_DOWNLOAD_ACTION_PATTERN.test(text) || BROWSER_DOWNLOAD_METRIC_PATTERN.test(text)
+    || DECLINED_DIRECT_FILE_DOWNLOAD.test(text)
+    || /^(?:(?:示例|例如|比如|引用|原文|案例)(?:\s*[:：]|\s|$)|(?:example|quote|tutorial)\b)/iu.test(text)) return '';
+  const matches = [...text.matchAll(/https?:\/\/[^\s<>"'`]+/giu)];
+  if (matches.length !== 1) return '';
+  const candidate = matches[0][0].replace(/[),，。；;！？!?】）>]+$/u, '');
+  if (!candidate || candidate.length > 2_048) return '';
+  try {
+    const url = new URL(candidate);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return '';
+    return candidate;
+  } catch { return ''; }
+}
+
 const DECLINED_BROWSER_NAVIGATION = /^(?:(?:请\s*)?(?:先\s*)?(?:不要|别(?:再)?|不用|无需|不必|暂不|请勿|禁止|先不)\s*(?:帮我\s*)?(?:打开|访问|进入|前往|跳转到|登录|登陆|浏览)|(?:please\s+)?(?:do\s+not|don['’]t|never)\s+(?:open|visit|browse|go\s+to|navigate\s+to)\b)/iu;
 
 /** Classify the page task before read-only web search gets a chance to consume it. */
@@ -91,7 +109,8 @@ export function classifyBrowserAutomation(input: string): BrowserAutomationInten
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text) return { shouldAutomate: false, destination: '', steps: [], confidence: 'low', reason: 'empty-request' };
   if (DECLINED_BROWSER_NAVIGATION.test(text)) return { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
-  const destination = browserDestinationFrom(text);
+  const directDownloadUrl = directBrowserDownloadUrl(text);
+  const destination = directDownloadUrl || browserDestinationFrom(text);
   const genericNavigation = /(?:打开|访问|进入)\s*(?:浏览器|网页|网站|页面)/i.test(text)
     || /^\s*(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+(?:the\s+)?(?:browser|web\s*page|website|page)\b/i.test(text);
   const browserContext = BROWSER_CONTEXT_PATTERN.test(text);

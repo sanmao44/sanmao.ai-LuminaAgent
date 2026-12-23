@@ -15,11 +15,20 @@ import { resolveLocalDataDir } from '@/lib/data-paths';
 
 const MAX_UPDATE_BYTES = 150 * 1024 * 1024;
 const MAX_PACKAGE_SOURCES = 6;
-const OFFICIAL_DOWNLOAD_TIMEOUT_MS = 120_000;
-const MIRROR_DOWNLOAD_TIMEOUT_MS = 60_000;
+const OFFICIAL_DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
+const MIRROR_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 90_000;
+const DOWNLOAD_SEQUENCE_TIMEOUT_MS = 30 * 60_000;
 // Reachable GitHub acceleration mirrors. ghfast.top and gh-proxy.com are the
 // currently healthy ones; operators can override via SANMAO_UPDATE_GITHUB_PROXIES.
 const DEFAULT_GITHUB_PROXIES = ['https://ghfast.top/', 'https://gh-proxy.com/'];
+
+type DownloadTimeoutOptions = Partial<{
+  officialMs: number;
+  mirrorMs: number;
+  idleMs: number;
+  totalMs: number;
+}>;
 
 export type UpdateProgressStage = 'queued' | 'downloading' | 'verifying' | 'starting' | 'completed' | 'failed';
 
@@ -311,26 +320,55 @@ async function downloadToFile(
   expectedSha256: string,
   onProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
   timeoutMs = OFFICIAL_DOWNLOAD_TIMEOUT_MS,
+  idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
 ) {
-  const response = await fetch(url, {
-    redirect: 'follow',
-    headers: { Accept: 'application/zip, application/octet-stream', 'User-Agent': 'SANMAO.AI local updater' },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok || !response.body) throw new Error(`更新包下载失败：HTTP ${response.status}`);
+  const controller = new AbortController();
+  let totalTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const abortWithTimeout = (message: string) => {
+    if (controller.signal.aborted) return;
+    const reason = new Error(message);
+    reason.name = 'TimeoutError';
+    controller.abort(reason);
+  };
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () => abortWithTimeout(`更新包下载连续 ${Math.ceil(idleTimeoutMs / 1000)} 秒没有收到数据，请检查网络或代理后重试`),
+      idleTimeoutMs,
+    );
+  };
 
-  const contentLength = Number(response.headers.get('content-length') || 0);
-  const totalBytes = contentLength > 0 ? contentLength : null;
-  if (contentLength > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
+  totalTimer = setTimeout(
+    () => abortWithTimeout(`更新包下载超过 ${Math.ceil(timeoutMs / 60_000)} 分钟，请检查网络或代理后重试`),
+    timeoutMs,
+  );
+  resetIdleTimer();
 
-  const handle = await open(destination, 'w');
-  const hash = createHash('sha256');
-  const reader = response.body.getReader();
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let total = 0;
+  let totalBytes: number | null = null;
+  const hash = createHash('sha256');
   try {
+    const response = await fetch(url, {
+      redirect: 'follow',
+      headers: { Accept: 'application/zip, application/octet-stream', 'User-Agent': 'SANMAO.AI local updater' },
+      signal: controller.signal,
+    });
+    resetIdleTimer();
+    if (!response.ok || !response.body) throw new Error(`更新包下载失败：HTTP ${response.status}`);
+
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    totalBytes = contentLength > 0 ? contentLength : null;
+    if (contentLength > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
+
+    handle = await open(destination, 'w');
+    reader = response.body.getReader();
     while (true) {
       const chunk = await reader.read();
       if (chunk.done) break;
+      resetIdleTimer();
       const buffer = Buffer.from(chunk.value);
       total += buffer.byteLength;
       if (total > MAX_UPDATE_BYTES) throw new Error('更新包超过 150 MB，已停止更新');
@@ -339,8 +377,10 @@ async function downloadToFile(
       onProgress?.(total, totalBytes);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
-    await handle.close();
+    if (totalTimer) clearTimeout(totalTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (reader) await reader.cancel().catch(() => undefined);
+    if (handle) await handle.close();
   }
 
   const actualSha256 = hash.digest('hex');
@@ -362,23 +402,42 @@ export async function downloadFromSources(
   onAttempt: (index: number, total: number) => void,
   onProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
   officialUrls: ReadonlySet<string> = new Set<string>(),
+  timeoutOptions: DownloadTimeoutOptions = {},
 ) {
+  const officialTimeoutMs = timeoutOptions.officialMs ?? OFFICIAL_DOWNLOAD_TIMEOUT_MS;
+  const mirrorTimeoutMs = timeoutOptions.mirrorMs ?? MIRROR_DOWNLOAD_TIMEOUT_MS;
+  const idleTimeoutMs = timeoutOptions.idleMs ?? DOWNLOAD_IDLE_TIMEOUT_MS;
+  const sequenceTimeoutMs = timeoutOptions.totalMs ?? DOWNLOAD_SEQUENCE_TIMEOUT_MS;
+  const deadline = Date.now() + sequenceTimeoutMs;
   let lastError: unknown;
   const totalAttempts = sources.length * 2;
   let attemptIndex = 0;
   for (const source of sources) {
-    const timeoutMs = officialUrls.has(source) ? OFFICIAL_DOWNLOAD_TIMEOUT_MS : MIRROR_DOWNLOAD_TIMEOUT_MS;
+    const timeoutMs = officialUrls.has(source) ? officialTimeoutMs : mirrorTimeoutMs;
     for (let retry = 0; retry < 2; retry += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        lastError = new Error(`更新包下载达到 ${Math.ceil(sequenceTimeoutMs / 60_000)} 分钟总时限，请检查网络或稍后重试`);
+        break;
+      }
       onAttempt(attemptIndex, totalAttempts);
       attemptIndex += 1;
       try {
-        return await downloadToFile(source, destination, expectedSha256, onProgress, timeoutMs);
+        return await downloadToFile(source, destination, expectedSha256, onProgress, Math.min(timeoutMs, remainingMs), idleTimeoutMs);
       } catch (error) {
         lastError = error;
         await rm(destination, { force: true }).catch(() => undefined);
+        if (Date.now() >= deadline) {
+          lastError = new Error(`更新包下载达到 ${Math.ceil(sequenceTimeoutMs / 60_000)} 分钟总时限，请检查网络或稍后重试`);
+          break;
+        }
+        // A timeout is a signal to move to a different source. Repeating the
+        // same slow or stalled source would spend the user's time twice.
+        if (error instanceof Error && error.name === 'TimeoutError') break;
         if (retry === 0) await new Promise((resolve) => setTimeout(resolve, 600));
       }
     }
+    if (Date.now() >= deadline) break;
   }
   throw lastError instanceof Error ? lastError : new Error('更新包下载失败，已尝试多个更新源，请检查网络后重试');
 }

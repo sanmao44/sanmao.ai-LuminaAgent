@@ -8,6 +8,7 @@ const { createAgentModelInvoker } = load('./packages/model-runtime/agent-invoker
 const { chatCompletion } = load('./lib/providers');
 const { parseMcpCallResult } = load('./lib/mcp/protocol');
 const approval = load('./lib/agent/approval');
+const normalizeAgentRunId = load('./lib/agent/progress').normalizeAgentRunId;
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
 const noop = () => {};
 const imageParts = (messages) => messages.flatMap((message) => Array.isArray(message.content) ? message.content.filter((part) => part.type === 'image_url') : []);
@@ -64,7 +65,7 @@ function harness(capabilities, { failAfterImage = false, deferAfterImage = false
   };
   const { runAgentApplication } = createTsRequire(process.cwd(), {
     '@/lib/runtime-operation': { beginRuntimeRequest: async () => async () => {}, RuntimeDrainingError: class extends Error {} },
-    '@/lib/agent/progress': { beginAgentRun: async () => null, finishAgentRun: async () => null, reportAgentProgress: noop, agentToolProgress: () => null },
+    '@/lib/agent/progress': { beginAgentRun: async () => null, finishAgentRun: async () => null, normalizeAgentRunId, reportAgentProgress: noop, agentToolProgress: () => null },
     '@/lib/agent/approval': { ...approval, toolApprovalPolicy: () => 'ask',
       assessToolApproval: ({ definition }) => ({ blocked: false, required: deferAfterImage && definition?.mcp?.toolName === 'write', reason: 'test write approval' }),
       createApproval: (record) => { approvals.push(record); return { ...record, id: 'test-approval', expiresAt: Date.now() + 60_000 }; } },

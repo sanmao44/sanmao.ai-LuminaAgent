@@ -111,9 +111,8 @@ import {
 import type { GenerationLog } from "@/lib/generation-log";
 import { taskResultSoundPlayer } from "@/lib/task-result-audio";
 import {
-  archiveCanvasInlineImages,
   archiveCanvasImages,
-  canvasInlineImageUrls,
+  archiveCanvasNodeMedia,
   canvasMediaUrlsToArchive,
   replaceCanvasMediaUrls,
   canvasImageTaskOutputImages,
@@ -2602,26 +2601,23 @@ export default function SuperCanvas() {
       if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
       const save = async () => {
         try {
-          const inlineUrls = canvasInlineImageUrls(canvasCoreRef.current.document().nodes);
-          if (inlineUrls.length) {
-            const { archived } = await archiveCanvasInlineImages(canvasCoreRef.current.document().nodes);
-            if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
-            if (archived.size) {
-              updateDoc((value) => ({
-                ...value,
-                nodes: value.nodes.map((node) => {
-                  const data = replaceCanvasMediaUrls(node.data, archived);
-                  return data === node.data ? node : { ...node, data };
-                }),
-              }));
-            }
-            const remaining = canvasInlineImageUrls(canvasCoreRef.current.document().nodes);
-            if (remaining.length) {
-              setSaving(false);
-              setSaveError(true);
-              notify(`仍有 ${remaining.length} 项内嵌图片未能归档，已暂停本地保存以避免占满浏览器存储。修复图片存储后编辑画布重试，或先导出工作流 JSON。`, "error");
-              return;
-            }
+          const { archived } = await archiveCanvasNodeMedia(canvasCoreRef.current.document().nodes);
+          if (canvasProjectSessionRef.current.activeId !== activeProjectId) return;
+          if (archived.size) {
+            updateDoc((value) => ({
+              ...value,
+              nodes: value.nodes.map((node) => {
+                const data = replaceCanvasMediaUrls(node.data, archived);
+                return data === node.data ? node : { ...node, data };
+              }),
+            }));
+          }
+          const remaining = canvasMediaUrlsToArchive(canvasCoreRef.current.document().nodes);
+          if (remaining.length) {
+            setSaving(false);
+            setSaveError(true);
+            notify(`仍有 ${remaining.length} 项画布图片链接未能归档，已暂停保存，避免临时链接过期后丢失。请检查本地素材存储后重试，或先导出工作流 JSON。`, "error");
+            return;
           }
           const ok = await persistCurrentCanvas();
           const prunedCheckpoints = takeCanvasStorageAutomaticCheckpointCleanupCount();

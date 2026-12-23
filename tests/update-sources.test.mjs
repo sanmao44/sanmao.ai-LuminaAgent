@@ -343,6 +343,84 @@ test('package download falls back to the next source and still checks SHA-256', 
   }
 });
 
+test('package download keeps a slow stream alive while bytes continue arriving', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sanmao-update-test-'));
+  const destination = join(directory, 'app.zip');
+  const chunks = Array.from({ length: 4 }, () => Buffer.from('slow'));
+  const body = Buffer.concat(chunks).toString();
+  const sha256 = createHash('sha256').update(body).digest('hex');
+
+  globalThis.fetch = async (_url, init) => new Response(new ReadableStream({
+    async start(controller) {
+      for (const chunk of chunks) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (init.signal.aborted) {
+          controller.error(init.signal.reason);
+          return;
+        }
+        controller.enqueue(chunk);
+      }
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-length': String(body.length) } });
+
+  try {
+    const result = await local.downloadFromSources(
+      ['https://mirror.example.com/app.zip'],
+      destination,
+      sha256,
+      () => {},
+      undefined,
+      new Set(),
+      { officialMs: 250, mirrorMs: 250, idleMs: 25, totalMs: 500 },
+    );
+    assert.equal(result.bytes, body.length);
+    assert.equal(result.sha256, sha256);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('package download skips a stalled source and falls back without retrying it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sanmao-update-test-'));
+  const destination = join(directory, 'app.zip');
+  const body = 'fallback-package-body';
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const calls = [];
+
+  globalThis.fetch = async (url, init) => {
+    const value = String(url);
+    calls.push(value);
+    if (value === 'https://stalled.example.com/app.zip') {
+      return new Response(new ReadableStream({
+        start(controller) {
+          init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
+        },
+      }), { status: 200 });
+    }
+    return new Response(body, { status: 200, headers: { 'content-length': String(body.length) } });
+  };
+
+  try {
+    const result = await local.downloadFromSources(
+      ['https://stalled.example.com/app.zip', 'https://mirror.example.com/app.zip'],
+      destination,
+      sha256,
+      () => {},
+      undefined,
+      new Set(),
+      { officialMs: 100, mirrorMs: 100, idleMs: 20, totalMs: 500 },
+    );
+    assert.equal(result.bytes, body.length);
+    assert.equal(result.sha256, sha256);
+    assert.deepEqual(calls, ['https://stalled.example.com/app.zip', 'https://mirror.example.com/app.zip']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('package download rejects a mirror whose bytes do not match SHA-256', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sanmao-update-test-'));
   const destination = join(directory, 'app.zip');

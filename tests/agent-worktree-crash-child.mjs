@@ -27,6 +27,7 @@ await startAgentAssistantRun({ body: {
   await writeFile(checkpointPath, 'durable-checkpoint-confirmed');
   await new Promise((resolve) => setTimeout(resolve, 50));
   await writeFile(readyPath, 'child-agentrun-running-after-checkpoint');
+  setInterval(() => {}, 60_000);
   await new Promise(() => {});
   return { kind: 'json', body: { ok: true } };
 });

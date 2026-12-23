@@ -100,6 +100,27 @@ test('English browser commands select Browser MCP while questions and web search
   assert.equal(search.tools.useBrowserMcp, false);
 });
 
+test('explicit file URLs with a download request enter the browser execution route', () => {
+  const url = 'https://files.example.test/releases/tool.zip?channel=stable';
+  for (const request of [`下载这个文件：${url}`, `Please download ${url}`]) {
+    const route = routing.classifyAgentRequest(request, {}, { webMode: 'off' });
+    assert.equal(route.route, 'browser', request);
+    assert.equal(route.browserAutomation, true, request);
+    assert.equal(route.browserIntent.destination, url, request);
+    assert.deepEqual(route.browserIntent.steps, ['navigate', 'inspect', 'download'], request);
+    assert.equal(route.tools.useBrowserMcp, true, request);
+    assert.equal(route.tools.useNativeWeb, false, request);
+  }
+
+  for (const request of [
+    `不要下载 ${url}`,
+    `示例：下载 ${url}`,
+    `Download this video https://www.youtube.com/watch?v=abc123`,
+  ]) {
+    assert.equal(routing.classifyAgentRequest(request, {}, { webMode: 'off' }).browserAutomation, false, request);
+  }
+});
+
 test('standalone HTTP links only navigate, without web search or a general action', () => {
   const url = 'https://example.test/?view=recent#/console/dashboard';
   const messages = [{ role: 'user', content: '讨论我之前的动画项目' }, { role: 'assistant', content: '需要我继续调整吗？' }];

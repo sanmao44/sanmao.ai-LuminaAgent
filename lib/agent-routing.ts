@@ -397,7 +397,8 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const capabilityQuestion = isCapabilityQuestion(text);
   const discussion = isAgentFeedback(text) || isCreativeSimulation(text) || capabilityQuestion || isMcpUsageQuestion(text);
   const mayRequestExternalData = !discussion && !isDirectAnswerTask(text) && !declinesExternalLookup(text);
-  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData && !conversationMode ? classifyBrowserAutomation(text)
+  const currentVideoDownload = !conversationMode && likelyVideoDownloadRequest(text, messages);
+  const currentBrowserIntent: BrowserAutomationIntent = mayRequestExternalData && !conversationMode && !currentVideoDownload ? classifyBrowserAutomation(text)
     : { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
   const browserContinuation = conversationMode || currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
   const filesystemContinuation = !conversationMode && isFilesystemLocationContinuation(text, messages);

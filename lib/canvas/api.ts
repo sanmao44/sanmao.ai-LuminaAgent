@@ -571,6 +571,13 @@ export async function archiveCanvasImages(urls: readonly string[]) {
   return archived;
 }
 
+/** Archive all temporary or inline image references on canvas nodes. */
+export async function archiveCanvasNodeMedia(nodes: readonly CanvasNode[]) {
+  const urls = canvasMediaUrlsToArchive(nodes);
+  const archived = await archiveCanvasImages(urls);
+  return { archived, remaining: urls.filter((url) => !archived.has(url)) };
+}
+
 export async function archiveCanvasInlineImages(nodes: readonly CanvasNode[]) {
   const urls = canvasInlineImageUrls(nodes);
   const archived = await archiveCanvasImages(urls);

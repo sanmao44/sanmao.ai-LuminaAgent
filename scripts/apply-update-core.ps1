@@ -46,6 +46,7 @@ $launcherStdoutPath = Join-Path $stagingPath ("restart-launcher-" + $backupSuffi
 $launcherStderrPath = Join-Path $stagingPath ("restart-launcher-" + $backupSuffix + '.err.log')
 $script:programBackedUp = $false
 $script:programBackupComplete = $false
+$script:programBackupSkippedEntries = @()
 $script:launcherProcess = $null
 if (-not $LogPath) { $LogPath = Join-Path $stagingPath 'update.log' }
 
@@ -122,7 +123,29 @@ function Backup-CurrentProgram {
   try {
     Get-ChildItem -LiteralPath $TargetPath -Force |
       Where-Object { $protectedProgramEntries -notcontains $_.Name -and $_.Name -notlike '.env*' } |
-      ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $backupPath -Force }
+      ForEach-Object {
+        $entry = $_
+        # A concurrent build/test cleanup can remove a top-level temporary
+        # directory after enumeration. Some Windows paths (for example names
+        # ending in a space) can also be listed but not resolved literally.
+        # Keep such entries in place instead of aborting the whole update.
+        if (-not (Test-Path -LiteralPath $entry.FullName)) {
+          if ($script:programBackupSkippedEntries -notcontains [string]$entry.Name) {
+            $script:programBackupSkippedEntries += [string]$entry.Name
+          }
+          Write-UpdateLog "旧程序项已不可访问，保留原位并跳过备份：$($entry.Name)"
+        } else {
+          try {
+            Move-Item -LiteralPath $_.FullName -Destination $backupPath -Force
+          } catch {
+            if (Test-Path -LiteralPath $entry.FullName) { throw }
+            if ($script:programBackupSkippedEntries -notcontains [string]$entry.Name) {
+              $script:programBackupSkippedEntries += [string]$entry.Name
+            }
+            Write-UpdateLog "旧程序项在备份过程中消失，保留现有内容并跳过：$($entry.Name)"
+          }
+        }
+      }
     $script:programBackupComplete = $true
   } catch {
     # Leave the still-unmoved old files in place. Restore-PreviousProgram has
@@ -135,7 +158,11 @@ function Restore-PreviousProgram {
   if (-not $script:programBackedUp -or -not (Test-Path -LiteralPath $backupPath)) { return $false }
   if ($script:programBackupComplete) {
     Get-ChildItem -LiteralPath $TargetPath -Force |
-      Where-Object { $protectedProgramEntries -notcontains $_.Name -and $_.Name -notlike '.env*' } |
+      Where-Object {
+        $protectedProgramEntries -notcontains $_.Name -and
+        $_.Name -notlike '.env*' -and
+        $script:programBackupSkippedEntries -notcontains $_.Name
+      } |
       Remove-Item -Recurse -Force
   }
   Get-ChildItem -LiteralPath $backupPath -Force | ForEach-Object {
@@ -240,6 +267,16 @@ try {
   # Keep the old program outside the target so a failed build/start can restore
   # a runnable version before releasing the shared operation lock.
   Backup-CurrentProgram
+
+  if ($script:programBackupSkippedEntries.Count -gt 0) {
+    $packageConflictsWithSkippedEntries = @(
+      Get-ChildItem -LiteralPath $packageRoot -Force |
+        Where-Object { $script:programBackupSkippedEntries -contains $_.Name }
+    )
+    if ($packageConflictsWithSkippedEntries.Count -gt 0) {
+      throw '更新包与一个无法安全备份的本地目录项同名；已中止更新以保护该目录项。'
+    }
+  }
 
   Get-ChildItem -LiteralPath $packageRoot -Force |
     Where-Object { $protectedProgramEntries -notcontains $_.Name } |

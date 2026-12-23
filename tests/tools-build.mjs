@@ -63,6 +63,7 @@ const MODULES = [
   'lib/tools/project-git-review',
   'lib/tools/project-worktree-inventory',
   'lib/tools/project-worktree-create',
+  'lib/tools/project-worktree-apply',
   'lib/tools/plan',
   'lib/tools/image',
   'lib/tools/skills',
