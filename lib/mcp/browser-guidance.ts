@@ -318,12 +318,12 @@ export const BROWSER_TOOL_GUIDE = [
  * mention the Playwright Extension MCP tool names. */
 export const TABBIT_BROWSER_TOOL_GUIDE = [
   'Tabbit 浏览器操作约定：本轮使用 tabbit_browser，不使用 Playwright Extension。',
-  '1. 用户给出明确的新网址或网站时，首个浏览器动作直接调用 nodejs，提供 task 和 requestId；Tabbit 会创建任务和初始页面，不要先调用 tabs 或 diagnose。',
-  '2. 需要操作用户已有标签页时，先用 create 创建或复用 task，再用 tabs 查看标签页并按观察到的 tabId 调用 nodejs。diagnose 只检查运行状态，不创建 task；tabs 也不能代替 create。',
+  '1. 用户给出明确的新网址或网站时，首个浏览器动作直接调用 nodejs，提供 task、requestId 和脚本；Tabbit 会自动创建任务和初始页面，不要先调用不存在的 create/tabs。',
+  '2. 需要操作用户已有标签页时，先用 diagnose（可带 task）查看标签和 tabId，再在 nodejs 中通过 tabId/tabIds 认领；也可用 claim --claim tab:ID 或 group:ID 后 resume。当前 CLI 不支持 create、tabs、resource 命令。',
   '3. 使用简短可读的 task 名称（允许空格），并在同一浏览器任务的所有调用中保持一致。每个新的 nodejs 程序必须使用新的 requestId；只有 receipt 等待或读取同一程序时复用原 requestId。不要用旧 requestId 提交修改后的代码。',
-  '4. 如果返回 Unknown task name，先用 create 注册同名 task，再用 tabs 检查当前标签页；确认状态后再以新的 requestId 调用 nodejs，不要直接重复失败调用。',
+  '4. 如果返回 Unknown task name，先用 resume 连接现有任务；若任务不存在，直接用新的 nodejs 调用创建任务。不要调用不存在的 create/tabs，也不要直接重复同一个失败 requestId。',
   '5. 用 nodejs 在 Tabbit 自有 Browser-owned Playwright 运行时执行 JavaScript。每次脚本都要 return 有界、JSON 可序列化的结果；不要返回 Page、Locator、DOM、JSHandle 或无限文本。',
-  '6. 只读脚本才设置 readOnly=true；导航、点击、输入、聚焦、滚动、选择和其他会改变页面状态的操作必须设置 readOnly=false。',
+  '6. 只读脚本才设置 readOnly=true；导航、点击、输入、聚焦、滚动、选择和其他会改变页面状态的操作必须设置 readOnly=false。readOnly 是 SANMAO 的审批元数据，Tabbit CLI 没有 --read-only 参数，适配层不会发送它。',
   '7. 先观察再操作；导航或页面变化后重新获取页面状态。需要输入时使用原生 Playwright locator/action，不要调用网站私有 API。',
   '8. 登录、验证码、付款、发布、删除和其他不可逆动作在最后确认前停止；工具没有返回成功证据时不要声称完成。',
   '9. 评论/回复任务中，readOnly=false 的 nodejs 必须标注 commentStage：页面导航或定位用 prepare，只填入完整原文用 fill，只点击一次发送用 submit；不确定时省略阶段并先观察，不能把它猜成 submit。fill 后用独立 readOnly=true 脚本同时返回 composerValue 与 comments/replies 列表：仅在编辑框确有原文且列表没有原文时进入 submit，编辑框内容不算发表成功。submit 后继续独立只读核验 comments/replies 中新出现的原文或明确 successMessage；不确定时只观察，不重复发送。',

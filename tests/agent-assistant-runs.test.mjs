@@ -14,6 +14,7 @@ const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun,
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const { applicationJson, publicModelInputError } = requireTs('./apps/api/agent-application-contract');
 const { createAgentStream } = requireTs('./apps/api/agent-stream');
+const { SAFE_TRANSIENT_MODEL_REJECTION } = requireTs('./packages/contracts/model');
 const { beginAgentRun, reportAgentProgress } = requireTs('./lib/agent/progress');
 const owner = 'local-desktop-session';
 
@@ -1081,6 +1082,68 @@ test('unknown model stream failures remain generic in managed run history', asyn
   const failed = await waitForRun(runId, 'failed');
   assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
   assert.doesNotMatch(JSON.stringify(failed), /private unknown stream diagnostic|unrecognized_input/);
+});
+
+test('managed runs preserve safe transient recovery through JSON and SSE and do not replay completed work', async () => {
+  for (const transport of ['json', 'sse']) {
+    const runId = `assistant-safe-transient-${transport}`;
+    const safeFailure = Object.assign(new Error('provider temporarily rejected the follow-up request'), {
+      providerFailureKind: 'http',
+      providerStatus: 429,
+      providerPossiblyAccepted: false,
+      providerRetryAfterMs: 60_000,
+    });
+    let invocations = 0;
+    await startAgentAssistantRun({
+      body: {
+        interactionMode: 'work',
+        projectDirectory: '/workspace/recovery-fixture',
+        messages: [{ role: 'user', content: '读取文件，整理结果并验证。' }],
+      },
+      signal: new AbortController().signal,
+    }, runId, owner, async (_input, execution) => {
+      invocations += 1;
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: `${runId}:read`,
+        toolName: 'project_files_read',
+        inputDigest: 'a'.repeat(64),
+        outputDigest: 'b'.repeat(64),
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      if (transport === 'json') return {
+        kind: 'json',
+        status: 502,
+        body: {
+          error: '模型续轮遇到临时故障。',
+          errorCode: SAFE_TRANSIENT_MODEL_REJECTION,
+          retryable: true,
+          retryAfterMs: 60_000,
+        },
+      };
+      return {
+        kind: 'stream',
+        body: createAgentStream(async () => { throw safeFailure; }, {
+          images: [], files: [], generations: [], model: 'fixture', deliverable: 'TEXT',
+        }, execution.signal),
+      };
+    });
+
+    try {
+      const interrupted = await waitForRun(runId, 'interrupted');
+      assert.equal(interrupted.run.recovery, 'safe_to_continue', transport);
+      assert.equal(interrupted.run.automaticRecoveryPending, true, transport);
+      assert.equal('continuationRecovery' in interrupted.run, false, 'private retry scheduling details stay server-side');
+      assert.match(interrupted.run.error, /已确认的临时故障/u, transport);
+      assert.equal(interrupted.run.completedToolCalls, 1, transport);
+      assert.equal(invocations, 1, `${transport} must not replay the completed tool call`);
+    } finally {
+      const latest = await readAgentAssistantRun(owner, runId);
+      if (latest?.run?.state === 'interrupted') await controlAgentAssistantRun(owner, runId, 'cancel');
+    }
+    assert.equal((await readAgentAssistantRun(owner, runId)).run.state, 'cancelled', transport);
+  }
 });
 
 test('managed command receipts show the running process and preserve a real failure across reload', async () => {

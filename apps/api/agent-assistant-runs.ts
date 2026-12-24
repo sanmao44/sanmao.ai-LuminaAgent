@@ -20,7 +20,7 @@ import type { AgentAssistantRunReviewSnapshot } from '@/packages/contracts/agent
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { finishAgentRun } from '@/lib/agent/progress';
 import { mergeCommandSteps, readCommandSteps } from '@/lib/agent/command-step-history';
-import { isSafeTransientModelFailure, safeProviderRetryAfterMs } from '@/packages/model-runtime/provider-recovery';
+import { isSafeTransientModelFailure, restoreSafeTransientModelFailure, safeProviderRetryAfterMs } from '@/packages/model-runtime/provider-recovery';
 import type { AgentExecutionStep, AgentExecutionStepListener } from '@/packages/contracts/agent-execution-step';
 import type { AgentWorkspaceChangeStep } from '@/packages/contracts/agent-execution-step';
 import type { AgentProjectWorkspaceSnapshot } from '@/packages/contracts/project-terminal';
@@ -775,7 +775,11 @@ function withoutClientClassification(body: Record<string, unknown>) {
 }
 
 async function collectOutput(output: AgentApplicationOutput, onDelta: (text: string) => void): Promise<{ result: Record<string, unknown>; status: number; publicError?: string }> {
-  if (output.kind === 'json') return { result: output.body, status: output.status ?? 200, publicError: output.publicError };
+  if (output.kind === 'json') {
+    const recoveryFailure = restoreSafeTransientModelFailure(output.body);
+    if (recoveryFailure) throw recoveryFailure;
+    return { result: output.body, status: output.status ?? 200, publicError: output.publicError };
+  }
   const reader = output.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -783,6 +787,7 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
   const finalEvent: { value: Record<string, unknown> | null } = { value: null };
   let streamError = false;
   const streamInputError: { value: ReturnType<typeof publicModelInputErrorForCode> } = { value: null };
+  const streamRecoveryFailure: { value: Error | null } = { value: null };
   const consume = (raw: string) => {
     buffer += raw;
     const frames = buffer.split(/\r?\n\r?\n/u);
@@ -800,6 +805,7 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
         if (event.type === 'error') {
           streamError = true;
           streamInputError.value = publicModelInputErrorForCode(event.errorCode);
+          streamRecoveryFailure.value = restoreSafeTransientModelFailure(event);
         }
       } catch {
         // Ignore malformed or non-JSON events; a valid final event is required.
@@ -824,6 +830,7 @@ async function collectOutput(output: AgentApplicationOutput, onDelta: (text: str
       status: 422,
       publicError: inputError.message,
     };
+    if (streamRecoveryFailure.value) throw streamRecoveryFailure.value;
     throw new Error('Agent stream failed');
   }
   const final = finalEvent.value;
@@ -948,8 +955,10 @@ function launchLiveRun(
       controller.signal.throwIfAborted();
       if ((reason !== 'transient_model_continuation' && reason !== 'tool_budget_continuation') || live.steering.size || live.record.state !== 'running') return false;
       const checkpoint = live.record.checkpoint;
+      const safeFailedProjectCheckpoint = reason === 'transient_model_continuation'
+        && checkpoint?.outcome === 'failed' && canContinueProjectRecovery(live.record);
       if (checkpoint
-        ? checkpoint.phase !== 'after_tool' || checkpoint.outcome !== 'completed'
+        ? checkpoint.phase !== 'after_tool' || (checkpoint.outcome !== 'completed' && !safeFailedProjectCheckpoint)
         : !hasSafeAutomaticResumeBoundary(live.record)) return false;
       let toolBudgetContinuation: AgentAssistantRunExecutionRecord['toolBudgetContinuation'];
       if (reason === 'tool_budget_continuation') {

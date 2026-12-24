@@ -25,6 +25,7 @@ export function isSoftwareProjectBuildRequest(input: string) {
 export function priorAgentProjectWorkRequest(input: {
   requestText: string;
   messages: readonly { role: string; content: string }[];
+  projectWritable?: boolean;
 }): string | null {
   const requestText = String(input.requestText || '').replace(/\s+/gu, ' ').trim();
   if (!PROJECT_WORK_FOLLOW_UP.test(requestText)) return null;
@@ -35,7 +36,8 @@ export function priorAgentProjectWorkRequest(input: {
   if (!currentUser) return null;
   for (let userIndex = userTurns.length - 2; userIndex >= 0; userIndex -= 1) {
     const candidate = userTurns[userIndex];
-    if (!isSoftwareProjectBuildRequest(candidate.content) && !isAgentExplicitProjectCodeWorkRequest(candidate.content)) continue;
+    if (!isSoftwareProjectBuildRequest(candidate.content)
+      && !isAgentExplicitProjectCodeWorkRequest(candidate.content, input.projectWritable === true)) continue;
     if (userTurns.slice(userIndex + 1, -1).some((message) => !PROJECT_WORK_FOLLOW_UP.test(message.content))) return null;
     if (!messages.slice(candidate.index + 1, currentUser.index).some((message) => message.role === 'assistant')) return null;
     return candidate.content.trim();
@@ -65,13 +67,13 @@ export function defaultWritableProjectForAgentWork(input: {
   if (input.selectedProject) return input.selectedProject;
   const requestText = String(input.requestText || '').trim();
   const inheritedProjectWork = input.messages?.length
-    ? priorAgentProjectWorkRequest({ requestText, messages: [...input.messages, { role: 'user', content: requestText }] })
+    ? priorAgentProjectWorkRequest({ requestText, messages: [...input.messages, { role: 'user', content: requestText }], projectWritable: input.interactionMode === 'work' })
     : null;
   const softwareBuild = isSoftwareProjectBuildRequest(requestText)
     || Boolean(inheritedProjectWork && isSoftwareProjectBuildRequest(inheritedProjectWork));
-  const projectCodeWorkRequest = input.interactionMode === 'work'
-    && (isAgentExplicitProjectCodeWorkRequest(input.requestText)
-      || Boolean(inheritedProjectWork && isAgentExplicitProjectCodeWorkRequest(inheritedProjectWork)));
+  const projectCodeWorkRequest = input.interactionMode !== 'plan'
+    && (isAgentExplicitProjectCodeWorkRequest(input.requestText, true)
+      || Boolean(inheritedProjectWork && isAgentExplicitProjectCodeWorkRequest(inheritedProjectWork, true)));
   const workModeIncident = input.interactionMode === 'work' && isWorkModeProjectIncident(input.requestText);
   if (!softwareBuild && !projectCodeWorkRequest && !workModeIncident) return null;
   const unique = [...new Set(input.writableProjects.map((value) => value.trim()).filter(Boolean))];

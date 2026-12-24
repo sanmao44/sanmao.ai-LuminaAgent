@@ -525,6 +525,41 @@ export function likelyVideoDownloadRequest(input: string, context: readonly Vide
     || /https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|douyin\.com|vimeo\.com|xinpianchang\.com)\//i.test(previousContent);
 }
 
+/** Extract a literal public HTTPS file URL only from the latest or immediately preceding user turn. */
+export function publicFileDownloadUrl(input: string, previousUserInput = '') {
+  const extract = (value: string) => {
+    const match = String(value || '').match(/https:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+/iu)?.[0]
+      ?.replace(/[),.;!?，。！？；：】）》]+$/u, '');
+    if (!match || match.length > 2_000) return '';
+    try {
+      const url = new URL(match);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.toString() : '';
+    } catch { return ''; }
+  };
+  const current = extract(input);
+  if (current) return current;
+  const previous = extract(previousUserInput);
+  if (!previous) return '';
+  const followUp = String(input || '').replace(/\s+/gu, ' ').trim();
+  const barePreviousUrl = /^https:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+$/iu.test(String(previousUserInput || '').trim());
+  const unambiguousLinkReference = /^(?:(?:帮我|请|麻烦)\s*)?(?:(?:把|将)\s*)?(?:上面|刚才|前面|这个|该)(?:发的|提供的)?(?:链接|URL|link)(?:的|里的|中的|对应的)?(?:文件)?(?:再)?(?:下载|保存|拉取)(?:一下|下来|到项目(?:里|中))?[。.!！]?$/iu.test(followUp)
+    || /^(?:(?:帮我|请|麻烦)\s*)?(?:下载|保存|拉取)(?:一下)?(?:上面|刚才|前面|这个|该)(?:发的|提供的)?(?:链接|URL|link)(?:的|里的|中的|对应的)?(?:文件)?(?:下来|到项目(?:里|中))?[。.!！]?$/iu.test(followUp)
+    || /^(?:(?:please\s+)?(?:download|save)\s+(?:the\s+)?(?:file\s+from\s+)?(?:the\s+)?(?:link\s+)?(?:above|previous|last|this|that))(?:\s+link)?[.!]?$/iu.test(followUp);
+  return (barePreviousUrl && /^(?:(?:帮我|请|麻烦)?(?:下载|保存|拉取)(?:一下|这个|该文件|文件)?|(?:再|重新)?下载(?:一下|这个|该文件|文件)?|(?:download|save)(?: this)?)[。.!！]?$/iu.test(followUp))
+    || unambiguousLinkReference
+    ? previous : '';
+}
+
+/** Explicit download intent; questions and video extraction remain separate routes. */
+export function likelyPublicFileDownloadRequest(input: string, previousUserInput = '') {
+  const text = String(input || '').replace(/\s+/gu, ' ').trim();
+  if (!text || !publicFileDownloadUrl(text, previousUserInput)) return false;
+  if (/(?:怎么|如何|怎样|为什么|能不能|能否|是否|可以吗|下载方法|下载教程|不要|别|不需要|无需|暂不|先不|how\b|why\b|can you\b|could you\b)/iu.test(text)) return false;
+  if (!/(?:下载|保存|拉取|download|save)/iu.test(text)) return false;
+  if (/(?:视频|video|youtube|youtu\.be|bilibili|抖音|douyin|vimeo|快手)/iu.test(text)) return false;
+  return true;
+}
+
 export function likelyArtifactGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text) return false;

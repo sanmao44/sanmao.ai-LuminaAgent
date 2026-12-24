@@ -17,8 +17,8 @@ const FAILURE_KINDS = new Set<AgentProjectFailureKind>([
   'missing_dependency', 'missing_executable', 'syntax_error', 'type_error', 'test_failure',
   'permission_failure', 'environment_failure', 'unknown',
 ]);
-const MUTATIONS = new Set(['create', 'create_tree', 'edit']);
-const OPERATIONS = new Set(['list', 'read', 'search', 'create', 'create_tree', 'edit']);
+const MUTATIONS = new Set(['create', 'create_tree', 'edit', 'download']);
+const OPERATIONS = new Set(['list', 'read', 'search', 'create', 'create_tree', 'edit', 'download']);
 const PROJECT_PATH_PART = /[<>:"|?*\u0000-\u001f]/u;
 
 function safeText(value: unknown, limit: number) {
@@ -116,7 +116,7 @@ export function readAgentAssistantToolRecoveryReceipt(value: unknown): AgentAssi
           return safe ? [safe] : [];
         }) : undefined;
       projectResult = {
-        kind: 'filesystem', ok: source.ok, operation: source.operation as 'list' | 'read' | 'search' | 'create' | 'create_tree' | 'edit',
+        kind: 'filesystem', ok: source.ok, operation: source.operation as 'list' | 'read' | 'search' | 'create' | 'create_tree' | 'edit' | 'download',
         ...(path ? { path } : {}), ...(source.verified === true ? { verified: true } : {}),
         ...(createdFiles?.length ? { createdFiles } : {}),
       };
@@ -209,7 +209,9 @@ export function agentRecoveryReadbackTarget(receipt: AgentAssistantToolRecoveryR
     && ((result.ok && result.exitCode === 0)
       || (!result.ok && result.exitCode !== null && result.exitCode !== 0 && result.errorCode === AGENT_PROJECT_TERMINAL_EXIT_NONZERO));
   if (filesystemWrite && result?.kind === 'filesystem' && result.path) {
-    return { kind: 'filesystem', path: result.path, operation: result.operation === 'create_tree' ? 'list' : 'read', sequence: receipt.sequence };
+    const operation = result.operation === 'create_tree' ? 'list' : result.operation === 'download' ? 'list' : 'read';
+    const path = result.operation === 'download' ? result.path.split('/').slice(0, -1).join('/') || '.' : result.path;
+    return { kind: 'filesystem', path, operation, sequence: receipt.sequence };
   }
   if (confirmedTerminal) return { kind: 'terminal', path: '.', operation: 'list', sequence: receipt.sequence };
   return undefined;

@@ -10,7 +10,7 @@ import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-reque
 import { prepareHyperframesApproval, prepareHyperframesComposition, runLocalProjectCommandTurn, selectAgentProjectCommandDirectory } from '@/apps/api/agent-local-command';
 import { isSelectedProjectDirectory, projectFilesystemWriteRoots } from '@/lib/agent/project-typecheck';
 import { AGENT_PROJECT_TERMINAL_EXIT_NONZERO, isValidAgentProjectTerminalCommand, type AgentProjectFailureKind, type AgentProjectRepairTarget } from '@/packages/contracts/project-terminal';
-import { readAgentProjectWorkspaceSnapshot, type AgentProjectPackageManager } from '@/packages/contracts/project-terminal';
+import { readAgentProjectWorkspaceReviewSnapshot, readAgentProjectWorkspaceSnapshot, type AgentProjectPackageManager } from '@/packages/contracts/project-terminal';
 import { type AgentExecutionStep, type AgentImageStep, type AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import { readCommandSteps } from '@/lib/agent/command-step-history';
 import { projectTerminalTool } from '@/lib/tools/terminal';
@@ -38,7 +38,7 @@ import { buildCinematicDirectorInstructions } from '@/lib/cinematic-shock-openin
 import { isValidOneTakeDuration, normalizeOneTakeDuration, ONE_TAKE_DEFAULT_DURATION } from '@/lib/one-take-video-duration';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
 import { referenceRecordsForLog } from '@/lib/reference-images';
-import { extractAgentDirections, extractChatDirections, extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isFilesystemReadbackRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl } from '@/lib/agent-web';
+import { extractAgentDirections, extractChatDirections, extractGithubInstallRequest, extractGithubMcpInstallRequest, isArtifactFollowUpRequest, isFilesystemReadbackRequest, isImageContinuationRequest, likelyArtifactGenerationRequest, likelyBrowserAutomationRequest, likelyFilesystemRequest, likelyPublicFileDownloadRequest, publicFileDownloadUrl, likelyFileGenerationRequest, likelyVideoDownloadRequest, videoDownloadBrowserSessionAuthorization, videoDownloadUrl, likelyMcpManagementRequest, resolveAgentWebMode, standaloneBrowserUrl } from '@/lib/agent-web';
 import { getToolDefinition, isArchiveToolCall, isArtifactToolCall, isImageToolCall, isSkillToolCall, toolExecutionKind, toolSchemasFor } from '@/lib/tools';
 import { assetDiscoveryTool } from '@/lib/tools/asset-discovery';
 import { fileVerifyTool } from '@/lib/tools/file';
@@ -119,7 +119,7 @@ import { shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan
 import { AGENT_PLAN_UPDATE_TOOL_NAME, type AgentPlanUpdatePort } from '@/packages/contracts/agent-plan-update';
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, markAgentExecutionPlanNeedsReview, replanAgentExecutionPlan, updateRemainingAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
-import { isSafeTransientModelFailure, safeProviderRetryAfterMs, submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
+import { isSafeTransientModelFailure, safeProviderRetryAfterMs, safeTransientModelFailureSignal, submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
 import { connectorBlocker, connectorDirective, connectorInstruction, resolveConnectorSelection } from '@/packages/agent-core/connector-request';
 import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
@@ -792,7 +792,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       return applicationJson({ error }, { status: 400, publicError: error });
     }
     if (requestedProjectDirectory && !isSelectedProjectDirectory(requestedProjectDirectory, projectCommand.listAuthorizedRoots())) {
-      const error = '本轮项目目录已失效或不再授权。请重新选择；不会切换到其他目录执行。';
+      const error = '本轮项目目录未获得授权或授权已失效，请重新选择授权目录；命令未执行，也不会切换到其他目录。';
       return applicationJson({ error }, { status: 400, publicError: error });
     }
     const rawProjectMessages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
@@ -1560,6 +1560,43 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && isExplicitControlledCommandExecutionRequest(latestInstruction);
     let intentPreviewMode: AgentRequestMode = intentDecision.mode;
     let intentPreviewConfidence = intentDecision.confidence;
+    const previousUserMessages = messages.slice(0, -1);
+    const immediatePreviousUserText = [...previousUserMessages].reverse().find((message) => message.role === 'user')?.content || '';
+    const publicFileDownloadRequest = !conversationMode && !planMode && !planning.contentOnly && !connector
+      && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask
+      && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !isModelIdentityQuestion(latestInstruction)
+      && !likelyVideoDownloadRequest(latestInstruction, previousUserMessages)
+      && likelyPublicFileDownloadRequest(latestInstruction, immediatePreviousUserText);
+    const requestedPublicFileDownloadUrl = publicFileDownloadRequest
+      ? publicFileDownloadUrl(latestInstruction, immediatePreviousUserText) : '';
+    if (publicFileDownloadRequest) {
+      requestModeAllowsExecution = true;
+      requestedIntentReason = '用户明确要求将其提供的公开 HTTPS 文件下载到当前授权项目';
+      intentPreviewMode = 'execute';
+      intentPreviewConfidence = 'high';
+      requestRoute.review = undefined;
+      requestRoute.route = 'filesystem';
+      requestRoute.artifactKind = 'none';
+      requestRoute.intent = { ...requestRoute.intent, mode: 'execute', deliverable: 'TEXT', label: '项目文件下载',
+        summary: '将用户提供的公开 HTTPS 文件下载到当前授权项目并核验。', reason: requestedIntentReason, confidence: 'high' };
+      requestRoute.policy = { lane: 'action', web: 'forbid', discoverMcp: false, allowMcp: false };
+      requestRoute.information = { source: 'local-workspace', needsExternalWeb: false, reason: '公开文件由受限 HTTPS 下载工具写入当前授权项目。' };
+      requestRoute.web = { shouldSearch: false, reason: 'ordinary-chat', query: '' };
+      requestRoute.browserAutomation = false;
+      requestRoute.browserIntent = { ...requestRoute.browserIntent, shouldAutomate: false, destination: '', steps: [] };
+      requestRoute.filesystem = true;
+      requestRoute.tools.useMcp = false;
+      requestRoute.tools.useBrowserMcp = false;
+      requestRoute.tools.useFilesystemMcp = false;
+      requestRoute.tools.useNativeWeb = false;
+      requestRoute.tools.operation = 'execute';
+      requestRoute.tools.primaryTool = 'filesystem';
+      requestRoute.tools.orderedTools = ['filesystem'];
+      requestRoute.tools.requiredCapabilities = ['project-filesystem'];
+      requestRoute.tools.executionTarget = 'local-workspace';
+      requestRoute.tools.sideEffect = true;
+      requestRoute.needsTools = true;
+    }
     buildIntentPreview = () => {
       let route: AgentIntentPreviewRoute;
       if (requestedDeliverable === 'IMAGE') route = 'image';
@@ -1591,7 +1628,6 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     // A public URL plus an explicit download verb is an actionable native
     // capability request. Authorize it before semantic review so an ambiguous
     // deliverable classifier cannot downgrade it to ordinary chat.
-    const previousUserMessages = messages.slice(0, -1);
     const videoDownloadCandidate = !conversationMode && !connector && !planning.contentOnly && likelyVideoDownloadRequest(latestInstruction, previousUserMessages);
     let videoDownloadIntentApproved = videoDownloadCandidate;
     if (videoDownloadCandidate) {
@@ -2385,7 +2421,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     const fileGenerationRequest = !connector && !(softwareBuildRequest && projectWritable)
       && requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask
       && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion
-      && (likelyFileGenerationRequest(latestInstruction) || requestRoute.artifactKind === 'file');
+      && !publicFileDownloadRequest && (likelyFileGenerationRequest(latestInstruction) || requestRoute.artifactKind === 'file');
     fileDeliveryDeadlineRequested ||= fileGenerationRequest;
     // 上一轮助手提出可以交付文件、本轮用户只回“1/好/可以”时，也要继续下发 Office 工具。
     const previousAssistantText = (() => {
@@ -2397,7 +2433,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     })();
     const artifactFollowUpRequest = requestModeAllowsExecution && !isCanvasNodeExecution && !isReversePromptTask && !isOneTakeVideoPromptTask && !isCinematicDirectorTask && !isSmartVariantPlanningTask && !isPromptOptimizationTask && !identityQuestion && isArtifactFollowUpRequest(previousAssistantText, latestInstruction);
     const skillInstallationRequest = requestRoute.tools.useSkills && !requestRoute.skillRoute.matched && !requestRoute.skillRoute.explicit;
-    const artifactGenerationRequest = !planMode && !connector && !skillInstallationRequest
+    const artifactGenerationRequest = !publicFileDownloadRequest && !planMode && !connector && !skillInstallationRequest
       && !(softwareBuildRequest && projectWritable)
       && (presentationImageGenerationRequest
       || fileGenerationRequest
@@ -2434,7 +2470,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     }
     const workModeIncidentWithoutWrite = interactionMode === 'work' && !projectWritable && isWorkModeProjectIncident(latestInstruction);
     const filesystemRequest = !conversationMode && !workModeIncidentWithoutWrite && !connector && !commandExecutionRequest
-      && !assetDiscoveryRequest && !planning.contentOnly && (requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
+      && !assetDiscoveryRequest && !planning.contentOnly
+      && (publicFileDownloadRequest || requestRoute.filesystem || likelyFilesystemRequest(latestInstruction, previousAssistantText));
     const filesystemActionRequest = filesystemRequest && !/(?:可以吗|能不能|怎么|如何|[?？]$)/.test(latestInstruction);
     const projectCodeExecutionRequest = !connector && !isCanvasNodeExecution && isExecutableProjectCodeRequest({
       executionAllowed: requestModeAllowsExecution,
@@ -2448,6 +2485,14 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       && typeof projectDirectory === 'string'
       && isSelectedProjectDirectory(projectDirectory, projectTerminal.listAuthorizedRoots())
       && (filesystemRequest || projectCodeExecutionRequest || planModeProjectInspection);
+    if (publicFileDownloadRequest && !projectFilesystemAuthorized) {
+      const message = '我识别到你要下载公开文件，但本轮没有选中的项目目录或可写项目授权。请先选择项目目录，文件才能直接落盘并核验。';
+      requestedIntentReason = '文件下载需要当前轮次明确的项目目录和写入授权';
+      intentPreviewMode = 'ask';
+      return wantsStream
+        ? streamResult(null, { fallback: message, images: [], files: [], generations: [], model: agentRuntime.model.displayName, needsInput: true })
+        : applicationJson({ ok: true, message, images: [], files: [], deliverable: 'CLARIFY', needsInput: true });
+    }
     let projectFilesystemReadAllowed = projectFilesystemAuthorized;
     let projectFilesystemWriteAllowed = !planMode && projectFilesystemAuthorized && projectWritable && !filesystemEditRequestMode(latestInstruction);
     if (projectCodeExecutionRequest) {
@@ -2467,6 +2512,41 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       });
       agentExecutionContext = buildAgentExecutionContext();
     }
+    if (publicFileDownloadRequest) {
+      requestRoute.policy.lane = 'action';
+      requestRoute.policy.web = 'forbid';
+      requestRoute.policy.discoverMcp = false;
+      requestRoute.policy.allowMcp = false;
+      requestRoute.information = { source: 'local-workspace', needsExternalWeb: false, reason: '公开文件由受限 HTTPS 下载工具写入当前授权项目。' };
+      requestRoute.tools.useMcp = false;
+      requestRoute.tools.useBrowserMcp = false;
+      requestRoute.tools.useFilesystemMcp = false;
+      requestRoute.tools.useNativeWeb = false;
+      requestRoute.tools.operation = 'execute';
+      requestRoute.tools.primaryTool = 'filesystem';
+      requestRoute.tools.orderedTools = ['filesystem'];
+      requestRoute.tools.requiredCapabilities = ['filesystem-write'];
+      requestRoute.tools.executionTarget = 'local-workspace';
+      requestRoute.tools.sideEffect = true;
+      requestRoute.needsTools = true;
+      requestedDeliverable = 'TEXT';
+      requestedIntentReason = '用户明确要求下载其提供的公开 HTTPS 文件到已授权项目';
+      routeCandidates = buildRouteCandidates();
+      if (!routeCandidates.includes('project-filesystem')) routeCandidates.unshift('project-filesystem');
+      agentPlan = replanAgentExecutionPlan(agentPlan, {
+        objective: latestInstruction,
+        acceptanceCriteria: planAcceptanceCriteria,
+        route: 'filesystem',
+        deliverable: 'TEXT',
+        mode: 'execute',
+        routeCandidates,
+        imageReferences: latestRefs.filter((reference) => reference.kind === 'image').length,
+        videoReferences: latestRefs.filter((reference) => reference.kind === 'video').length,
+        files: latest?.files?.length || 0,
+        reason: 'public-project-file-download',
+      });
+      agentExecutionContext = buildAgentExecutionContext();
+    }
     const managedWorkspaceReview = projectCodeExecutionRequest
       && typeof projectDirectory === 'string'
       && input.execution?.readWorkspaceBaseline && input.execution.saveWorkspaceBaseline
@@ -2474,7 +2554,15 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (managedWorkspaceReview && typeof projectDirectory === 'string') {
       const reviewStartedAt = performance.now();
       let baseline = readAgentProjectWorkspaceSnapshot(input.execution?.readWorkspaceBaseline?.());
-      if (!baseline && projectTerminal.snapshotWorkspace) {
+      let baselineContents: ReadonlyMap<string, string> | undefined;
+      if (!baseline && projectTerminal.snapshotWorkspaceForReview) {
+        try {
+          const review = readAgentProjectWorkspaceReviewSnapshot(await projectTerminal.snapshotWorkspaceForReview(projectDirectory));
+          baseline = review?.snapshot || null;
+          if (review) baselineContents = new Map(review.contents.map((file) => [file.path, file.content]));
+          if (baseline) await input.execution?.saveWorkspaceBaseline?.(baseline);
+        } catch { baseline = null; }
+      } else if (!baseline && projectTerminal.snapshotWorkspace) {
         try {
           baseline = readAgentProjectWorkspaceSnapshot(await projectTerminal.snapshotWorkspace(projectDirectory));
           if (baseline) await input.execution?.saveWorkspaceBaseline?.(baseline);
@@ -2482,13 +2570,21 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       }
       input.execution?.registerWorkspaceReview?.(async () => {
         let current = null;
-        if (projectTerminal.snapshotWorkspace) {
+        let currentContents: ReadonlyMap<string, string> | undefined;
+        if (projectTerminal.snapshotWorkspaceForReview) {
+          try {
+            const review = readAgentProjectWorkspaceReviewSnapshot(await projectTerminal.snapshotWorkspaceForReview(projectDirectory));
+            current = review?.snapshot || null;
+            if (review) currentContents = new Map(review.contents.map((file) => [file.path, file.content]));
+          } catch { current = null; }
+        } else if (projectTerminal.snapshotWorkspace) {
           try { current = readAgentProjectWorkspaceSnapshot(await projectTerminal.snapshotWorkspace(projectDirectory)); }
           catch { current = null; }
         }
         return workspaceChangeReviewStep(
           `${agentRunId || 'agent'}:workspace-review`, baseline, current,
           performance.now() - reviewStartedAt,
+          { before: baselineContents, after: currentContents },
         );
       });
     }
@@ -2573,7 +2669,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       Object.assign(routeSummary, routeToolSummary(requestRoute));
     }
     const searchExcludedTask = projectCodeExecutionRequest || Boolean(imageTurnDecision) || planning.contentOnly
-      || identityQuestion || browserAutomationRequest || filesystemRequest || assetDiscoveryRequest
+      || identityQuestion || browserAutomationRequest || filesystemRequest || publicFileDownloadRequest || assetDiscoveryRequest
       || imageGenerationRequest || videoDownloadRequest;
     const proposal = requestRoute.review;
     let decision: ReturnType<typeof parseAgentExternalRouteDecision> = null;
@@ -3486,7 +3582,7 @@ ${imageModelText}`;
     // the fallback that removes MCP as a setup dependency.
     projectFilesystemReadAllowed = projectFilesystemAuthorized && !projectFilesystemMcpReadAvailable;
     projectFilesystemWriteAllowed = !planMode && projectFilesystemAuthorized && projectWritable
-      && !filesystemEditRequestMode(latestInstruction) && !projectFilesystemMcpWriteAvailable;
+      && !filesystemEditRequestMode(latestInstruction) && (publicFileDownloadRequest || !projectFilesystemMcpWriteAvailable);
     gatingContext.projectFilesystemRead = projectFilesystemReadAllowed;
     gatingContext.projectFilesystemWrite = projectFilesystemWriteAllowed;
     const requestNativeTools = [
@@ -3632,11 +3728,30 @@ const auditMcpCall = (
     showWorkspaceProgress = Boolean(textDelivery);
     const selectedCallableTools = textDelivery
       ? callableTools.filter((tool) => textDelivery.allows(tool.function.name))
+      : publicFileDownloadRequest
+        ? callableTools.filter((tool) => tool.function.name === projectFilesWriteTool.name)
       : presentationImageGenerationRequest
         ? callableTools.filter((tool) => tool.function.name === 'presentation_generate' || tool.function.name === 'image_generate')
         : textFileFallbackRequested
           ? callableTools.filter((tool) => tool.function.name === 'file_generate')
           : callableTools;
+    if (publicFileDownloadRequest) {
+      requestRoute.filesystem = true;
+      requestRoute.tools.useMcp = false;
+      requestRoute.tools.useFilesystemMcp = false;
+      requestRoute.tools.useBrowserMcp = false;
+      requestRoute.tools.useNativeWeb = false;
+      requestRoute.tools.operation = 'execute';
+      requestRoute.tools.primaryTool = 'filesystem';
+      requestRoute.tools.orderedTools = ['filesystem'];
+      requestRoute.tools.requiredCapabilities = ['project-filesystem'];
+      requestRoute.tools.executionTarget = 'local-workspace';
+      requestRoute.tools.sideEffect = true;
+      requestRoute.needsTools = true;
+      requestRoute.tools.useFilesystemMcp = false;
+      requestRoute.tools.useBrowserMcp = false;
+      requestRoute.tools.useNativeWeb = false;
+    }
     const projectTerminalFirstRequest = shouldPreferProjectTerminalForCodeWork({
       actionRequested: filesystemActionRequest || projectCodeExecutionRequest,
       executionAllowed: requestModeAllowsExecution && !isCanvasNodeExecution,
@@ -3748,6 +3863,10 @@ const auditMcpCall = (
     }
     if (agentSystemPromptInUse && callableFilesystemEdit) {
       system += '\n\n本地文件编辑：用户要先看差异、确认后再写时，用 edit_file 的 dryRun=false 提交审批，应用会生成差异和“允许本次”按钮。只看预览且不准备应用时才用 dryRun=true，这个调用不会生成按钮或写入文件。以审批卡为准，不要要求用户回复“确认”，不要把预览当成写入。';
+      llmMessages[0] = { role: 'system', content: system };
+    }
+    if (agentSystemPromptInUse && publicFileDownloadRequest && requestedPublicFileDownloadUrl) {
+      system += '\n\n公开文件下载：用户明确要求把其提供的公开 HTTPS 文件下载到当前授权项目。必须调用 project_files_write，operation="download"，url 必须逐字使用本轮授权地址 ' + JSON.stringify(requestedPublicFileDownloadUrl) + '；path 可省略以使用安全处理后的文件名，或使用用户要求的项目内相对路径。不要用浏览器、video_download、file_generate、终端或其他 URL。工具成功并返回 verified=true、sizeBytes 与 sha256 后，按真实回执交付相对路径。失败时不要假称下载成功。';
       llmMessages[0] = { role: 'system', content: system };
     }
     if (agentSystemPromptInUse && callableBrowserTools) {
@@ -4299,7 +4418,32 @@ const auditMcpCall = (
     if (!inlineToolCalls.length && !forcedSkillRead && toolCalls.length !== rawToolCalls.length) {
       toolCallMessage = { ...message, content: toolCalls.length ? null : message?.content || null, tool_calls: toolCalls };
     }
+    // The URL and operation are already bound to this explicit user request.
+    // Do not let a prose-only model response turn a requested download into
+    // another round of chat: dispatch the same constrained project writer used
+    // by the normal model tool path. Project and write authorization were
+    // checked before this point, and the adapter still validates the URL/root.
+    if (publicFileDownloadRequest && requestedPublicFileDownloadUrl) {
+      const modelDownloadCall = toolCalls.find((call) => call.function.name === projectFilesWriteTool.name);
+      const modelArgs = modelDownloadCall ? parseToolArguments(modelDownloadCall.function.arguments) : null;
+      const path = modelArgs && typeof modelArgs === 'object' && !Array.isArray(modelArgs)
+        && (modelArgs as Record<string, unknown>).operation === 'download'
+        && (modelArgs as Record<string, unknown>).url === requestedPublicFileDownloadUrl
+        && typeof (modelArgs as Record<string, unknown>).path === 'string'
+        ? (modelArgs as Record<string, unknown>).path : undefined;
+      const downloadCall = {
+        id: modelDownloadCall?.id || `public-download-${randomUUID()}`,
+        type: 'function',
+        function: {
+          name: projectFilesWriteTool.name,
+          arguments: JSON.stringify({ operation: 'download', url: requestedPublicFileDownloadUrl, ...(path ? { path } : {}) }),
+        },
+      };
+      toolCalls = [downloadCall];
+      toolCallMessage = { ...message, content: null, tool_calls: toolCalls };
+    }
     const requiresInitialToolCall = commandExecutionRequest || filesystemActionRequest || projectCodeExecutionRequest || assetDiscoveryRequest
+      || publicFileDownloadRequest
       || browserAutomationRequest || mcpExecutionRequest || artifactGenerationRequest
       || (explicitDelegation && initialCallableTools.some((tool) => tool.function.name === agentDelegationTool.name));
     const recoveryTools = initialCallableTools.filter(({ function: { name } }) => {
@@ -4309,6 +4453,7 @@ const auditMcpCall = (
       if (name === AGENT_PLAN_UPDATE_TOOL_NAME) return true;
       if (commandExecutionRequest) return isCommandExecutionToolName(name);
       if (assetDiscoveryRequest) return name === assetDiscoveryTool.name;
+      if (publicFileDownloadRequest) return name === projectFilesWriteTool.name;
       if (desktopAutomationRequest && isDesktopAutomationCatalog(catalogId)) return true;
       if (mcpAdminRequest && name === 'mcp_manage') return true;
       if (browserAutomationRequest) return name === 'tabbit_browser' || catalogId === 'playwright';
@@ -4675,6 +4820,7 @@ const auditMcpCall = (
       projectFilesystem: filesystemInfrastructure.projectFiles,
       authorizeFullAccessProjectWrite,
       ...(projectFilesystemReadAllowed && projectDirectory ? { projectFilesystemDirectory: projectDirectory } : {}),
+      ...(requestedPublicFileDownloadUrl ? { allowedPublicDownloadUrls: [requestedPublicFileDownloadUrl] } : {}),
       observer: runtimeObserver,
       toolExecutionKind, mcpTools, toolDefinitions: requestToolDefinitions, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, skillContext, skillPorts, skillInstaller: { kind: 'agent', name: '画布助手', detail: 'agent' }, canvasDocument, parseToolArguments, validateCanvasPatch, agentRunId, projectCommand, projectTerminal, projectTerminalDirectory: typeof projectDirectory === 'string' ? projectDirectory : undefined, onProjectTerminalStep: recordExecutionStep, saveArtifactToProject: projectArtifacts.saveArtifact, deliverGeneratedFile: htmlGap ? undefined : projectArtifacts.file, deliverVideoToProject: ({ file, sourcePath, sourceRoot }: { file: AgentGeneratedFile; sourcePath: string; sourceRoot: string }) => projectArtifacts.localFile(file, sourcePath, sourceRoot), MCP_MANAGE_LABELS, isMcpRuntimeAction, runMcpRuntimeAction, latestInstruction, runMcpManageAction, executionPublicState, runTabbitBrowserAction, mcpToolCallLimit, browserMetrics, auditMcpCall, mcpServerById, isBrowserMutationTool, browserToolName, browserMutationBatches, mcpTurnBudgetLimit, mcpFilesystemRoots, localDataDir, persistImageBuffer, mcpRepeatTracker, agentTurnStartedAt, ARTIFACT_MAX_PER_TURN, appendPageContext, reportProgress, videoDownload: async (request: YtDlpDownloadRequest) => { const ffmpeg = resolveFfmpeg ? await resolveFfmpeg() : undefined; const result = await downloadWithYtDlp({ ...request, ...(ffmpeg ? { ffmpegPath: ffmpeg.command } : {}) }); return { filePath: result.filePath, bytes: result.bytes }; }, videoStoragePath: executionPublicState.settings.videoStoragePath || getDefaultVideoStoragePath(), imagePorts: {
         observer: runtimeObserver,
@@ -6366,9 +6512,11 @@ const auditMcpCall = (
     if (!streamOwnsRuntimeRequest) await settleLlmLog?.({ status: 'error', responseChars: llmResponseChars, error: llmFailure });
     if (error instanceof RuntimeDrainingError) return applicationJson({ error: error.message, retryable: true }, { status: 409 });
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'AGENT_CANCELLED');
+    const safeRecoverySignal = cancelled ? null : safeTransientModelFailureSignal(error);
     return applicationJson({
       error: cancelled ? '本轮 Agent 已停止。' : llmFailure,
       cancelled,
+      ...(safeRecoverySignal || {}),
       ...(!cancelled && inputError ? { errorCode: inputError.errorCode } : {}),
       ...await finishExecutionProgress(cancelled ? 'cancelled' : 'failed'),
     }, {

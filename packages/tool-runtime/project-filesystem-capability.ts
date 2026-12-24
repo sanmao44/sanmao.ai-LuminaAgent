@@ -40,6 +40,9 @@ function parseRequest(args: Record<string, unknown>): AgentProjectFilesystemRequ
     });
     if (edits.length === args.edits.length) return { operation, path, edits };
   }
+  if (operation === 'download' && typeof args.url === 'string') {
+    return { operation, url: args.url, ...(path !== undefined ? { path } : {}) };
+  }
   return null;
 }
 
@@ -51,6 +54,7 @@ export async function executeProjectFilesystemCapability(input: {
   port?: AgentProjectFilesystemPort;
   directory?: string;
   authorizeFullAccessProjectWrite?: () => Promise<boolean>;
+  allowedPublicDownloadUrls?: readonly string[];
 }) {
   const request = parseRequest(input.args);
   if (!request) {
@@ -62,7 +66,7 @@ export async function executeProjectFilesystemCapability(input: {
     return { message: toolMessage(input.call.id, result), result };
   }
   try {
-    const modifiesProject = request.operation === 'create' || request.operation === 'create_tree' || request.operation === 'edit';
+    const modifiesProject = request.operation === 'create' || request.operation === 'create_tree' || request.operation === 'edit' || request.operation === 'download';
     const writeAuthorization = modifiesProject && await input.authorizeFullAccessProjectWrite?.()
       ? 'full-access-selected-project' as const
       : undefined;
@@ -70,6 +74,7 @@ export async function executeProjectFilesystemCapability(input: {
       directory: input.directory,
       request,
       ...(writeAuthorization ? { writeAuthorization } : {}),
+      ...(input.allowedPublicDownloadUrls ? { allowedPublicDownloadUrls: input.allowedPublicDownloadUrls } : {}),
       signal: input.signal,
     });
     return { message: toolMessage(input.call.id, result), result };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -44,7 +44,7 @@ async function settled(runId) {
 
 test('local intent understands disk follow-ups and keeps package actions literal', () => {
   assert.deepEqual(install, { kind: 'package', packageId: 'Bilibili.Bilibili', action: 'install' });
-  for (const [text, drive] of [['电脑C盘还有多少存储空间？','C'], ['查一下我的D盘剩余空间','D'], ['我想问一下，D盘还有多少存储空间？','D'], ['how much free space is on my E drive?', 'E'], ['系统盘还有多少空间', undefined], ['再看看 F 盘剩余空间','F']]) {
+  for (const [text, drive] of [['电脑C盘还有多少存储空间？','C'], ['请只读查询本机 C 盘剩余空间，并依据本机实际读取结果报告。不要修改任何文件。','C'], ['查一下我的D盘剩余空间','D'], ['我想问一下，D盘还有多少存储空间？','D'], ['how much free space is on my E drive?', 'E'], ['系统盘还有多少空间', undefined], ['再看看 F 盘剩余空间','F']]) {
     assert.deepEqual(select(text), { kind: 'disk', drive }, text);
   }
   assert.deepEqual(select('C盘和D盘还有多少空间？'), { kind: 'disk', drives: ['C', 'D'] });
@@ -286,6 +286,112 @@ test('WinGet download saves a fresh curated package folder and hashes the actual
   assert.deepEqual(calls[1].args.slice(0, 7), ['download', '--source', 'winget', '--id', 'Google.Chrome', '--exact', '--disable-interactivity']);
   assert.equal(calls[1].args[calls[1].args.indexOf('--version') + 1], '1.2.3');
   assert.equal(calls[1].timeout, 300_000);
+});
+
+test('a confirmed WinGet download failure cleans its staging directory and safely retries the same package version', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const homeDirectory = path.join(data, 'retry-download-home');
+  const installer = Buffer.from('synthetic QQ installer after retry');
+  const calls = [];
+  const steps = [];
+  const downloadDirectories = [];
+  let downloadAttempts = 0;
+  const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+    Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' });
+  const port = createLocalDevicePort({ platform: 'win32', homeDirectory, runWinget: async args => {
+    calls.push(args);
+    if (args[0] === 'source') return { code: 0, output: source };
+    if (args[0] === 'search') return { code: 0, output: 'QQ Tencent.QQ 9.9.9' };
+    assert.equal(args[0], 'download');
+    const directory = args[args.indexOf('--download-directory') + 1];
+    downloadDirectories.push(directory);
+    downloadAttempts++;
+    await mkdir(directory, { recursive: true });
+    if (downloadAttempts === 1) {
+      await writeFile(path.join(directory, 'partial.tmp'), 'incomplete');
+      return { code: 1, output: 'transient package download failure' };
+    }
+    await writeFile(path.join(directory, 'QQSetup.exe'), installer);
+    return { code: 0, output: '' };
+  } });
+  const response = await app.runDeviceTurn(select('帮我下载 QQ 的安装程序包。'), {
+    runId: 'device-download-safe-retry', signal, binding: local, approvalPolicy: 'full', port,
+    onStep: step => steps.push(step),
+  });
+  assert.equal(response.resultState, undefined, JSON.stringify(response));
+  assert.equal(response.downloadedFiles.length, 1, JSON.stringify(response));
+  assert.equal(response.downloadedFiles[0].sha256, createHash('sha256').update(installer).digest('hex'));
+  assert.equal(downloadAttempts, 2, 'one confirmed nonzero exit is retried once');
+  assert.notEqual(downloadDirectories[0], downloadDirectories[1], 'each attempt uses a new isolated staging directory');
+  await assert.rejects(stat(downloadDirectories[0]), { code: 'ENOENT' }, 'the failed attempt leaves no partial files');
+  assert.equal((await stat(downloadDirectories[1])).isDirectory(), true, 'the successful package remains available');
+  const terminalSteps = steps.filter(step => step.state !== 'running');
+  assert.deepEqual(terminalSteps.map(step => [step.label, step.state]), [
+    ['检查并准备本机 WinGet 包管理器', 'succeeded'],
+    ['核对本机安装状态与软件包版本', 'succeeded'],
+    ['下载并校验 QQ 9.9.9', 'failed'],
+    ['下载失败，正在安全重试 QQ 9.9.9', 'succeeded'],
+  ]);
+  assert.equal(calls.filter(args => args[0] === 'download').length, 2);
+});
+
+test('an uncertain WinGet download outcome is not automatically repeated', async () => {
+  const request = select('帮我下载 QQ 的安装程序包。');
+  let downloadCalls = 0;
+  const response = await app.runDeviceTurn(request, {
+    runId: 'device-download-unknown', signal, binding: local,
+    port: {
+      inspect: async () => ({ installed: null, available: '9.9.9' }),
+      download: async () => {
+        downloadCalls++;
+        return { status: 'unknown', directory: path.join(data, 'uncertain-download'), files: [] };
+      },
+    },
+  });
+  assert.equal(downloadCalls, 1);
+  assert.equal(response.resultState, 'partial');
+  assert.match(response.message, /状态无法确认，未自动重试/u);
+  assert.doesNotMatch(response.message, /完整性核验后已完成/u);
+});
+
+test('a failed download is not retried when its private staging directory could not be cleaned', async () => {
+  const request = select('帮我下载 QQ 的安装程序包。');
+  const directory = path.join(data, 'uncleanable-download');
+  let downloadCalls = 0;
+  const response = await app.runDeviceTurn(request, {
+    runId: 'device-download-cleanup-failed', signal, binding: local,
+    port: {
+      inspect: async () => ({ installed: null, available: '9.9.9' }),
+      download: async () => {
+        downloadCalls++;
+        return { status: 'failed', retryable: true, cleanup: 'failed', directory, files: [] };
+      },
+    },
+  });
+  assert.equal(downloadCalls, 1, 'a retained partial directory blocks a second transfer');
+  assert.equal(response.resultState, 'partial');
+  assert.match(response.message, /未能确认清理临时文件；为避免重复下载未重试/u);
+  assert.match(response.message, /uncleanable-download/u);
+});
+
+test('WinGet success without a verifiable package receipt is not replayed', async () => {
+  const request = select('帮我下载 QQ 的安装程序包。');
+  const directory = path.join(data, 'unverified-download');
+  let downloadCalls = 0;
+  const response = await app.runDeviceTurn(request, {
+    runId: 'device-download-unverified', signal, binding: local,
+    port: {
+      inspect: async () => ({ installed: null, available: '9.9.9' }),
+      download: async () => {
+        downloadCalls++;
+        return { status: 'failed', directory, files: [] };
+      },
+    },
+  });
+  assert.equal(downloadCalls, 1, 'a successful but empty or invalid receipt is not a transient command failure');
+  assert.equal(response.resultState, 'partial');
+  assert.match(response.message, /下载未通过完整性核验/u);
+  assert.match(response.message, /unverified-download/u);
 });
 
 test('oversized installer receipts stay incomplete before delivery', async () => {

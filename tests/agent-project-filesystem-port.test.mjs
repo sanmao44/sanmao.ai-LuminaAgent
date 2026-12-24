@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -122,4 +122,75 @@ test('create_tree rejects traversal, duplicate paths, sensitive files, and write
   });
   assert.equal(readOnly.ok, false);
   assert.equal(await stat(path.join(root, 'safe')).then(() => true, () => false), false);
+});
+
+test('download writes user-authorized public bytes into the project and verifies SHA-256', async (t) => {
+  const { root } = await fixture(t);
+  const source = Buffer.from([0, 1, 2, 255, 13, 10]);
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root], listAuthorizedWriteRoots: () => [root], dataDir: path.join(root, 'private-data'),
+    requestPublicHttps: async (target, init) => {
+      assert.equal(String(target), url);
+      assert.equal(init.redirect, undefined, 'the pinned adapter itself forces redirect:error');
+      return { response: new Response(source, { status: 200, headers: { 'content-length': String(source.length), 'content-type': 'application/zip' } }), dispose: async () => {} };
+    },
+  });
+  const result = await port.execute({
+    directory: root,
+    request: { operation: 'download', url },
+    allowedPublicDownloadUrls: [url],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.path, 'tool.zip');
+  assert.equal(result.verified, true);
+  assert.equal(result.sizeBytes, source.length);
+  assert.match(result.sha256, /^[a-f0-9]{64}$/u);
+  assert.deepEqual(await readFile(path.join(root, 'tool.zip')), source);
+});
+
+test('download rejects model-invented URLs, project traversal, and private DNS before writing', async (t) => {
+  const { root } = await fixture(t);
+  let requests = 0;
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root], listAuthorizedWriteRoots: () => [root], dataDir: path.join(root, 'private-data'),
+    requestPublicHttps: async () => { requests += 1; throw new Error('unexpected network request'); },
+  });
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  const invented = await port.execute({ directory: root, request: { operation: 'download', url }, allowedPublicDownloadUrls: [] });
+  assert.equal(invented.ok, false);
+  const traversal = await port.execute({ directory: root, request: { operation: 'download', url, path: '../escape.zip' }, allowedPublicDownloadUrls: [url] });
+  assert.equal(traversal.ok, false);
+  assert.equal(requests, 0);
+
+  const { createPinnedPublicHttpsRequest } = requireTs('./lib/mcp/public-remote');
+  await assert.rejects(createPinnedPublicHttpsRequest(url, {}, {
+    resolveAddresses: async () => [{ address: '127.0.0.1', family: 4 }],
+    createDispatcher: () => ({ async destroy() {} }),
+    fetchAsset: async () => { requests += 1; return new Response(); },
+  }), /非公网 IP/u);
+  assert.equal(requests, 0);
+});
+
+test('download rejects redirected, over-limit, and empty responses without creating the target', async (t) => {
+  const { root } = await fixture(t);
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  let response = new Response(null, { status: 302, headers: { location: 'https://other.example/file.zip' } });
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root], listAuthorizedWriteRoots: () => [root], dataDir: path.join(root, 'private-data'),
+    requestPublicHttps: async () => ({ response, dispose: async () => {} }),
+  });
+  const redirected = await port.execute({ directory: root, request: { operation: 'download', url }, allowedPublicDownloadUrls: [url] });
+  assert.equal(redirected.ok, false);
+  assert.equal(await stat(path.join(root, 'tool.zip')).then(() => true, () => false), false);
+
+  response = new Response(new Uint8Array(20 * 1024 * 1024 + 1), { status: 200 });
+  const oversized = await port.execute({ directory: root, request: { operation: 'download', url }, allowedPublicDownloadUrls: [url] });
+  assert.equal(oversized.ok, false);
+  assert.equal(await stat(path.join(root, 'tool.zip')).then(() => true, () => false), false);
+
+  response = new Response(null, { status: 200 });
+  const empty = await port.execute({ directory: root, request: { operation: 'download', url }, allowedPublicDownloadUrls: [url] });
+  assert.equal(empty.ok, false);
+  assert.equal(await stat(path.join(root, 'tool.zip')).then(() => true, () => false), false);
 });

@@ -477,6 +477,20 @@ test('interaction mode is applied by the shared intent classifier without changi
     projectWritable: false,
   }).mode, 'execute');
 
+  for (const requestText of [
+    '修一下这个 bug',
+    '把这个 bug 修一下并跑测试',
+    '帮我看看这个 bug 怎么修',
+    '项目跑不起来，修复一下',
+    '把当前项目的上传问题修好并验证',
+    '修复上传失败并复跑测试',
+  ]) {
+    assert.equal(intent.classifyAgentDeliverable(requestText, { interactionMode: 'work', projectWritable: true }).mode, 'execute', requestText);
+  }
+  assert.notEqual(intent.classifyAgentDeliverable('修一下这个 bug', { interactionMode: 'work', projectWritable: false }).mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('不要修复这个 bug', { interactionMode: 'work', projectWritable: true }).mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('请问如何修复这个 bug？', { interactionMode: 'work', projectWritable: true }).mode, 'execute');
+
   for (const question of ['为什么当前项目构建失败？', '如何修复当前项目的构建错误？']) {
     assert.notEqual(intent.classifyAgentDeliverable(question, {
       interactionMode: 'work',

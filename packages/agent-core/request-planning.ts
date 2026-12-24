@@ -72,15 +72,17 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
     ? `${rawLatestInstruction} ${previousVideoUrl}`
     : rawLatestInstruction;
   const inheritedProjectInstruction = !contentOnly && interactionMode !== 'conversation' && interactionMode !== 'plan'
-    ? priorAgentProjectWorkRequest({ requestText: rawLatestInstruction, messages }) || undefined
+    ? priorAgentProjectWorkRequest({ requestText: rawLatestInstruction, messages, projectWritable: input.projectWritable === true }) || undefined
     : undefined;
   const inheritedSoftwareInstruction = inheritedProjectInstruction && isSoftwareProjectBuildRequest(inheritedProjectInstruction)
     ? inheritedProjectInstruction : undefined;
   const routeInstruction = inheritedProjectInstruction || latestInstruction;
   const softwareBuildRequest = Boolean(inheritedSoftwareInstruction || isSoftwareProjectBuildRequest(latestInstruction));
   const softwareBuildInstruction = inheritedSoftwareInstruction || (isSoftwareProjectBuildRequest(latestInstruction) ? latestInstruction : undefined);
-  const explicitProjectCodeWorkRequest = !contentOnly && interactionMode === 'work'
-    && isAgentExplicitProjectCodeWorkRequest(routeInstruction);
+  const explicitProjectCodeWorkRequest = !contentOnly
+    && interactionMode !== 'conversation' && interactionMode !== 'plan'
+    && input.projectWritable === true
+    && isAgentExplicitProjectCodeWorkRequest(routeInstruction, true);
   const previousImagePlan = [...messages.slice(0, -1)].reverse().find((message) => message.role === 'assistant'
     && /(?:^|\n)\s*1[\.\u3002\u3001)]/.test(message.content)
     && isExplicitImageBatchPlan(message.content)
@@ -136,7 +138,7 @@ export function planAgentRequest(input: AgentRequestPlanningInput) {
       projectWritable: input.projectWritable === true,
   });
   const intentDecision: AgentIntentDecision = !contentOnly
-    && interactionMode === 'work'
+    && interactionMode !== 'conversation' && interactionMode !== 'plan'
     && (softwareBuildRequest || explicitProjectCodeWorkRequest)
     ? {
       ...classifiedIntent,

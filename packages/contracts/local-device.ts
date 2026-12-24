@@ -19,6 +19,10 @@ export type LocalPackageDownload = {
   status: 'completed' | 'failed' | 'unknown';
   directory: string;
   files: Array<{ path: string; size: number; sha256: string }>;
+  /** True only when WinGet returned a definite nonzero exit code. */
+  retryable?: boolean;
+  /** Cleanup outcome for an unambiguous failed transfer in its fresh staging directory. */
+  cleanup?: 'removed' | 'failed';
 };
 export type LocalDevicePort = {
   disk(drive: string | undefined, signal: AbortSignal): Promise<{ root: string; available: number; free: number; total: number }>;

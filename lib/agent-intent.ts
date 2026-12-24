@@ -702,7 +702,7 @@ export type AgentSemanticDecisionContext = {
 };
 
 const decisionOperations = new Set<AgentDecisionOperation>(['answer', 'inspect', 'search', 'generate', 'edit', 'execute', 'export', 'clarify', 'none']);
-const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
+const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-filesystem', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
 const decisionTargets = new Set<AgentExecutionTarget>(['conversation', 'creative-project', 'canvas', 'local-workspace', 'external-service']);
 const budgetProfiles = new Set<AgentBudgetProfile>(['minimal', 'balanced', 'quality']);
 

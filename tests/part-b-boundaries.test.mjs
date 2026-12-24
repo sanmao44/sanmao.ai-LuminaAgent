@@ -219,6 +219,12 @@ test('work mode preserves explicit project implementation work when intent wordi
   for (const requestText of [
     '请修复当前项目的 Bug。',
     '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。',
+    '修一下这个 bug',
+    '把这个 bug 修一下并跑测试',
+    '帮我看看这个 bug 怎么修',
+    '项目跑不起来，修复一下',
+    '把当前项目的上传问题修好并验证',
+    '修复上传失败并复跑测试',
   ]) {
     const repair = plan(requestText, 'work');
     assert.equal(repair.intentDecision.mode, 'execute', requestText);
@@ -226,9 +232,13 @@ test('work mode preserves explicit project implementation work when intent wordi
     assert.equal(repair.requestRoute.filesystem, true, requestText);
   }
 
-  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'auto').requestModeAllowsExecution, false);
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'auto').requestModeAllowsExecution, true);
   assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'conversation').requestModeAllowsExecution, false);
   assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'plan').requestModeAllowsExecution, false);
+  assert.equal(plan('修一下这个 bug', 'auto').requestModeAllowsExecution, true);
+  for (const mode of ['conversation', 'plan']) {
+    assert.equal(plan('修一下这个 bug', mode).requestModeAllowsExecution, false, mode);
+  }
 });
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');

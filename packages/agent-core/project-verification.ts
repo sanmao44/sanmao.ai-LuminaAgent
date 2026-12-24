@@ -144,7 +144,8 @@ export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
   for (const [kind, pattern] of Object.entries(checks)) {
     if (pattern.test(active) && !result.some(item => item.kind === kind)) result.push({ kind: kind as Check });
   }
-  if (!result.length && !excluded && /修复|修改|重构|写入|编写|编辑|新增|实现|验证|\b(?:fix|refactor|implement|modify|verify)\b/iu.test(goal)) result.push({ kind: 'verify' });
+  const codeWork = /(?:修复|重构|实现|开发|编程)|(?:修改|编辑|优化|更新|变更|写|编写).{0,30}(?:代码|源码|功能|模块|接口|bug|缺陷)|(?:验证|检查).{0,20}(?:代码|源码|程序|功能|模块|工具|应用|bug|修复结果)|\b(?:fix|refactor|implement|develop|modify|update)\b|\b(?:write|edit|verify|check)\s+(?:the\s+)?(?:code|source|feature|module|application|bug|fix)\b/iu;
+  if (!result.length && !excluded && codeWork.test(goal)) result.push({ kind: 'verify' });
   return result;
 }
 

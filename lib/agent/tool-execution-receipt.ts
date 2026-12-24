@@ -51,6 +51,12 @@ export function describeAgentToolExecution(input: ToolPresentationInput): Pick<A
   if (toolName === 'web_search' || toolName === 'search_web') {
     return { label: '网页搜索', executor: 'web_search', service: input.serverName || '网页搜索服务', actionLabel: '搜索网页' };
   }
+  if (toolName === 'project_files_write') {
+    const actionLabel = args.operation === 'download' ? '下载文件到项目'
+      : args.operation === 'create_tree' ? '创建项目文件树'
+        : args.operation === 'edit' ? '编辑项目文件' : '创建项目文件';
+    return { label: '项目文件操作', executor: 'tool', service: '当前项目', actionLabel };
+  }
   if (input.isMcp) {
     return { label: '连接器调用', executor: 'mcp', service: input.serverName || 'MCP 服务', actionLabel: '执行已授权工具' };
   }

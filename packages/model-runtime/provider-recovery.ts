@@ -1,4 +1,4 @@
-import type { ModelProviderFailure } from '../contracts/model';
+import { SAFE_TRANSIENT_MODEL_REJECTION, type ModelProviderFailure, type SafeTransientModelFailureSignal } from '../contracts/model';
 
 /** A task ID or ambiguous acceptance always outranks a transport/status hint. */
 export function submissionUnconfirmed(error: unknown) {
@@ -49,6 +49,33 @@ export function isSafeTransientModelFailure(error: unknown) {
   }
   return ['timeout', 'transport'].includes(failure?.providerFailureKind || '')
     && failure?.providerPossiblyAccepted === false;
+}
+
+/** Preserve only the positive safety classification needed across JSON/SSE boundaries. */
+export function safeTransientModelFailureSignal(error: unknown): SafeTransientModelFailureSignal | null {
+  if (!isSafeTransientModelFailure(error)) return null;
+  const retryAfterMs = safeProviderRetryAfterMs(error);
+  return {
+    errorCode: SAFE_TRANSIENT_MODEL_REJECTION,
+    retryable: true,
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+  };
+}
+
+/** Rebuild a private failure object from the bounded first-party recovery signal. */
+export function restoreSafeTransientModelFailure(value: unknown): Error | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const signal = value as Partial<SafeTransientModelFailureSignal>;
+  if (signal.errorCode !== SAFE_TRANSIENT_MODEL_REJECTION || signal.retryable !== true) return null;
+  const retryAfterMs = signal.retryAfterMs;
+  if (retryAfterMs !== undefined && (typeof retryAfterMs !== 'number' || !Number.isFinite(retryAfterMs)
+    || retryAfterMs < 0 || retryAfterMs > MAX_AUTOMATIC_PROVIDER_RETRY_AFTER_MS)) return null;
+  const failure = Object.assign(new Error('A confirmed transient provider rejection can be retried safely.'), {
+    providerFailureKind: retryAfterMs === undefined ? 'transport' : 'http',
+    providerPossiblyAccepted: false,
+    ...(retryAfterMs === undefined ? {} : { providerStatus: 429, providerRetryAfterMs: retryAfterMs }),
+  });
+  return isSafeTransientModelFailure(failure) ? failure : null;
 }
 /** Shared by automatic, pinned and capability-specific chat model calls. */
 export function providerRecovery(error: unknown, tools: boolean) {

@@ -195,11 +195,26 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
     if (action === 'inspect') return { ok: true, message: '本机 Windows 软件登记中未找到与 ' + name + ' 完全匹配的条目。' };
     if (!available) return incomplete(action === 'download' ? '没有核实可用的精确版本，未开始下载。' : '没有核实可用的精确版本，未安装。');
     if (action === 'download') {
-      const receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
+      let receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
+      // Only a completed, definite package-manager failure is safe to retry. Unknown
+      // completion may have created or moved files, so never replay that operation.
+      let retried = false;
+      if (receipt.status === 'failed' && receipt.retryable === true && receipt.cleanup === 'removed') {
+        retried = true;
+        receipt = await step(options, downloadTool, '下载失败，正在安全重试 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
+      }
       if (!isVerifiedPackageDownload(receipt)) {
+        if (receipt.status === 'unknown') return incomplete(receipt.directory && isAbsolute(receipt.directory)
+          ? '下载状态无法确认，未自动重试；部分文件可能保留在 ' + receipt.directory + '。核对该目录后再重试，避免重复下载。'
+          : '下载状态无法确认，未自动重试，避免重复下载。');
+        if (receipt.retryable === true && receipt.cleanup === 'removed') return incomplete('同一软件包版本重试后仍未通过完整性核验；不完整下载文件已清理，未将其报告为可用安装包。');
+        if (receipt.retryable === true && receipt.cleanup === 'failed') return incomplete(receipt.directory && isAbsolute(receipt.directory)
+          ? 'WinGet明确失败，未能确认清理临时文件；为避免重复下载未重试。请检查 ' + receipt.directory + '。'
+          : 'WinGet明确失败，未能确认清理临时文件；为避免重复下载未重试。');
+        const prefix = retried ? '自动重试后仍未通过完整性核验' : '下载未通过完整性核验';
         return incomplete(receipt.directory && isAbsolute(receipt.directory)
-          ? '下载结果未通过完整性核验；部分文件保留在 ' + receipt.directory + '，未将其报告为可用安装包。'
-          : '下载结果未通过完整性核验，未将其报告为可用安装包。');
+          ? prefix + '；文件保留在 ' + receipt.directory + '，未将其报告为可用安装包。'
+          : prefix + '，未将其报告为可用安装包。');
       }
       const entries = receipt.files.slice(0, 8).map(file => '- ' + file.path + '（' + readableSize(file.size) + '，SHA-256 ' + file.sha256 + '）');
       const more = receipt.files.length > entries.length ? '\n另有 ' + (receipt.files.length - entries.length) + ' 个文件。' : '';

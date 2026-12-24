@@ -67,25 +67,7 @@ export function canvasOutpaintSourceRect(
   return { x, y, width: rectWidth, height: rectHeight };
 }
 
-function drawOriginalOutpaintSource(
-  context: CanvasRenderingContext2D,
-  source: CanvasImageSource,
-  sourceRect: CanvasOutpaintSourceRect,
-) {
-  context.drawImage(
-    source,
-    sourceRect.x,
-    sourceRect.y,
-    sourceRect.width,
-    sourceRect.height,
-    sourceRect.x,
-    sourceRect.y,
-    sourceRect.width,
-    sourceRect.height,
-  );
-}
-
-/** Use the generated image only in the added area and copy the original pixels back unchanged. */
+/** Composite reference generation with a feathered source perimeter to hide outpaint seams. */
 export async function compositeCanvasOutpaintResult(
   sourceUrl: string,
   generatedUrl: string,
@@ -124,8 +106,53 @@ export async function compositeCanvasOutpaintResult(
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(generated, 0, 0, canvasWidth, canvasHeight);
+  // Build a feathered alpha mask so each edge (including its corners) fades
+  // smoothly into the generated continuation while the inner source stays exact.
+  const mask = document.createElement("canvas");
+  mask.width = sourceRect.width;
+  mask.height = sourceRect.height;
+  const maskContext = mask.getContext("2d");
+  if (!maskContext) throw new Error("当前浏览器不支持扩图接缝融合。");
+  const feather = Math.min(96, Math.max(24, Math.round(Math.min(sourceRect.width, sourceRect.height) * 0.04)));
+  const horizontalFeather = Math.min(feather, Math.floor(sourceRect.width / 2));
+  const verticalFeather = Math.min(feather, Math.floor(sourceRect.height / 2));
+  const edgeGradient = maskContext.createLinearGradient(0, 0, 0, sourceRect.height);
+  edgeGradient.addColorStop(0, "rgba(255, 255, 255, 0)");
+  edgeGradient.addColorStop(verticalFeather / sourceRect.height, "rgba(255, 255, 255, 1)");
+  edgeGradient.addColorStop(1 - verticalFeather / sourceRect.height, "rgba(255, 255, 255, 1)");
+  edgeGradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+  maskContext.fillStyle = edgeGradient;
+  maskContext.fillRect(0, 0, sourceRect.width, sourceRect.height);
+  const horizontalGradient = maskContext.createLinearGradient(0, 0, sourceRect.width, 0);
+  horizontalGradient.addColorStop(0, "rgba(255, 255, 255, 0)");
+  horizontalGradient.addColorStop(horizontalFeather / sourceRect.width, "rgba(255, 255, 255, 1)");
+  horizontalGradient.addColorStop(1 - horizontalFeather / sourceRect.width, "rgba(255, 255, 255, 1)");
+  horizontalGradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+  maskContext.globalCompositeOperation = "destination-in";
+  maskContext.fillStyle = horizontalGradient;
+  maskContext.fillRect(0, 0, sourceRect.width, sourceRect.height);
+  maskContext.globalCompositeOperation = "source-over";
+  const originalOverlay = document.createElement("canvas");
+  originalOverlay.width = sourceRect.width;
+  originalOverlay.height = sourceRect.height;
+  const overlayContext = originalOverlay.getContext("2d");
+  if (!overlayContext) throw new Error("当前浏览器不支持扩图接缝融合。");
+  overlayContext.imageSmoothingEnabled = false;
+  overlayContext.drawImage(
+    source,
+    sourceRect.x,
+    sourceRect.y,
+    sourceRect.width,
+    sourceRect.height,
+    0,
+    0,
+    sourceRect.width,
+    sourceRect.height,
+  );
+  overlayContext.globalCompositeOperation = "destination-in";
+  overlayContext.drawImage(mask, 0, 0);
   context.imageSmoothingEnabled = false;
-  drawOriginalOutpaintSource(context, source, sourceRect);
+  context.drawImage(originalOverlay, sourceRect.x, sourceRect.y);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((value) => value ? resolve(value) : reject(new Error("扩图结果导出失败。")), "image/png");
   });

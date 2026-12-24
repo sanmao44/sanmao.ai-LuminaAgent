@@ -63,6 +63,7 @@ function harness(t, imageSizes = {}) {
         const calls = [];
         const context = {
           globalCompositeOperation: "source-over",
+          globalAlpha: 1,
           fillRect(...args) {
             calls.push({ kind: "fill", args, color: this.fillStyle, composite: this.globalCompositeOperation });
           },
@@ -156,7 +157,7 @@ test("outpaint aspect is reduced or bounded without materially changing the canv
   }
 });
 
-test("outpaint copies the original rectangle back unchanged", async (t) => {
+test("outpaint feathers the source perimeter into generated fill while preserving the center", async (t) => {
   const fixture = harness(t);
   const result = await fixture.operations.compositeCanvasOutpaintResult(
     "/padded.png", "/generated.png", outpaintOperation(),
@@ -172,14 +173,28 @@ test("outpaint copies the original rectangle back unchanged", async (t) => {
   assert.equal(calls[1].image, fixture.images.get("/generated.png"));
   assert.deepEqual(calls[1].args, [0, 0, 1500, 1000]);
   assert.equal(calls[1].smoothing, true);
-  assert.deepEqual(calls[2], {
+  const overlay = fixture.canvases[2];
+  assert.equal(overlay.canvas.width, originalRect.width);
+  assert.equal(overlay.canvas.height, originalRect.height);
+  assert.deepEqual(overlay.calls[0].args, [originalRect.x, originalRect.y, originalRect.width, originalRect.height, 0, 0, originalRect.width, originalRect.height]);
+  assert.equal(overlay.calls[0].composite, "source-over");
+  const mask = fixture.canvases[1];
+  assert.deepEqual(mask.calls.filter((call) => call.kind === "gradient").map(({ gradient }) => gradient.coordinates), [
+    [0, 0, 0, 700], [0, 0, 1000, 0],
+  ]);
+  assert.equal(mask.calls[0].gradient.stops[0].offset, 0);
+  assert.equal(mask.calls[0].gradient.stops[1].offset, 0.04);
+  assert.equal(mask.calls[0].gradient.stops[2].offset, 0.96);
+  assert.equal(mask.calls[0].gradient.stops[3].offset, 1);
+  assert.equal(mask.calls.some((call) => call.composite === "destination-in"), true);
+  assert.deepEqual(calls.at(-2), {
     kind: "draw",
-    image: fixture.images.get("/padded.png"),
-    args: [200, 100, 1000, 700, 200, 100, 1000, 700],
+    image: overlay.canvas,
+    args: [originalRect.x, originalRect.y],
     smoothing: false,
     composite: "source-over",
   });
-  assert.equal(fixture.canvases.length, 1);
+  assert.equal(fixture.canvases.length, 3);
   assert.equal(calls.at(-1).kind, "export");
   assert.equal(calls.at(-1).type, "image/png");
 });
@@ -226,7 +241,7 @@ test("outpaint finalization shares one saved image across concurrent HTTP and re
   const second = finalize(documentWithSource(), node, ["/generated.png"]);
   await started;
   assert.equal(saveCount, 1);
-  assert.equal(fixture.canvases.length, 1);
+  assert.equal(fixture.canvases.length, 3);
   releaseSave();
   assert.deepEqual(await Promise.all([first, second]), [["/protected.png"], ["/protected.png"]]);
   assert.deepEqual(await finalize(documentWithSource(), node, ["/generated.png"]), ["/protected.png"]);
@@ -299,5 +314,5 @@ test("outpaint finalization retries saving after failure instead of caching a re
   await assert.rejects(finalize(documentWithSource(), resultNode(), ["/generated.png"]), /Disk unavailable/);
   assert.deepEqual(await finalize(documentWithSource(), resultNode(), ["/generated.png"]), ["/retried.png"]);
   assert.equal(saves, 2);
-  assert.equal(fixture.canvases.length, 2);
+  assert.equal(fixture.canvases.length, 6);
 });

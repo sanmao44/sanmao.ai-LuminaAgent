@@ -29,7 +29,7 @@ export type AgentAssistantToolRecoveryReceipt = {
     | {
         kind: 'filesystem';
         ok: boolean;
-        operation: 'list' | 'read' | 'search' | 'create' | 'create_tree' | 'edit';
+        operation: 'list' | 'read' | 'search' | 'create' | 'create_tree' | 'edit' | 'download';
         path?: string;
         verified?: boolean;
         createdFiles?: string[];

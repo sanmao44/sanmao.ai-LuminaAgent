@@ -1,4 +1,4 @@
-import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, AGENT_FILE_OPERATION_DIFF_CHARS, isAgentCommandStep, type AgentExecutionStep, type AgentFileOperationName, type AgentFileOperationReceipt, type AgentFilesystemReadReceipt } from '@/packages/contracts/agent-execution-step';
+import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, AGENT_FILE_OPERATION_DIFF_CHARS, isAgentCommandStep, sanitizeAgentWorkspaceDiff, type AgentExecutionStep, type AgentFileOperationName, type AgentFileOperationReceipt, type AgentFilesystemReadReceipt } from '@/packages/contracts/agent-execution-step';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import { AGENT_DELEGATION_TASK_MAX_CHARS, AGENT_REVIEW_MAX_FINDING_CHARS } from '@/packages/contracts/agent-parallel-review';
 
@@ -116,12 +116,22 @@ function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
         || file.path.replace(/\\/gu, '/').split('/').some((part) => part === '..')
         || /[\u0000-\u001f]/u.test(file.path)
         || (file.change !== 'added' && file.change !== 'modified' && file.change !== 'deleted')) continue;
-      files.push({ path: file.path.replace(/\\/gu, '/'), change: file.change });
+      const filePath = file.path.replace(/\\/gu, '/');
+      const diff = sanitizeAgentWorkspaceDiff(file.diff, filePath);
+      const diffUnavailable = file.diffUnavailable === 'baseline_not_available' || file.diffUnavailable === 'text_not_captured'
+        || file.diffUnavailable === 'diff_budget_exceeded' ? file.diffUnavailable : undefined;
+      files.push({
+        path: filePath,
+        change: file.change,
+        ...(diff ? { diff: diff.diff, ...(diff.truncated || file.diffTruncated === true ? { diffTruncated: true } : {}), ...(diff.redacted || file.diffRedacted === true ? { diffRedacted: true } : {}) } : {}),
+        ...(!diff && diffUnavailable ? { diffUnavailable } : {}),
+      });
     }
     const reason = step.reason === 'partial_snapshot' || step.reason === 'baseline_unavailable' || step.reason === 'final_snapshot_unavailable'
       ? step.reason : undefined;
     return { ...base, kind, coverage: step.coverage, ...(reason ? { reason } : {}), files,
-      ...(step.filesTruncated === true || step.totalChanges > files.length ? { filesTruncated: true } : {}), totalChanges: step.totalChanges };
+      ...(step.filesTruncated === true || step.totalChanges > files.length ? { filesTruncated: true } : {}),
+      ...(step.diffsTruncated === true ? { diffsTruncated: true } : {}), totalChanges: step.totalChanges };
   }
   if (kind === 'tool' && typeof step.toolName === 'string') {
     const outcome = step.outcome;

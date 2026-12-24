@@ -99,6 +99,23 @@ test('file-only and workspace-only histories stay collapsed without inventing co
   assert.match(workspaceMarkup, /已检查工作区/);
 });
 
+test('managed workspace review shows file diffs inside a collapsed execution receipt', () => {
+  const commandSteps = readCommandSteps([{
+    id: 'managed-workspace-review', kind: 'workspace', label: '工作区变更核对', state: 'succeeded', coverage: 'complete',
+    files: [{ path: 'src/update.ts', change: 'modified', diff: '--- a/src/update.ts\n+++ b/src/update.ts\n-const oldValue = 1;\n+const oldValue = 2;' }],
+    totalChanges: 1, durationMs: 8,
+  }]);
+  const markup = render({ commandSteps });
+
+  assertDetails(markup, 1);
+  assert.match(markup, /执行过程 · 1 次工作区核对/u);
+  assert.match(markup, /观察到 1 个文件变化/u);
+  assert.match(markup, /修改 · src\/update\.ts/u);
+  assert.match(markup, /-const oldValue = 1;/u);
+  assert.match(markup, /\+const oldValue = 2;/u);
+  assert.doesNotMatch(markup, /<details class="agent-command-step"[^>]*\bopen=""/u);
+});
+
 test('empty history stays absent and generation history retains its existing collapsed summary', () => {
   assert.equal(render(), '');
   for (const collapsible of [true, false]) {

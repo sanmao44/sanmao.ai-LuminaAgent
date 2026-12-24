@@ -121,10 +121,22 @@ test('software creation without a workspace enters the actual HTML artifact and 
   }), true);
 });
 
-test('explicit project code work selects the sole writable project in work mode', () => {
+test('explicit project code work selects the sole writable project in work and automatic modes', () => {
   const request = '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。';
   assert.equal(isAgentExplicitProjectCodeWorkRequest(request), true);
   assert.equal(isAgentExplicitProjectCodeWorkRequest('请修复当前项目的 Bug。'), true);
+  for (const requestText of [
+    '修一下这个 bug',
+    '把这个 bug 修一下并跑测试',
+    '帮我看看这个 bug 怎么修',
+    '项目跑不起来，修复一下',
+    '把当前项目的上传问题修好并验证',
+    '修复上传失败并复跑测试',
+  ]) {
+    assert.equal(isAgentExplicitProjectCodeWorkRequest(requestText, true), true, requestText);
+    assert.equal(isAgentExplicitProjectCodeWorkRequest(requestText), false, requestText + ' requires a writable project context');
+  }
+  assert.equal(isAgentExplicitProjectCodeWorkRequest('不要修复这个 bug', true), false);
   assert.equal(isAgentExplicitProjectCodeWorkRequest('如何修复当前项目的 Bug？'), false);
   assert.equal(isAgentExplicitProjectCodeWorkRequest('请解释如何修复当前项目的 Bug。'), false);
   assert.equal(isAgentExplicitProjectCodeWorkRequest('当前项目构建失败'), false, 'a status report is not an execution command');
@@ -133,7 +145,7 @@ test('explicit project code work selects the sole writable project in work mode'
   assert.equal(isAgentExplicitProjectCodeWorkRequest('请安装一个软件'), false, 'host software installation is not a project code task');
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'work', writableProjects: ['/work'] }), '/work');
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
-  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'auto', writableProjects: ['/work'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'auto', writableProjects: ['/work'] }), '/work');
   assert.equal(defaultWritableProjectForAgentWork({ requestText: request, interactionMode: 'conversation', writableProjects: ['/work'] }), null);
 });
 test('work requests auto-select only one previously writable project root', () => {
@@ -146,8 +158,13 @@ test('work requests auto-select only one previously writable project root', () =
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '如何创建一个转码工具？', interactionMode: 'work', writableProjects: ['/work'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'conversation', selectedProject: '/selected', writableProjects: ['/work'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '当前项目构建失败', interactionMode: 'work', writableProjects: ['/work'] }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: '修一下这个 bug', interactionMode: 'work', writableProjects: ['/work'] }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: '修一下这个 bug', interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: '修一下这个 bug', interactionMode: 'auto', writableProjects: ['/work'] }), '/work');
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: '修一下这个 bug', interactionMode: 'auto', writableProjects: ['/one', '/two'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '这个软件打不开了', interactionMode: 'work', writableProjects: ['/work'] }), '/work');
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '当前项目构建失败', interactionMode: 'auto', writableProjects: ['/work'] }), null);
+  assert.equal(defaultWritableProjectForAgentWork({ requestText: '当前项目构建失败，帮我修复', interactionMode: 'auto', writableProjects: ['/work'] }), '/work');
   assert.equal(defaultWritableProjectForAgentWork({ requestText: '当前项目构建失败', interactionMode: 'work', writableProjects: ['/one', '/two'] }), null);
   assert.equal(defaultWritableProjectForAgentWork({ requestText, interactionMode: 'auto', selectedProject: '/selected', writableProjects: ['/work'] }), '/selected');
 });

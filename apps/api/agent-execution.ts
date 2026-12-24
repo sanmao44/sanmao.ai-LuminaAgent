@@ -602,7 +602,9 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       && allowedNames.has(options.projectWriteToolName)
       && (!attemptedReflectionToolNames.has(options.projectWriteToolName) || successfulProjectFileRepairCount > 0)
       ? [options.projectWriteToolName] : [];
-    const projectReadCandidates = terminalCommandFailure && options.projectReadToolName
+    const projectReadCandidates = terminalCommandFailure && primaryFailure.callId
+      && !terminalCommandPolicyBlockedCallIds.has(primaryFailure.callId)
+      && options.projectReadToolName
       && allowedNames.has(options.projectReadToolName)
       ? [options.projectReadToolName] : [];
     const planUpdateCandidates = terminalCommandFailure && failures.every((failure) => failure.callId

@@ -28,11 +28,22 @@ const compact = (value: string) => value.toLowerCase().replace(/[ \t]/gu, '');
 function stripConversationalLead(value: string) {
   let text = value.trim();
   for (let index = 0; index < 4; index += 1) {
-    const next = text.replace(/^(?:我想(?:问(?:一下|下)?|了解(?:一下)?|知道|查询)|我想(?=(?:下载|获取|安装|查询|检查|查看|看看))|想(?:问(?:一下|下)?|知道|了解)|我问(?:一下|下)?|请问(?:一下|下)?|麻烦(?:你)?|能不能|可以|请你|请|帮我|给我|替我)\s*/u, '');
+    const next = text.replace(/^(?:我想(?:问(?:一下|下)?|了解(?:一下)?|知道|查询)|我想(?=(?:下载|获取|安装|查询|检查|查看|看看))|想(?:问(?:一下|下)?|知道|了解)|我问(?:一下|下)?|请问(?:一下|下)?|麻烦(?:你)?|能不能|可以|请你|请|只读|仅只读|仅查询|只查询|仅查看|只查看|帮我|给我|替我)\s*/u, '');
     if (next === text) break;
     text = next.replace(/^[，,、:：\s]+/u, '');
   }
   return text;
+}
+function stripLocalReadOnlyQualifiers(raw: string) {
+  let value = raw.trim();
+  for (let index = 0; index < 3; index += 1) {
+    const next = value
+      .replace(/(?:[，,。；;]\s*)?(?:并)?(?:根据|依据)(?:本机|设备|实际|真实|本地|系统|读取|查询|检查|检测)*(?:结果|数据)(?:向我|给我)?(?:报告|告知|说明|告诉我)(?:[。！？!?]*)$/u, '')
+      .replace(/(?:[，,。；;]\s*)?(?:请)?(?:不要|不必|不用|无需|不需要|切勿)(?:修改|更改|编辑|删除|写入|新增)(?:任何|其他|项目中的|本机上的|相关)?(?:文件|内容|项目|数据)?(?:[。！？!?]*)$/u, '');
+    if (next === value) break;
+    value = next.trim();
+  }
+  return value;
 }
 // Parse the destination once, independently of the curated package identity.
 const downloadLocation = /(?:[，,、。:：]?\s*(?:放|保存|存放|存储)?(?:到|在)(?:我的)?(磁盘|硬盘|电脑|本机|本地|桌面|下载目录|下载文件夹)(?:上)?|\s+(?:to|into|on)\s+(?:my\s+|the\s+)?(desktop|disk|drive|computer|downloads))$/iu;
@@ -144,7 +155,7 @@ export type LocalDeviceRequestContext = { previousUserText?: unknown };
 /** Match direct turns and narrowly scoped disk follow-ups. Never mine assistant text, attachments or quoted instructions for host actions. */
 export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceRequestContext = {}): LocalDeviceRequest | undefined {
   if (typeof value !== 'string' || value.length > 140 || /[\r\n`'"“”《》<>]/u.test(value)) return;
-  const raw = value.trim().replace(/[。！？!.?]+$/u, '');
+  const raw = stripLocalReadOnlyQualifiers(value.trim().replace(/[。！？!.?]+$/u, ''));
   if (packageCapabilityQuestion(raw)) return;
   const text = compact(stripConversationalLead(raw));
   if (!text) return;

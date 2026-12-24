@@ -1,4 +1,5 @@
 export const AGENT_PROJECT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+export const AGENT_PROJECT_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
 export const AGENT_PROJECT_FILE_MAX_READ_LINES = 400;
 export const AGENT_PROJECT_FILE_MAX_LIST_ENTRIES = 200;
 export const AGENT_PROJECT_TREE_MAX_FILES = 80;
@@ -10,7 +11,8 @@ export type AgentProjectFilesystemRequest =
   | { operation: 'search'; path?: string; query: string }
   | { operation: 'create'; path: string; content: string }
   | { operation: 'create_tree'; path: string; files: Array<{ path: string; content: string }> }
-  | { operation: 'edit'; path: string; edits: Array<{ oldText: string; newText: string }> };
+  | { operation: 'edit'; path: string; edits: Array<{ oldText: string; newText: string }> }
+  | { operation: 'download'; url: string; path?: string };
 
 export type AgentProjectFilesystemResult = {
   ok: boolean;
@@ -20,6 +22,8 @@ export type AgentProjectFilesystemResult = {
   errorCode?: string;
   truncated?: boolean;
   verified?: boolean;
+  sizeBytes?: number;
+  sha256?: string;
   createdFiles?: string[];
 };
 
@@ -30,6 +34,8 @@ export type AgentProjectFilesystemPort = {
     request: AgentProjectFilesystemRequest;
     /** Server-derived, request-local permission for the exact selected project root. */
     writeAuthorization?: 'full-access-selected-project';
+    /** Exact public HTTPS URLs supplied by the user for this download turn. */
+    allowedPublicDownloadUrls?: readonly string[];
     signal?: AbortSignal;
   }): Promise<AgentProjectFilesystemResult>;
 };

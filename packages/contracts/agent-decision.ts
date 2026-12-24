@@ -11,6 +11,7 @@ export type AgentDecisionCapability =
   | 'artifact-generation'
   | 'filesystem-read'
   | 'filesystem-write'
+  | 'project-filesystem'
   | 'project-command'
   | 'browser'
   | 'web-search'

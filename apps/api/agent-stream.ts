@@ -12,6 +12,7 @@ import type { AgentIntentPreview } from '../../packages/contracts/planning';
 import type { CreativeReviewReport } from '../../packages/contracts/creative-review';
 import type { AgentParallelReviewResult } from '../../packages/contracts/agent-parallel-review';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import { safeTransientModelFailureSignal } from '@/packages/model-runtime/provider-recovery';
 
 export type GeneratedFile = AgentGeneratedFile;
 
@@ -280,10 +281,11 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
         controller.close();
       } catch (error) {
         const inputError = publicModelInputError(error);
+        const safeRecoverySignal = inputError || signal?.aborted ? null : safeTransientModelFailureSignal(error);
         const message = inputError?.message || describeProviderFailure(error);
         settlement = { status: 'error', responseChars: text.length, error: signal?.aborted ? '本轮 Agent 已停止。' : message, ...streamUsage };
         if (signal?.aborted) return;
-        send(controller, { type: 'error', message, ...(inputError ? { errorCode: inputError.errorCode } : {}) });
+        send(controller, { type: 'error', message, ...(inputError ? { errorCode: inputError.errorCode } : safeRecoverySignal || {}) });
         controller.close();
       } finally {
         signal?.removeEventListener('abort', cancel);

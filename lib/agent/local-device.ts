@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, realpath, statfs } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, homedir, release, totalmem, type, uptime } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { matchesInstalledPackage, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
@@ -164,6 +164,21 @@ async function listDownloadedFiles(root: string, signal: AbortSignal) {
   };
   await visit(root, 0);
   return files;
+}
+
+/** Remove only a fresh, adapter-created staging directory after a confirmed failure. */
+async function removeFailedDownloadDirectory(directory: string) {
+  try {
+    const parent = await realpath(parse(directory).dir);
+    const details = await lstat(directory);
+    if (!details.isDirectory() || details.isSymbolicLink()) return false;
+    const resolved = await realpath(directory);
+    if (!isChildPath(parent, resolved)) return false;
+    await rm(resolved, { recursive: true, force: false, maxRetries: 2, retryDelay: 100 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function createDownloadDirectory(
@@ -345,9 +360,11 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       await checkSource(signal);
       const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query);
       let status: LocalPackageDownload['status'] = 'unknown';
+      let retryable = false;
       try {
         const { code } = await runWinget(['download', ...args, '--version', version, '--download-directory', directory], signal, 300_000);
         status = code === 0 ? 'completed' : 'failed';
+        retryable = code !== 0;
       } catch (error) {
         if (signal.aborted) throw error;
       }
@@ -356,7 +373,10 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         return [];
       });
       if (!files.length && status === 'completed') status = 'failed';
-      return { status, directory, files };
+      const cleanup = retryable
+        ? await removeFailedDownloadDirectory(directory) ? 'removed' as const : 'failed' as const
+        : undefined;
+      return { status, directory, files, ...(retryable ? { retryable: true } : {}), ...(cleanup ? { cleanup } : {}) };
     },
   };
 }

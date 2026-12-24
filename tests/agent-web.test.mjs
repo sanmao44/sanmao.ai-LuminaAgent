@@ -35,6 +35,24 @@ test('安装确认只承接紧邻的独立仓库链接，不复用更早话题�
   assert.equal(web.extractGithubMcpInstallRequest('安装', '这是一个 GitHub 项目的介绍。', '我想先聊聊 Node 版本管理。'), null);
 });
 
+test('公开文件下载只接受明确动词和用户刚提供的 HTTPS 地址', () => {
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  assert.equal(web.likelyPublicFileDownloadRequest('请下载这个文件：' + url), true);
+  assert.equal(web.publicFileDownloadUrl('请下载这个文件：' + url), url);
+  assert.equal(web.likelyPublicFileDownloadRequest('这个文件怎么下载：' + url), false);
+  assert.equal(web.likelyPublicFileDownloadRequest('不要下载这个文件：' + url), false);
+  assert.equal(web.likelyPublicFileDownloadRequest('下载', url), true);
+  assert.equal(web.publicFileDownloadUrl('下载', url), url);
+  assert.equal(web.likelyPublicFileDownloadRequest('下载', '这是昨天聊到的链接：' + url), false);
+  const contextualUrl = '这里是工具的官方发布页：' + url;
+  assert.equal(web.likelyPublicFileDownloadRequest('下载', contextualUrl), false, 'a context URL without an explicit reference stays ambiguous');
+  assert.equal(web.likelyPublicFileDownloadRequest('请把刚才发的链接下载到项目里', contextualUrl), true);
+  assert.equal(web.publicFileDownloadUrl('请把刚才发的链接下载到项目里', contextualUrl), url);
+  assert.equal(web.likelyPublicFileDownloadRequest('download the file from that link', contextualUrl), true);
+  assert.equal(web.likelyPublicFileDownloadRequest('请下载视频：' + url), false);
+  assert.equal(web.likelyPublicFileDownloadRequest('请下载：http://downloads.example.org/a.zip'), false);
+});
+
 test('a trimmed GitHub installation turn retains the immediately preceding request', () => {
   const url = 'https://github.com/owner/repo-mcp';
   const earlier = { id: 'old', role: 'user', content: 'https://github.com/other/old-mcp' };

@@ -7,13 +7,16 @@ import type {
   AgentProjectFilesystemRequest,
   AgentProjectFilesystemResult,
 } from '@/packages/contracts/project-filesystem';
-import { AGENT_PROJECT_FILE_MAX_BYTES, AGENT_PROJECT_TREE_MAX_FILES, AGENT_PROJECT_TREE_MAX_TOTAL_BYTES } from '@/packages/contracts/project-filesystem';
+import { AGENT_PROJECT_DOWNLOAD_MAX_BYTES, AGENT_PROJECT_FILE_MAX_BYTES, AGENT_PROJECT_TREE_MAX_FILES, AGENT_PROJECT_TREE_MAX_TOTAL_BYTES } from '@/packages/contracts/project-filesystem';
 import { filesystemApprovalReason, filesystemPathProblem, guardFilesystemCall } from '@/lib/mcp/filesystem-policy';
 import { isPathInside } from '@/lib/mcp/filesystem-roots';
 import { callFilesystemEdit } from '@/lib/mcp/filesystem-edit';
 import { searchFilesystemText } from '@/lib/mcp/filesystem-search';
+import { createPinnedPublicHttpsRequest } from '@/lib/mcp/public-remote';
+import type { PinnedPublicHttpsRequestFactory } from '@/lib/mcp/public-remote';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_LIST_ENTRIES = 200;
 const MAX_READ_LINES = 400;
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'coverage', '.turbo', 'vendor', '.venv', 'venv']);
@@ -23,6 +26,7 @@ export type AgentProjectFilesystemOptions = {
   listAuthorizedRoots: () => readonly string[];
   listAuthorizedWriteRoots: () => readonly string[];
   dataDir: string;
+  requestPublicHttps?: PinnedPublicHttpsRequestFactory;
 };
 
 function result(operation: AgentProjectFilesystemRequest['operation'], text: string, extra: Partial<AgentProjectFilesystemResult> = {}): AgentProjectFilesystemResult {
@@ -163,6 +167,103 @@ async function createFile(target: string, relative: string, content: string, sco
   return { text: `已创建并读回校验 ${relative}（${bytes.length} 字节，SHA-256 ${sha256(bytes)}）。`, verified: true as const };
 }
 
+function safeDownloadName(url: URL) {
+  let name = url.pathname.split('/').filter(Boolean).at(-1) || 'download';
+  try { name = decodeURIComponent(name); } catch { /* Keep the encoded path component. */ }
+  name = name.normalize('NFKC').replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, '_').replace(/[. ]+$/u, '').trim();
+  if (!name || name === '.' || name === '..') return 'download';
+  return name.slice(0, 180);
+}
+
+async function downloadFile(input: {
+  root: string;
+  url: string;
+  requestedPath?: string;
+  scope: ReturnType<typeof scopeFor>;
+  allowedUrls: readonly string[];
+  requestPublicHttps?: PinnedPublicHttpsRequestFactory;
+  signal?: AbortSignal;
+}) {
+  let url: URL;
+  try { url = new URL(input.url); }
+  catch { throw new Error('下载地址格式无效；本次没有访问网络。'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    throw new Error('只允许无凭据、无片段的公开 HTTPS 文件地址。');
+  }
+  const allowed = new Set(input.allowedUrls.flatMap((candidate) => {
+    try { const parsed = new URL(candidate); return parsed.toString() === url.toString() ? [parsed.toString()] : []; }
+    catch { return []; }
+  }));
+  if (!allowed.has(url.toString())) throw new Error('该地址不是用户本轮明确提供的下载地址；本次没有访问网络。');
+  const relative = relativePath(input.requestedPath || safeDownloadName(url));
+  const target = path.resolve(input.root, relative);
+  if (!isPathInside(target, input.root)) throw new Error('项目路径越界；本次没有写入文件。');
+  await checkedTarget(target, input.scope, true);
+  const parent = path.dirname(target);
+  const parentInfo = await lstat(parent);
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink()) throw new Error('下载目录必须是项目内已存在的普通目录。');
+  if (await lstat(target).then(() => true, () => false)) throw new Error('目标文件已存在；为避免覆盖，未下载。');
+  input.signal?.throwIfAborted();
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)])
+    : AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const request = await (input.requestPublicHttps || createPinnedPublicHttpsRequest)(url, { method: 'GET', signal, headers: { 'user-agent': 'SANMAO.AI project file downloader' } });
+  const temporary = path.join(parent, `.sanmao-agent-${randomUUID()}.tmp`);
+  try {
+    const response = request.response;
+    if (!response.ok) throw new Error(`下载服务器返回 HTTP ${response.status}；本次没有保存文件。`);
+    const lengthHeader = response.headers.get('content-length');
+    const declaredLength = lengthHeader === null ? undefined : Number(lengthHeader);
+    if (declaredLength !== undefined && (!Number.isSafeInteger(declaredLength) || declaredLength < 0)) {
+      throw new Error('下载服务器返回的文件长度无效；本次没有保存文件。');
+    }
+    if (declaredLength !== undefined && declaredLength > AGENT_PROJECT_DOWNLOAD_MAX_BYTES) {
+      throw new Error('文件超过 20 MB 限制；本次没有保存文件。');
+    }
+    if (!response.body) throw new Error('下载响应没有文件内容；本次没有保存文件。');
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    while (true) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > AGENT_PROJECT_DOWNLOAD_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('文件超过 20 MB 限制；本次没有保存文件。');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    if (declaredLength !== undefined && response.headers.get('content-encoding') === null && size !== declaredLength) {
+      throw new Error('下载内容长度与服务器声明不一致；本次没有保存文件。');
+    }
+    if (!size) throw new Error('下载文件为空；本次没有保存文件。');
+    const bytes = Buffer.concat(chunks, size);
+    const digest = sha256(bytes);
+    signal.throwIfAborted();
+    const handle = await open(temporary, 'wx', 0o600);
+    try { await handle.writeFile(bytes); await handle.sync(); }
+    finally { await handle.close(); }
+    signal.throwIfAborted();
+    await link(temporary, target);
+    await unlink(temporary).catch(() => undefined);
+    const saved = await open(target, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+    try {
+      const info = await saved.stat();
+      if (!info.isFile() || info.size !== size) throw new Error('文件已下载，但读回大小校验未通过。');
+      const readback = await saved.readFile();
+      if (sha256(readback) !== digest) throw new Error('文件已下载，但 SHA-256 读回校验未通过。');
+    } finally { await saved.close(); }
+    return { ok: true as const, operation: 'download' as const, path: displayRelative(relative), sizeBytes: size, sha256: digest, verified: true,
+      text: `已下载并核对 ${displayRelative(relative)}（${size} 字节，SHA-256 ${digest}）。` };
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+    await request.dispose();
+  }
+}
+
 function missingPath(error: unknown) {
   return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
 }
@@ -300,6 +401,20 @@ export function createAgentProjectFilesystemPort(options: AgentProjectFilesystem
         const fullAccessWrite = input.writeAuthorization === 'full-access-selected-project'
           && await isExactAuthorizedProjectRoot(directory, roots);
         const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir, fullAccessWrite);
+        if (operation === 'download') {
+          if (input.writeAuthorization !== 'full-access-selected-project' && !scope.writeRoots.length) {
+            throw new Error('当前项目没有本地写入授权；本次没有下载或创建文件。');
+          }
+          return await downloadFile({
+            root: directory,
+            url: input.request.url,
+            requestedPath: input.request.path,
+            scope,
+            allowedUrls: input.allowedPublicDownloadUrls || [],
+            requestPublicHttps: options.requestPublicHttps,
+            signal: input.signal,
+          });
+        }
         if (operation === 'create_tree') {
           const relative = relativePath(input.request.path);
           const { target } = withinProject(directory, relative);

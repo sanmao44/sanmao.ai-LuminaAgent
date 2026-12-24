@@ -65,6 +65,8 @@ async function reconcileAtVirtualTime(timestamp, invoker) {
 const recoveryCore = requireTs('./packages/agent-core/assistant-run-recovery');
 const makeRecoveryReceipt = recoveryCore.createAgentAssistantToolRecoveryReceipt;
 const providerRecoveryCore = requireTs('./packages/model-runtime/provider-recovery');
+const { SAFE_TRANSIENT_MODEL_REJECTION } = requireTs('./packages/contracts/model');
+const { AGENT_PROJECT_TERMINAL_EXIT_NONZERO } = requireTs('./packages/contracts/project-terminal');
 
 test('provider continuation recovery rejects quota errors and bounds Retry-After hints', () => {
   assert.equal(providerRecoveryCore.isSafeTransientModelFailure({
@@ -80,6 +82,37 @@ test('provider continuation recovery rejects quota errors and bounds Retry-After
   assert.equal(providerRecoveryCore.isSafeTransientModelFailure({
     providerFailureKind: 'transport', providerPossiblyAccepted: true,
   }), false);
+});
+
+test('safe transient model rejection signals round-trip without retrying ambiguous or quota failures', () => {
+  const safelyRejected = {
+    providerFailureKind: 'http',
+    providerStatus: 429,
+    providerPossiblyAccepted: false,
+    providerRetryAfterMs: 120_000,
+  };
+  const signal = providerRecoveryCore.safeTransientModelFailureSignal(safelyRejected);
+  assert.deepEqual(signal, {
+    errorCode: SAFE_TRANSIENT_MODEL_REJECTION,
+    retryable: true,
+    retryAfterMs: 120_000,
+  });
+  const restored = providerRecoveryCore.restoreSafeTransientModelFailure(signal);
+  assert.ok(restored);
+  assert.equal(providerRecoveryCore.isSafeTransientModelFailure(restored), true);
+  assert.equal(providerRecoveryCore.safeProviderRetryAfterMs(restored), 120_000);
+  assert.equal(providerRecoveryCore.safeTransientModelFailureSignal({
+    ...safelyRejected, providerPossiblyAccepted: true,
+  }), null);
+  assert.equal(providerRecoveryCore.safeTransientModelFailureSignal({
+    ...safelyRejected, providerErrorCode: 'insufficient_quota',
+  }), null);
+  assert.equal(providerRecoveryCore.restoreSafeTransientModelFailure({
+    ...signal, retryAfterMs: 8 * 24 * 60 * 60 * 1000,
+  }), null);
+  assert.equal(providerRecoveryCore.restoreSafeTransientModelFailure({
+    ...signal, retryable: false,
+  }), null);
 });
 
 test('project recovery receipt classification binds an exact readback and blocks duplicate mutations', () => {
@@ -462,6 +495,66 @@ test('a thrown confirmed transient model failure after a safe tool checkpoint qu
   assert.equal(resumedBody.agentRecovery.resumed, true);
   assert.equal(resumedBody.agentRecovery.toolReceipts.length, 1);
   assert.equal(completed.result.message, '检查点续接完成。');
+});
+
+test('a confirmed failed project command followed by a transient model failure resumes the same run with its receipt', async () => {
+  const runId = 'recovery-failed-project-command-transient-02';
+  let invocationCount = 0;
+  let resumedBody;
+  const receipt = makeRecoveryReceipt({
+    callId: 'failed-command-02', toolName: 'project_terminal', inputDigest: 'a'.repeat(64),
+    outputDigest: 'b'.repeat(64), outcome: 'failed', replay: 'manual',
+    projectResult: {
+      kind: 'terminal', ok: false, exitCode: 2, errorCode: AGENT_PROJECT_TERMINAL_EXIT_NONZERO,
+      failureKind: 'test_failure', failureDetails: ['npm test returned exit code 2'],
+    },
+  });
+  assert.ok(receipt);
+
+  await startAgentAssistantRun({
+    body: {
+      interactionMode: 'work', projectDirectory: '/workspace/recovery-fixture',
+      messages: [{ role: 'user', content: '修复项目测试失败并复验。' }],
+    },
+    signal: new AbortController().signal,
+  }, runId, owner, async (_input, execution) => {
+    invocationCount += 1;
+    if (invocationCount === 1) {
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool', toolCallId: receipt.callId, toolName: receipt.toolName,
+        inputDigest: receipt.inputDigest, outputDigest: receipt.outputDigest,
+        outcome: 'failed', replay: 'manual',
+      }, toolReceipt: receipt });
+      throw Object.assign(new Error('provider connection reset before submission'), {
+        providerFailureKind: 'transport', providerPossiblyAccepted: false,
+      });
+    }
+    resumedBody = _input.body;
+    return { kind: 'json', body: { ok: true, message: '修复后复验通过。' } };
+  });
+
+  const queued = await waitForSnapshot(readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'interrupted' && snapshot.run.automaticRecoveryPending === true);
+  assert.equal(queued.run.recovery, 'safe_to_continue');
+  assert.equal(queued.run.checkpoint.outcome, 'failed');
+  assert.equal(invocationCount, 1, 'the failed command is not replayed before recovery');
+
+  const restartedRuns = await restartRunModule(runId);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const reconciled = await restartedRuns.reconcileInterruptedAgentAssistantRuns(undefined, async (input) => {
+    invocationCount += 1;
+    resumedBody = input.body;
+    return { kind: 'json', body: { ok: true, message: '修复后复验通过。' } };
+  });
+  assert.equal(reconciled.resumed, 1);
+  const completed = await waitForSnapshot(restartedRuns.readAgentAssistantRun, owner, runId,
+    (snapshot) => snapshot?.run?.state === 'succeeded');
+  assert.equal(invocationCount, 2, 'resume makes one model call and never replays the terminal operation');
+  assert.equal(resumedBody.agentRecovery.resumed, true);
+  assert.equal(resumedBody.agentRecovery.toolReceipts.length, 1);
+  assert.equal(resumedBody.agentRecovery.toolReceipts[0].projectResult.exitCode, 2);
+  assert.match(resumedBody.agentRecovery.instruction, /不重复运行原失败命令/u);
+  assert.equal(completed.result.message, '修复后复验通过。');
 });
 
 test('safe transient failures keep resuming beyond the former three-attempt limit', async () => {

@@ -33,20 +33,26 @@ export type ProjectCodeExecutionInput = {
 };
 
 /** Identify an explicit local project-code action rather than a code-related question. */
+function withoutQuotedProjectName(text: string): string {
+  return text.replace(/[“「『"'][^”」』"']{1,80}[”」』"']\s*(?:工作)?项目/gu, '项目');
+}
+
+/** Identify an explicit local project-code action rather than a code-related question. */
 export function isExecutableProjectCodeRequest(input: ProjectCodeExecutionInput): boolean {
-  const softwareBuildRequest = isSoftwareProjectBuildRequest(input.requestText);
-  const workModeIncident = input.interactionMode === 'work' && input.projectWritable === true && isWorkModeProjectIncident(input.requestText);
+  const requestText = withoutQuotedProjectName(input.requestText);
+  const softwareBuildRequest = isSoftwareProjectBuildRequest(requestText);
+  const workModeIncident = input.interactionMode === 'work' && input.projectWritable === true && isWorkModeProjectIncident(requestText);
   return input.executionAllowed
     && input.projectSelected
     && input.interactionMode !== 'conversation'
     && (!softwareBuildRequest || input.projectWritable !== false)
-    && !projectExecutionExcluded(input.requestText)
-    && !PROJECT_CODE_INFORMATION_QUESTION.test(input.requestText)
-    && !REMOTE_REPOSITORY_DATA_REQUEST.test(input.requestText)
+    && !projectExecutionExcluded(requestText)
+    && !PROJECT_CODE_INFORMATION_QUESTION.test(requestText)
+    && !REMOTE_REPOSITORY_DATA_REQUEST.test(requestText)
     && (softwareBuildRequest || workModeIncident
-      || (PROJECT_INCIDENT.test(input.requestText)
-        ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(input.requestText)
-        : PROJECT_CODE_WORK_TERMS.test(input.requestText) && PROJECT_CODE_ACTION_TERMS.test(input.requestText)));
+      || (PROJECT_INCIDENT.test(requestText)
+        ? /排查|诊断|定位|检查|解决|修复|修好|帮我|分析/u.test(requestText)
+        : PROJECT_CODE_WORK_TERMS.test(requestText) && PROJECT_CODE_ACTION_TERMS.test(requestText)));
 }
 
 /** Prefer observed CLI work only for executable code tasks in a selected project. */

@@ -51,6 +51,14 @@ test('CLI-first preference applies only to executable code work with an authoriz
   assert.equal(shouldPreferProjectTerminalForCodeWork({ ...base, actionRequested: false, requestText: '如何运行 npm test？' }), false);
 });
 
+test('a quoted selected-project label does not turn a single-file task into code work', () => {
+  const requestText = '在当前选中的“测试”工作项目中，仅创建文件 agent-execution-check.txt，写入内容“SANMAO agent file delivery check”，随后读回核对。';
+  const input = { executionAllowed: true, projectSelected: true, requestText };
+  assert.equal(isExecutableProjectCodeRequest(input), false);
+  assert.equal(shouldPreferProjectTerminalForCodeWork({ ...input, actionRequested: true, terminalAvailable: true }), false);
+  assert.equal(isExecutableProjectCodeRequest({ ...input, requestText: '在当前选中的“测试”工作项目中检查代码并运行测试。' }), true,
+    'real code and test work still uses the project execution lane');
+});
 test('project terminal executes in the authorized project, streams a step, and refuses another directory', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-terminal-'));
   const project = path.join(root, 'project');

@@ -2,6 +2,7 @@ import {
   AGENT_PROJECT_FILE_MAX_BYTES,
   AGENT_PROJECT_FILE_MAX_LIST_ENTRIES,
   AGENT_PROJECT_FILE_MAX_READ_LINES,
+  AGENT_PROJECT_DOWNLOAD_MAX_BYTES,
   AGENT_PROJECT_TREE_MAX_FILES,
   AGENT_PROJECT_TREE_MAX_TOTAL_BYTES,
 } from '@/packages/contracts/project-filesystem';
@@ -34,8 +35,8 @@ export const projectFilesReadTool = defineTool({
 export const projectFilesWriteTool = defineTool({
   id: nativeToolId('project_files_write'),
   name: 'project_files_write',
-  description: '在本轮已授权且允许写入的项目目录中创建新文本文件、一次创建完整的多文件项目目录树，或按精确原文替换已有文本。path 必须是项目内相对路径。创建操作不会覆盖已有文件；多文件目录重名时自动选择未占用名称；写入后读回校验。不要把二进制文件伪装成文本。',
-  permissions: ['fs:write'],
+  description: '在本轮已授权且允许写入的项目目录中创建新文本文件、一次创建完整的多文件项目目录树、按精确原文替换已有文本，或将用户本轮明确提供的公开 HTTPS 文件下载到项目。路径必须是项目内相对路径；创建和下载不会覆盖已有文件；下载仅接受本轮或紧邻上一轮用户明确提供的 HTTPS 地址，最多 20 MB，拒绝非公网地址和重定向，完成后核对 SHA-256。',
+  permissions: ['fs:write', 'network'],
   tags: ['project-filesystem'],
   source: 'native',
   risk: 'write',
@@ -43,8 +44,9 @@ export const projectFilesWriteTool = defineTool({
   schema: {
     type: 'object',
     properties: {
-      operation: { type: 'string', enum: ['create', 'create_tree', 'edit'] },
+      operation: { type: 'string', enum: ['create', 'create_tree', 'edit', 'download'] },
       path: { type: 'string', minLength: 1, maxLength: 1_024 },
+      url: { type: 'string', format: 'uri', maxLength: 2_000, description: '用户本轮明确提供的公开 HTTPS 文件地址。只允许用户原话中的地址。' },
       content: { type: 'string', maxLength: AGENT_PROJECT_FILE_MAX_BYTES },
       files: {
         type: 'array', minItems: 1, maxItems: AGENT_PROJECT_TREE_MAX_FILES,
@@ -72,7 +74,7 @@ export const projectFilesWriteTool = defineTool({
         },
       },
     },
-    required: ['operation', 'path'],
+    required: ['operation'],
     additionalProperties: false,
   },
 });

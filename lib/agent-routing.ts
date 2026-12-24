@@ -11,7 +11,7 @@ import type { SkillRouteDecision } from '@/packages/contracts/skill';
 import { isAgentProjectCommandId, type AgentProjectCommandId } from '@/packages/contracts/project-command';
 import { isValidAgentProjectTerminalCommand } from '@/packages/contracts/project-terminal';
 import { isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
-import { isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
+import { isAgentExplicitProjectCodeWorkRequest, isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 
 export type { AgentArtifactKind, AgentContextNeed, AgentWebPolicy, AgentRequestRoute, AgentToolPlan,
   AgentRequestCandidate as AgentRouteCandidate, AgentRequestDecision, AgentExternalRoute, AgentExternalRouteDecision } from '@/packages/contracts/planning';
@@ -429,7 +429,9 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const browserAutomation = !conversationMode && executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
   const filesystem = !conversationMode && executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || '')
     || (softwareBuildRequest && options.projectWritable === true)
-    || (options.interactionMode === 'work' && options.projectWritable === true && isWorkModeProjectIncident(text)));
+    || (options.interactionMode !== 'conversation' && options.interactionMode !== 'plan'
+      && options.projectWritable === true && (isWorkModeProjectIncident(text)
+        || isAgentExplicitProjectCodeWorkRequest(text, true))));
   const contextInfo = browserContinuation
     ? { need: 'required' as const, reason: '本轮是最近已成功浏览器任务的明确页面操作，需承接站点和页面上下文。' }
     : filesystemContinuation

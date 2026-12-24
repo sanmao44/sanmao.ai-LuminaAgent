@@ -20,7 +20,7 @@ export function isTabbitCliAvailable(options: { platform?: NodeJS.Platform; env?
   return Boolean(resolveTabbitCli(options));
 }
 
-type TabbitAction = 'diagnose' | 'create' | 'tabs' | 'claim' | 'resume' | 'nodejs' | 'resource' | 'receipt' | 'finish';
+type TabbitAction = 'diagnose' | 'claim' | 'resume' | 'nodejs' | 'receipt' | 'finish';
 
 export type TabbitBrowserArgs = {
   action?: unknown;
@@ -29,14 +29,10 @@ export type TabbitBrowserArgs = {
   code?: unknown;
   readOnly?: unknown;
   timeoutMs?: unknown;
-  state?: unknown;
-  limit?: unknown;
   tabId?: unknown;
   tabIds?: unknown;
   groupId?: unknown;
-  resource?: unknown;
-  offset?: unknown;
-  maxBytes?: unknown;
+  group?: unknown;
   discard?: unknown;
 };
 
@@ -56,9 +52,8 @@ export type TabbitCliInvocation = {
   timeoutMs: number;
 };
 
-const ACTIONS = new Set<TabbitAction>(['diagnose', 'create', 'tabs', 'claim', 'resume', 'nodejs', 'resource', 'receipt', 'finish']);
+const ACTIONS = new Set<TabbitAction>(['diagnose', 'claim', 'resume', 'nodejs', 'receipt', 'finish']);
 const SAFE_TOKEN = /^[A-Za-z0-9_-]{1,96}$/;
-const GROUP_ID = /^[A-Fa-f0-9]{16,96}$/;
 const MAX_CODE_CHARS = 240_000;
 const MAX_OUTPUT_CHARS = 120_000;
 const MIN_TIMEOUT_MS = 60_000;
@@ -109,7 +104,6 @@ export function buildTabbitCliInvocation(input: TabbitBrowserArgs): TabbitCliInv
   const task = optionalTaskName(input.task);
   const requestId = optionalToken(input.requestId, 'requestId');
   const args: string[] = [action];
-  if (task) args.push('--task', task);
   let stdin: string | undefined;
   // Tabbit's nodejs executor rejects values below 60 seconds. Normalize a
   // shorter model-provided value instead of sending an invalid CLI argument.
@@ -118,29 +112,24 @@ export function buildTabbitCliInvocation(input: TabbitBrowserArgs): TabbitCliInv
     integer(input.timeoutMs, 'timeoutMs', 1_000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
   );
 
-  if (action === 'diagnose') return { action, args, timeoutMs };
-  if (action === 'create') {
-    if (!task) throw new Error('create 需要 task');
+  if (action === 'diagnose') {
+    if (task) args.push('--task', task);
     return { action, args, timeoutMs };
   }
-  if (action === 'tabs') {
-    if (!task) throw new Error('tabs 需要 task');
-    const state = optionalToken(input.state, 'state');
-    if (state && !new Set(['available', 'owned', 'claimed']).has(state)) throw new Error('tabs state 无效');
-    if (state) args.push('--state', state);
-    args.push('--limit', String(integer(input.limit, 'limit', 1, 50, 50)));
-    return { action, args, timeoutMs };
-  }
+  if (task) args.push('--task', task);
+  const tabIds = Array.isArray(input.tabIds) ? input.tabIds : input.tabId === undefined ? [] : [input.tabId];
+  if (tabIds.length > 20) throw new Error('tabIds 最多 20 个');
+  const claims = tabIds.map((id) => `tab:${integer(id, 'tabId', 1, 0x7fffffff, 0)}`);
+  const groupId = optionalToken(input.groupId, 'groupId');
+  if (groupId) claims.push(`group:${groupId}`);
   if (action === 'claim') {
     if (!task) throw new Error('claim 需要 task');
-    const ids = Array.isArray(input.tabIds) ? input.tabIds : input.tabId === undefined ? [] : [input.tabId];
-    if (!ids.length || ids.length > 20) throw new Error('claim 需要 1-20 个 tabId');
-    for (const id of ids) args.push('--tab', String(integer(id, 'tabId', 1, 0x7fffffff, 0)));
+    if (!claims.length) throw new Error('claim 需要至少一个 tabId 或 groupId');
+    for (const claim of claims) args.push('--claim', claim);
     return { action, args, timeoutMs };
   }
   if (action === 'resume') {
     if (!task) throw new Error('resume 需要 task');
-    args.push('--group', token(input.groupId, 'groupId', GROUP_ID));
     return { action, args, timeoutMs };
   }
   if (action === 'nodejs') {
@@ -148,17 +137,12 @@ export function buildTabbitCliInvocation(input: TabbitBrowserArgs): TabbitCliInv
     const code = String(input.code ?? '');
     if (!code.trim() || code.length > MAX_CODE_CHARS) throw new Error('nodejs code 为空或过长');
     args.push('--request-id', requestId);
-    if (input.readOnly === true) args.push('--read-only');
+    // readOnly is SANMAO approval metadata. Tabbit's CLI has no --read-only flag.
+    for (const claim of claims) args.push('--claim', claim);
+    if (input.group === true) args.push('--group');
     args.push('--timeout-ms', String(timeoutMs));
     stdin = code;
     return { action, args, stdin, timeoutMs: Math.min(MAX_TIMEOUT_MS + 10_000, timeoutMs + 10_000) };
-  }
-  if (action === 'resource') {
-    if (!task) throw new Error('resource 需要 task');
-    args.push('--resource', token(input.resource, 'resource'));
-    args.push('--offset', String(integer(input.offset, 'offset', 0, Number.MAX_SAFE_INTEGER, 0)));
-    args.push('--max-bytes', String(integer(input.maxBytes, 'maxBytes', 1, 65_536, 65_536)));
-    return { action, args, timeoutMs };
   }
   if (action === 'receipt') {
     if (!task || !requestId) throw new Error('receipt 需要 task 和 requestId');

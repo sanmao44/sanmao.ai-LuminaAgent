@@ -3,6 +3,14 @@
 export const MEDIA_MODEL_INPUT_NOT_SUBMITTED = 'MEDIA_MODEL_INPUT_NOT_SUBMITTED';
 export type ModelProviderFailureCode = typeof MEDIA_MODEL_INPUT_NOT_SUBMITTED;
 
+/** Internal Agent transport signal for an explicitly rejected, safe model retry. */
+export const SAFE_TRANSIENT_MODEL_REJECTION = 'provider_transient_rejected' as const;
+export type SafeTransientModelFailureSignal = {
+  errorCode: typeof SAFE_TRANSIENT_MODEL_REJECTION;
+  retryable: true;
+  retryAfterMs?: number;
+};
+
 export type ModelProviderFailureKind = 'http' | 'transport' | 'timeout' | 'input';
 export type ModelProviderInputErrorCode = 'image_input_unsupported' | 'media_input_unavailable';
 
