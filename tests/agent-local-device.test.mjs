@@ -32,6 +32,12 @@ const local = { origin: 'http://localhost:3210', owner };
 const select = make(process.cwd())('./packages/agent-core/local-device-request').selectLocalDeviceRequest;
 const install = select('请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。');
 const signal = new AbortController().signal;
+const wingetSearchOutput = (name, id, version) => {
+  const header = `${'Name'.padEnd(24)}${'Id'.padEnd(30)}${'Version'.padEnd(12)}Match Source`;
+  const newline = String.fromCharCode(10);
+  return header + newline + '-'.repeat(header.length) + newline
+    + name.padEnd(24) + id.padEnd(30) + version.padEnd(12) + ' Tag: name winget';
+};
 const result = (body) => ({ kind: 'json', body });
 async function settled(runId) {
   for (let i = 0; i < 200; i++) {
@@ -62,6 +68,7 @@ test('local intent understands disk follow-ups and keeps package actions literal
   assert.deepEqual(select('帮我下载谷歌浏览器的安装包，放到磁盘上。'), { kind: 'package', packageId: 'Google.Chrome', action: 'download' });
   assert.deepEqual(select('我想下载 Google Chrome 安装包。'), { kind: 'package', packageId: 'Google.Chrome', action: 'download' });
   assert.deepEqual(select('只下载微信安装包，不要安装'), { kind: 'package', packageId: 'Tencent.WeChat', action: 'download' });
+  assert.deepEqual(select('下载 QQ 桌面版程序'), { kind: 'package', packageId: 'Tencent.QQ.NT', action: 'download' });
   assert.deepEqual(select('下载 Chrome 安装包，暂时不要安装'), { kind: 'package', packageId: 'Google.Chrome', action: 'download' });
   assert.deepEqual(select('能不能帮我下载 Chrome 安装包？'), { kind: 'package', packageId: 'Google.Chrome', action: 'download' });
   assert.deepEqual(select('download Google Chrome installer to disk'), { kind: 'package', packageId: 'Google.Chrome', action: 'download' });
@@ -76,7 +83,7 @@ test('local intent routes installed application inventory and explicit desktop d
   assert.deepEqual(select('我电脑上目前装了几个桌面软件。'), { kind: 'applications', detail: 'count' });
   assert.deepEqual(select('How many desktop apps are installed on my PC?'), { kind: 'applications', detail: 'count' });
   for (const prompt of ['帮我下载 QQ 的安装程序包，放到桌面。', 'download QQ installer to my desktop']) {
-    assert.deepEqual(select(prompt), { kind: 'package', packageId: 'Tencent.QQ', action: 'download', destination: 'desktop' });
+    assert.deepEqual(select(prompt), { kind: 'package', packageId: 'Tencent.QQ.NT', action: 'download', destination: 'desktop' });
   }
   for (const prompt of ['下载 QQ 的安装程序包到 D 盘', '下载 QQ 到桌面并运行它', '安装软件', '怎么查看本机软件列表']) assert.equal(select(prompt), undefined);
   assert.deepEqual(select('下载 Google Chrome 安装包到我的桌面'), {
@@ -100,6 +107,9 @@ test('unknown Windows software names resolve only to one exact official-source m
   const response = await app.runDeviceTurn(request, {
     runId: 'dynamic-package-install', signal, binding: local, approvalPolicy: 'full',
     port: {
+      async preparePackageManager() {
+        actions.push(['prepare']);
+      },
       async resolvePackage(query) {
         actions.push(['resolve', query]);
         return { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
@@ -118,7 +128,7 @@ test('unknown Windows software names resolve only to one exact official-source m
   });
   assert.equal(response.ok, true);
   assert.match(response.message, /已从本机重新读取并核实 Obsidian 1\.8\.10/u);
-  assert.deepEqual(actions.map(action => action[0]), ['resolve', 'inspect', 'inspect', 'install', 'inspect']);
+  assert.deepEqual(actions.map(action => action[0]), ['prepare', 'resolve', 'inspect', 'inspect', 'install', 'inspect']);
 });
 
 test('dynamic software lookup stops on ambiguity or an incomplete WinGet result set', async () => {
@@ -157,6 +167,38 @@ test('dynamic software lookup stops on ambiguity or an incomplete WinGet result 
   assert.equal(installs, 1, 'a precise ID from the ambiguity result must complete the original request');
 });
 
+test('curated software IDs refresh to the current exact WinGet identity before execution', async () => {
+  const request = { kind: 'package', packageId: 'Microsoft.VisualStudioCode', action: 'download' };
+  const actions = [];
+  const directory = path.join(data, 'refreshed-package', 'VSCode');
+  const response = await app.runDeviceTurn(request, {
+    runId: 'curated-package-refresh', signal, binding: local, approvalPolicy: 'full',
+    port: {
+      preparePackageManager: async () => { actions.push('prepare'); },
+      resolvePackage: async query => {
+        actions.push('resolve:' + query);
+        assert.equal(query, 'Visual Studio Code');
+        return { matches: [{ packageId: 'Vendor.VisualStudioCode', name: 'Visual Studio Code' }], complete: true };
+      },
+      inspect: async (id, _signal, purpose) => {
+        actions.push('inspect:' + id);
+        assert.equal(id, 'Vendor.VisualStudioCode');
+        assert.equal(purpose, 'download');
+        return { installed: null, available: '1.2.3' };
+      },
+      download: async (id, version) => {
+        actions.push('download:' + id + ':' + version);
+        assert.equal(id, 'Vendor.VisualStudioCode');
+        return { status: 'completed', directory, files: [{
+          path: path.join(directory, 'VSCodeSetup.exe'), size: 12, sha256: createHash('sha256').update('installer').digest('hex'),
+        }] };
+      },
+    },
+  });
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已下载并核对 Visual Studio Code 1\.2\.3/u);
+  assert.deepEqual(actions, ['prepare', 'resolve:Visual Studio Code', 'inspect:Vendor.VisualStudioCode', 'download:Vendor.VisualStudioCode:1.2.3']);
+});
 test('WinGet name lookup is source-pinned, exact-name filtered, and rejects unknown output formats', async () => {
   const { createLocalDevicePort, readWingetPackageNameMatches, readWingetPackageIdMatches } = make(process.cwd())('./lib/agent/local-device');
   const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
@@ -181,8 +223,63 @@ test('WinGet name lookup is source-pinned, exact-name filtered, and rejects unkn
   assert.deepEqual(calls[3], ['search', '--id', 'Obsidian.Obsidian', '--exact', '--source', 'winget', '--count', '50', '--disable-interactivity', '--output-locale', 'en-US']);
   assert.deepEqual(readWingetPackageNameMatches('obsidian', { code: 0, output }), { matches: lookup.matches, complete: true });
   assert.deepEqual(readWingetPackageIdMatches('Obsidian.Obsidian', { code: 0, output }), { matches: [lookup.matches[0]], complete: true });
+  const wideHeader = `${'Name'.padEnd(39)}${'Id'.padEnd(39)}Version`;
+  const longIdOutput = `${wideHeader}\n${'-'.repeat(wideHeader.length)}\n${'QQ'.padEnd(39)}${'Tencent.QQ.NT'.padEnd(39)}9.9.38.55173\n${'LiteLoaderQQNT Installer (Pyinstaller)'.padEnd(39)}Mzdyl.LiteLoaderQQNT_Install.PyInstaller 1.18.1`;
+  assert.deepEqual(readWingetPackageNameMatches('QQ', { code: 0, output: longIdOutput }), {
+    matches: [{ packageId: 'Tencent.QQ.NT', name: 'QQ' }], complete: true,
+  }, 'a third-party ID wider than WinGet’s padded column cannot corrupt other exact-name results');
   assert.throws(() => readWingetPackageNameMatches('Obsidian', { code: 0, output: 'unexpected localized table' }), /WINGET_SEARCH_UNCONFIRMED/u);
   assert.throws(() => readWingetPackageNameMatches('Obsidian', { code: 1, output: "Unknown argument: --output-locale" }), /WINGET_OUTPUT_LOCALE_UNSUPPORTED/u);
+});
+
+test('WinGet installer metadata pins the exact version, parses official URL and SHA-256, then uses resumable transfer', async () => {
+  const { createLocalDevicePort, readWingetInstallerMetadata } = make(process.cwd())('./lib/agent/local-device');
+  const homeDirectory = path.join(data, 'manifest-resumable-download');
+  const calls = [];
+  const installerBytes = Buffer.from('official installer bytes');
+  const expectedHash = createHash('sha256').update(installerBytes).digest('hex');
+  const installerUrl = 'https://downloads.example.test/QQ%20Installer.exe';
+  const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+    Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' });
+  const port = createLocalDevicePort({ platform: 'win32', homeDirectory, useResumableDownload: true,
+    runWinget: async args => {
+      calls.push(args);
+      if (args[0] === 'source') return { code: 0, output: source };
+      if (args[0] === 'show') return { code: 0, output: `Installer Url: ${installerUrl}\nInstaller SHA256: ${expectedHash}` };
+      if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('QQ', 'Tencent.QQ.NT', '9.9.38.55173') };
+      assert.fail('WinGet must not perform an opaque full-file download in resumable mode');
+    },
+    resumableDownload: async (id, version, directory, receivedSignal) => {
+      calls.push(['resume', id, version, directory]);
+      assert.equal(receivedSignal, signal);
+      assert.equal(id, 'Tencent.QQ.NT');
+      assert.equal(version, '9.9.38.55173');
+      return { path: path.join(directory, 'QQ Installer.exe'), size: installerBytes.length, sha256: expectedHash };
+    },
+  });
+  const response = await app.runDeviceTurn(select('下载 QQ 桌面版程序'), {
+    runId: 'manifest-resumable-download', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(response.resultState, undefined, JSON.stringify(response));
+  assert.match(response.message, /已下载并核对 QQ 9\.9\.38\.55173/u);
+  assert.deepEqual(readWingetInstallerMetadata('Installer Url: ' + installerUrl + String.fromCharCode(10) + 'Installer SHA256: ' + expectedHash), { url: installerUrl, sha256: expectedHash, filename: 'QQ_Installer.exe' });
+  assert.equal(calls.at(-1)[0], 'resume');
+});
+
+test('WinGet installer metadata rejects multiple candidates and credential-bearing URLs', () => {
+  const { readWingetInstallerMetadata } = make(process.cwd())('./lib/agent/local-device');
+  const valid = 'Installer Url: https://downloads.example.test/installer.exe' + String.fromCharCode(10)
+    + 'Installer SHA256: ' + 'a'.repeat(64);
+  assert.equal(readWingetInstallerMetadata(valid).filename, 'installer.exe');
+  assert.throws(() => readWingetInstallerMetadata(valid + String.fromCharCode(10)
+    + 'Installer Url: https://other.example.test/installer.exe'), /WINGET_INSTALLER_METADATA_UNCONFIRMED/u);
+  assert.throws(() => readWingetInstallerMetadata('Installer Url: https://downloads.example.test/installer.exe'
+    + String.fromCharCode(10) + 'Installer SHA256: ' + 'a'.repeat(64) + String.fromCharCode(10)
+    + 'Installer SHA256: ' + 'b'.repeat(64)), /WINGET_INSTALLER_METADATA_UNCONFIRMED/u);
+  assert.throws(() => readWingetInstallerMetadata('Installer Url: https://user:pass@downloads.example.test/installer.exe'
+    + String.fromCharCode(10) + 'Installer SHA256: ' + 'a'.repeat(64)), /WINGET_INSTALLER_METADATA_UNCONFIRMED/u);
+  assert.throws(() => readWingetInstallerMetadata('Installer Url: https://downloads.example.test/%ZZ.exe'
+    + String.fromCharCode(10) + 'Installer SHA256: ' + 'a'.repeat(64)), /WINGET_INSTALLER_METADATA_UNCONFIRMED/u);
 });
 
 test('installed application inventory is read-only, bounded, and reported from the native receipt', async () => {
@@ -224,6 +321,32 @@ test('desktop download destination is passed through and only a verified receipt
   assert.match(response.message, /已下载并核对 Google Chrome/u);
 });
 
+test('QQ desktop download routes to the current Tencent NT package and keeps WinGet hash verification', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const request = select('帮我下载 QQ 的安装程序包。');
+  assert.equal(request.packageId, 'Tencent.QQ.NT');
+  const commands = [];
+  const installer = Buffer.from('synthetic QQ NT installer bytes');
+  const source = JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+    Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' });
+  const port = createLocalDevicePort({ platform: 'win32', homeDirectory: path.join(data, 'qq-nt-download-home'), runWinget: async args => {
+    commands.push(args);
+    if (args[0] === 'source') return { code: 0, output: source };
+    if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('QQ', 'Tencent.QQ.NT', '9.9.38.55173') };
+    assert.equal(args[0], 'download');
+    assert.equal(args[args.indexOf('--version') + 1], '9.9.38.55173');
+    const directory = args[args.indexOf('--download-directory') + 1];
+    await writeFile(path.join(directory, 'QQSetup.exe'), installer);
+    return { code: 0, output: '' };
+  } });
+  const response = await app.runDeviceTurn(request, {
+    runId: 'qq-current-package-download', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(response.resultState, undefined, JSON.stringify({ response, commands }));
+  assert.match(response.message, /已下载并核对 QQ 9\.9\.38\.55173/u);
+  assert.equal(response.downloadedFiles[0].sha256, createHash('sha256').update(installer).digest('hex'));
+  assert.equal(commands.filter(args => args[0] === 'download').length, 1);
+});
 test('multi-drive reads are visible per drive and incomplete results are never reported as verified', async () => {
   const reads = [];
   const steps = [];
@@ -301,7 +424,7 @@ test('a confirmed WinGet download failure cleans its staging directory and safel
   const port = createLocalDevicePort({ platform: 'win32', homeDirectory, runWinget: async args => {
     calls.push(args);
     if (args[0] === 'source') return { code: 0, output: source };
-    if (args[0] === 'search') return { code: 0, output: 'QQ Tencent.QQ 9.9.9' };
+    if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('QQ', 'Tencent.QQ.NT', '9.9.9') };
     assert.equal(args[0], 'download');
     const directory = args[args.indexOf('--download-directory') + 1];
     downloadDirectories.push(directory);
@@ -328,7 +451,8 @@ test('a confirmed WinGet download failure cleans its staging directory and safel
   const terminalSteps = steps.filter(step => step.state !== 'running');
   assert.deepEqual(terminalSteps.map(step => [step.label, step.state]), [
     ['检查并准备本机 WinGet 包管理器', 'succeeded'],
-    ['核对本机安装状态与软件包版本', 'succeeded'],
+    ['复核“QQ”当前官方软件包身份', 'succeeded'],
+        ['核对本机安装状态与软件包版本', 'succeeded'],
     ['下载并校验 QQ 9.9.9', 'failed'],
     ['下载失败，正在安全重试 QQ 9.9.9', 'succeeded'],
   ]);
@@ -468,7 +592,7 @@ test('full access repairs a missing WinGet client once, revalidates the source, 
       if (args[0] === 'list') return installed
         ? { code: 0, output: 'Bilibili.Bilibili 1.0' }
         : { code: 0x8a150014, output: '' };
-      if (args[0] === 'search') return { code: 0, output: '哔哩哔哩 Bilibili.Bilibili 1.0' };
+      if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('哔哩哔哩', 'Bilibili.Bilibili', '1.0') };
       if (args[0] === 'install') { installed = true; return { code: 0, output: '' }; }
       assert.fail('Unexpected WinGet command: ' + args.join(' '));
     },
@@ -597,10 +721,10 @@ test('Windows inventory deduplicates Unicode names, reads local versions offline
   const port = createLocalDevicePort({ platform: 'win32', runWinget: async () => assert.fail('Local reads must not contact WinGet'),
     readWindows: async (kind, receivedSignal) => { assert.equal(kind, 'inventory'); assert.equal(receivedSignal, signal); return entries; } });
   assert.deepEqual(new Set(await port.applications(signal)), new Set(['QQ', '中文 工具']));
-  assert.deepEqual(await port.inspect('Tencent.QQ', signal), { installed: '9.8', available: null });
+  assert.deepEqual(await port.inspect('Tencent.QQ.NT', signal), { installed: '9.8', available: null });
   assert.deepEqual(await port.inspect('Google.Chrome', signal), { installed: null, available: null });
   entries.push({ name: 'QQ', version: '9.9' });
-  await assert.rejects(port.inspect('Tencent.QQ', signal), /LOCAL_VERSION_UNCONFIRMED/);
+  await assert.rejects(port.inspect('Tencent.QQ.NT', signal), /LOCAL_VERSION_UNCONFIRMED/);
   for (const readWindows of [async () => null, async () => [{ name: 48 }], async () => { throw new Error('private-detail'); }]) {
     const failed = createLocalDevicePort({ platform: 'win32', readWindows });
     const result = await app.runDeviceTurn(select('我电脑上装了哪些软件'), { runId: 'inventory-error', port: failed, signal, binding: local });
@@ -622,8 +746,7 @@ test('WinGet only downloads into a verified redirected desktop and never falls b
     commands.push(args[0]);
     if (args[0] === 'source') return { code: 0, output: JSON.stringify({ Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
       Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe' }) };
-    assert.equal(args[args.indexOf('--id') + 1], 'Tencent.QQ');
-    if (args[0] === 'search') return { code: 0, output: 'QQ Tencent.QQ 9.9.9' };
+    if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('QQ', 'Tencent.QQ.NT', '9.9.9') };
     assert.equal(args[0], 'download');
     const folder = args[args.indexOf('--download-directory') + 1];
     await writeFile(path.join(folder, 'QQ.exe'), bytes);
@@ -631,12 +754,12 @@ test('WinGet only downloads into a verified redirected desktop and never falls b
   } });
   const request = select('帮我下载 QQ 的安装程序包，放到桌面。');
   const response = await app.runDeviceTurn(request, { port, signal, binding: local, runId: 'desktop-download' });
-  assert.deepEqual(commands, ['source', 'search', 'source', 'download']);
+  assert.deepEqual(commands, ['source', 'search', 'source', 'search', 'source', 'download']);
   const [file] = response.downloadedFiles;
   assert.equal(path.dirname(path.dirname(file.path)), path.join(desktop, 'SANMAO.AI'));
   assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
   for (destination of ['', '../wherever', path.parse(desktop).root, '\\\\host\\share', path.join(data, 'absent'), file.path]) {
-    await assert.rejects(port.download('Tencent.QQ', '9.9.9', signal, 'desktop'));
+    await assert.rejects(port.download('Tencent.QQ.NT', '9.9.9', signal, 'desktop'));
   }
   assert.equal(commands.filter(command => command === 'download').length, 1);
 });

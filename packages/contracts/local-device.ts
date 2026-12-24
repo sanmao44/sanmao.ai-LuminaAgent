@@ -24,6 +24,9 @@ export type LocalPackageDownload = {
   /** Cleanup outcome for an unambiguous failed transfer in its fresh staging directory. */
   cleanup?: 'removed' | 'failed';
 };
+export type LocalInstallerReceipt = { path: string; size: number; sha256: string };
+export type LocalInstallerDownloader = (packageId: string, version: string, directory: string, signal: AbortSignal) => Promise<LocalInstallerReceipt>;
+
 export type LocalDevicePort = {
   disk(drive: string | undefined, signal: AbortSignal): Promise<{ root: string; available: number; free: number; total: number }>;
   applications(signal: AbortSignal): Promise<string[]>;

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "latestVersion": "0.7.114",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.114",
+  "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.114/SANMAO.AI-0.7.114.zip",
+  "mirrorUrls": [
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.114/SANMAO.AI-0.7.114.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.114/SANMAO.AI-0.7.114.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.114/SANMAO.AI-0.7.114.zip"
+  ],
+  "sha256": "ad3b1190313d09bd5902b51a86867d3e49cba8520c0559a5f87a3c3fd0bfbe81",
+  "notes": [
+    "修复跨平台 CI 对 Linux 桌面会话、归档可执行权限和 Windows 超时恢复的误判，提升发布检查稳定性。",
+    "新增 Agent 规划模式、计划确认和项目任务续跑，改进执行计划、权限控制与工具结果交接。",
+    "增强 Agent 长任务执行与恢复，降低模型故障、进程重启和中断后状态丢失或重复执行的风险。",
+    "新增项目文件树与受控终端，支持 Python、Go、Rust、Java 和 .NET 项目工具链按需准备。",
+    "增强图片参考、多图生成与编辑、扩图和图层工作流，改进任务结果恢复与素材管理。",
+    "改进超级画布、音频隔离与音色选择、65535 图片服务和定价信息。",
+    "加固 Windows 运行时交接、LAN 访问配置、Agent 状态展示和服务重启反馈。",
+    "细化全局悬停提示的显示与交互行为。"
+  ]
+}

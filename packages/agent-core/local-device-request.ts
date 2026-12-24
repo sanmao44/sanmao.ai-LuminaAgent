@@ -4,7 +4,7 @@ import type { LocalDeviceRequest, LocalDownloadDestination } from '../contracts/
 const packages = [
   ['Bilibili.Bilibili', '哔哩哔哩', 'bilibili', 'b站'],
   ['Tencent.WeChat', '微信', 'wechat'],
-  ['Tencent.QQ', 'QQ'],
+  ['Tencent.QQ.NT', 'QQ'],
   ['Microsoft.VisualStudioCode', 'Visual Studio Code', 'vscode', 'vs code'],
   ['7zip.7zip', '7-Zip', '7zip'],
   ['VideoLAN.VLC', 'VLC', 'vlc media player'],

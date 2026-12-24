@@ -10312,11 +10312,17 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
     applications: async () => { actions.push('inventory'); return ['private-app-name', '应用二']; },
     resolvePackage: async query => {
       actions.push('resolve:' + query);
-      return { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
+      const currentPackages = {
+        QQ: { packageId: 'Tencent.QQ.NT', name: 'QQ' },
+        微信: { packageId: 'Tencent.WeChat', name: '微信' },
+        'Google Chrome': { packageId: 'Google.Chrome', name: 'Google Chrome' },
+        哔哩哔哩: { packageId: 'Bilibili.Bilibili', name: '哔哩哔哩' },
+      };
+      return { matches: [currentPackages[query] || { packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
     },
-    inspect: async (id, _signal, purpose) => { actions.push(id); if (id === 'Tencent.QQ') assert.equal(purpose, 'download'); return { installed: null, available: '1.0' }; },
+    inspect: async (id, _signal, purpose) => { actions.push(id); if (id === 'Tencent.QQ.NT') assert.equal(purpose, 'download'); return { installed: null, available: '1.0' }; },
     download: async (id, version, _signal, destination) => {
-      if (id === 'Tencent.QQ') assert.equal(destination, 'desktop');
+      if (id === 'Tencent.QQ.NT') assert.equal(destination, 'desktop');
       actions.push('download:' + id);
       const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
       return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
@@ -10395,8 +10401,9 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
     ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
     assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
   }
-  assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'Tencent.QQ', 'download:Tencent.QQ', 'Tencent.WeChat', 'download:Tencent.WeChat',
-    'Google.Chrome', 'download:Google.Chrome', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
+  assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'resolve:QQ', 'Tencent.QQ.NT', 'download:Tencent.QQ.NT',
+    'resolve:微信', 'Tencent.WeChat', 'download:Tencent.WeChat', 'resolve:Google Chrome', 'Google.Chrome', 'download:Google.Chrome',
+    'resolve:哔哩哔哩', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
 });
 

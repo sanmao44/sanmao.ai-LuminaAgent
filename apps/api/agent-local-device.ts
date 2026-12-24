@@ -157,12 +157,31 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
     const { action } = request;
     let packageId: string;
     let name: string | undefined;
+    let packageQuery: string | undefined;
     if ('packageQuery' in request) {
       if (toolApprovalPolicy(packageSearch.id) === 'block' || !options.port.resolvePackage) {
         return incomplete('软件包发现能力不可用或已停用，未继续安装或下载。');
       }
-      const lookup = await step(options, packageSearch, '在已核验的 WinGet 源中查找“' + request.packageQuery + '”',
-        () => options.port.resolvePackage!(request.packageQuery, options.signal));
+      packageQuery = request.packageQuery;
+      packageId = '';
+    } else {
+      packageId = request.packageId;
+      name = localPackageName(packageId);
+    }
+    if (!packageId && packageQuery === undefined || !name && packageQuery === undefined
+      || action === 'install' && toolApprovalPolicy(installTool.id) === 'block'
+      || action === 'download' && toolApprovalPolicy(downloadTool.id) === 'block') {
+      return incomplete(action === 'download' ? '本机下载策略不允许此次操作，未下载。' : '本机安装策略不允许此次操作，未执行安装。');
+    }
+    if (toolApprovalPolicy(inspect.id) === 'block') return incomplete('本机软件版本检查已停用，未执行操作。');
+    if (options.approvalPolicy === 'full' && options.port.preparePackageManager) {
+      const tool = action === 'install' ? installTool : downloadTool;
+      await step(options, tool, '检查并准备本机 WinGet 包管理器', () => options.port.preparePackageManager!(options.signal));
+    }
+    if (packageQuery !== undefined) {
+      const query = packageQuery;
+      const lookup = await step(options, packageSearch, '在已核验的 WinGet 源中查找“' + query + '”',
+        () => options.port.resolvePackage!(query, options.signal));
       if (!lookup || typeof lookup.complete !== 'boolean' || !Array.isArray(lookup.matches) || lookup.matches.length > 50
         || lookup.matches.some(candidate => !validLocalPackageId(candidate?.packageId) || !validLocalPackageDisplayName(candidate?.name))) {
         return incomplete('WinGet 返回的软件包身份信息不完整，无法安全核对；未执行安装或下载。');
@@ -177,18 +196,27 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       }
       packageId = candidates[0].packageId;
       name = candidates[0].name;
-    } else {
-      packageId = request.packageId;
-      name = localPackageName(packageId);
-    }
-    if (!validLocalPackageId(packageId) || !name || action === 'install' && toolApprovalPolicy(installTool.id) === 'block'
-      || action === 'download' && toolApprovalPolicy(downloadTool.id) === 'block') {
-      return incomplete(action === 'download' ? '本机下载策略不允许此次操作，未下载。' : '本机安装策略不允许此次操作，未执行安装。');
-    }
-    if (toolApprovalPolicy(inspect.id) === 'block') return incomplete('本机软件版本检查已停用，未执行操作。');
-    if (options.approvalPolicy === 'full' && options.port.preparePackageManager) {
-      const tool = action === 'install' ? installTool : downloadTool;
-      await step(options, tool, '检查并准备本机 WinGet 包管理器', () => options.port.preparePackageManager!(options.signal));
+    } else if (action !== 'inspect' && name && options.port.resolvePackage
+      && toolApprovalPolicy(packageSearch.id) !== 'block') {
+      // Curated IDs can become stale while their public product name remains stable.
+      // Rebind them to one exact, current official-source name before install/download.
+      const currentName = name;
+      const pinnedId = packageId;
+      const lookup = await step(options, packageSearch, '复核“' + currentName + '”当前官方软件包身份',
+        () => options.port.resolvePackage!(currentName, options.signal));
+      if (!lookup || typeof lookup.complete !== 'boolean' || !Array.isArray(lookup.matches) || lookup.matches.length > 50
+        || lookup.matches.some(candidate => !validLocalPackageId(candidate?.packageId) || !validLocalPackageDisplayName(candidate?.name))) {
+        return incomplete('WinGet 返回的软件包身份信息不完整，无法安全核对；未执行安装或下载。');
+      }
+      if (!lookup.complete) return incomplete('WinGet 搜索结果达到安全上限，无法确认唯一软件包；未执行安装或下载。');
+      if (lookup.matches.length === 1) {
+        packageId = lookup.matches[0].packageId;
+        name = lookup.matches[0].name;
+      } else if (lookup.matches.length > 1) {
+        const pinned = lookup.matches.find(candidate => candidate.packageId.toLowerCase() === pinnedId.toLowerCase());
+        if (pinned) name = pinned.name;
+        else return incomplete('官方 WinGet 源返回多个可能的软件包，无法核对原产品身份；未执行安装或下载。');
+      }
     }
     const { installed, available } = await inspectPackage(options, packageId, action);
     if (action !== 'download' && installed) return { ok: true, message: '已核实本机已安装 ' + name + ' ' + installed + '，没有重复安装或升级。' };
