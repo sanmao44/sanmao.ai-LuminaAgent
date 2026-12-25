@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "latestVersion": "0.7.115",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.115",
+  "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.115/SANMAO.AI-0.7.115.zip",
+  "mirrorUrls": [
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.115/SANMAO.AI-0.7.115.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.115/SANMAO.AI-0.7.115.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.115/SANMAO.AI-0.7.115.zip"
+  ],
+  "sha256": "ee0be2bf9045a6e518bb92bc1c5fe0d70a586c73c15462912e9d53e14f82999c",
+  "notes": [
+    "新增 AgentRun 专属 Git worktree，复杂代码任务可在隔离分支执行、检查并安全应用变更，避免污染主工作区。",
+    "改进 Agent 请求分类、工具选择与失败恢复，让普通问题减少无关工具探测，并依据已确认回执继续任务。",
+    "增强更新包断点续传与完整性校验，提升下载中断后的恢复能力。",
+    "加固画布媒体归档和任务恢复，减少素材交接与本地保存失败造成的丢失。"
+  ]
+}

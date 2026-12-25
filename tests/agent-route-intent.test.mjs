@@ -11195,6 +11195,28 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
     projectDirectory: root,
   });
 
+  // On Windows without PSEC the real sandbox must reject even the initial inspection.
+  if (process.platform === 'win32' && process.env.SANMAO_RUN_SANDBOX_INTEGRATION !== '1') {
+    const { probe } = await import('@microsoft/mxc-sdk/v1');
+    const capability = await probe({
+      containment: { type: 'process' }, command: 'cmd.exe /c echo ok',
+      workingDirectory: root, filesystem: { readonlyPaths: [root] },
+    });
+    if (capability.error === 'Windows ProcessContainer is unavailable: PSEC is not enabled') {
+      assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND]);
+      assert.equal(result.commandSteps.length, 1);
+      const [step] = result.commandSteps;
+      assert.equal(step.started, false);
+      assert.equal(step.state, 'failed');
+      assert.match(step.error, /SANDBOX_UNAVAILABLE/u);
+      assert.equal(result.resultState, 'partial');
+      assert.equal(result.verificationGap, 'unconfirmed');
+      assert.match(result.message, /任务未完成/u);
+      assert.equal(existsSync(path.join(root, 'tools/tiny-tool')), false);
+      t.diagnostic('PSEC unavailable: verified fail-closed behavior, not successful execution');
+      return;
+    }
+  }
   assert.equal(result.message, '工具已写入项目目录并通过启动检查。', JSON.stringify({ result, actualCommands }));
   assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND, command]);
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n');
