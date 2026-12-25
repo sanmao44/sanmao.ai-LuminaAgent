@@ -7,8 +7,6 @@ import {
 import type { ImageCreationSettings } from "../creation/settings";
 import {
   MAX_IMAGE_REFERENCES,
-  type CanvasImageIntentPreview,
-  type CanvasImageIntentPreviewRequest,
   type ImageRequestMode,
   type ImageRequestOperation,
 } from "@/packages/contracts/creative";
@@ -26,46 +24,56 @@ export function canvasImageRequestCapabilities(
 
 export type CanvasImageIntentSubmission = {
   operation: ImageRequestOperation;
-  intentPreview?: CanvasImageIntentPreview;
 };
+
+function availableImageModels(models?: readonly RegistryModel[]) {
+  return (models || []).filter((model) => model.enabled !== false && model.published !== false);
+}
+
+export function resolveCanvasImageRequestOperation(input: {
+  requestMode: ImageRequestMode;
+  imageReferenceCount: number;
+  hasMask: boolean;
+  modelId?: string;
+  models?: readonly RegistryModel[];
+}): ImageRequestOperation {
+  if (input.requestMode !== "auto") return input.requestMode;
+  if (input.hasMask) return "edit";
+  if (input.imageReferenceCount < 1) return "generate";
+  if (input.imageReferenceCount > 1) return "reference-generate";
+
+  const selectedModelId = String(input.modelId || "").trim();
+  const selectedModel = selectedModelId && selectedModelId !== "auto"
+    ? input.models?.find((model) => model.id === selectedModelId)
+    : undefined;
+  if (selectedModel) {
+    return modelSupportsCapabilityRequirements(selectedModel, ["edit"])
+      ? "edit"
+      : "reference-generate";
+  }
+
+  return availableImageModels(input.models).some((model) =>
+    modelSupportsCapabilityRequirements(model, ["edit"]),
+  ) ? "edit" : "reference-generate";
+}
 
 export async function resolveCanvasImageIntentForSubmit(input: {
   requestMode: ImageRequestMode;
-  prompt: string;
   imageReferenceCount: number;
   hasMask: boolean;
   modelId: string;
   models?: readonly RegistryModel[];
-  preview: (
-    request: CanvasImageIntentPreviewRequest,
-    signal?: AbortSignal,
-  ) => Promise<CanvasImageIntentPreview>;
-  signal?: AbortSignal;
 }): Promise<CanvasImageIntentSubmission> {
-  let operation: ImageRequestOperation;
-  let intentPreview: CanvasImageIntentPreview | undefined;
-
-  if (input.requestMode !== "auto") {
-    operation = input.requestMode;
-  } else if (input.hasMask) {
-    operation = "edit";
-  } else if (!input.imageReferenceCount) {
-    operation = "generate";
-  } else {
-    intentPreview = await input.preview({
-      prompt: input.prompt,
-      imageReferenceCount: input.imageReferenceCount,
-      hasMask: false,
-    }, input.signal);
-    operation = intentPreview.operation;
+  const selectedModelId = input.modelId.trim();
+  const selectedModel = selectedModelId && selectedModelId !== "auto"
+    ? input.models?.find((model) => model.id === selectedModelId)
+    : undefined;
+  if (selectedModelId && selectedModelId !== "auto" && input.models && !selectedModel) {
+    throw new Error("当前选择的图片模型已不可用，请切换到自动或重新选择模型。");
   }
 
-  const selectedModelId = input.modelId.trim();
-  if (selectedModelId && selectedModelId !== "auto" && input.models) {
-    const selectedModel = input.models.find((model) => model.id === selectedModelId);
-    if (!selectedModel) {
-      throw new Error("当前选择的图片模型已不可用，请切换到自动或重新选择模型。");
-    }
+  const operation = resolveCanvasImageRequestOperation(input);
+  if (selectedModel) {
     const requiredCapabilities = canvasImageRequestCapabilities(operation, input.imageReferenceCount);
     if (!modelSupportsCapabilityRequirements(selectedModel, requiredCapabilities)) {
       const operationLabel = operation === "edit"
@@ -77,15 +85,12 @@ export async function resolveCanvasImageIntentForSubmit(input: {
         capability === "generate" ? "生图" : capability === "edit" ? "改图" : "参考图",
       );
       throw new Error(
-        `JEV 判定本次为${operationLabel}，但所选模型「${selectedModel.displayName}」缺少${capabilityLabels.join("、")}能力。请切换到自动或支持该操作的模型。`,
+        `当前节点操作为${operationLabel}，但所选模型「${selectedModel.displayName}」缺少${capabilityLabels.join("、")}能力。请切换到自动或支持该操作的模型。`,
       );
     }
   }
 
-  return {
-    operation,
-    ...(intentPreview ? { intentPreview } : {}),
-  };
+  return { operation };
 }
 
 export type CanvasImageReferenceRequest =
@@ -210,15 +215,33 @@ export function prepareCanvasImageReferenceRequest(input: {
 }
 
 export function canvasImageRequestOperation(
-  params: Pick<ImageCreationSettings, "mask">,
-  options: { useCurrentImageAsReference?: boolean } = {},
+  params: Partial<Pick<ImageCreationSettings, "mask" | "model">>,
+  options: {
+    requestMode?: ImageRequestMode;
+    useCurrentImageAsReference?: boolean;
+    imageReferenceCount?: number;
+    models?: readonly RegistryModel[];
+  } = {},
 ): ImageRequestMode {
-  return params.mask && options.useCurrentImageAsReference !== false ? "edit" : "auto";
+  const requestMode = options.requestMode || "auto";
+  if (requestMode !== "auto") return requestMode;
+  const hasMask = Boolean(params.mask && options.useCurrentImageAsReference !== false);
+  if (hasMask) return "edit";
+  if (options.imageReferenceCount === undefined) return "auto";
+  return resolveCanvasImageRequestOperation({
+    requestMode,
+    imageReferenceCount: options.imageReferenceCount,
+    hasMask,
+    modelId: params.model,
+    models: options.models,
+  });
 }
 
 export function canvasCurrentImageReferenceDefault(
   preference: boolean | undefined,
   hasLocalEditMask: boolean,
+  hasCurrentImage = false,
 ) {
-  return preference ?? hasLocalEditMask;
+  if (preference !== undefined) return preference;
+  return hasLocalEditMask || hasCurrentImage;
 }

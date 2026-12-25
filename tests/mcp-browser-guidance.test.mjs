@@ -105,13 +105,14 @@ test('系统提示里的浏览器约定要写清 ref 的取法', () => {
   assert.match(guide, /重新/, '每次操作后 ref 会换，要重新取快照');
 });
 
-test('Tabbit 提示按 CLI 生命周期创建任务并为新程序生成独立 requestId', () => {
+test('Tabbit 提示遵循已安装 CLI 生命周期并为新程序生成独立 requestId', () => {
   assert.match(TABBIT_BROWSER_TOOL_GUIDE, /明确的新网址.*直接调用 nodejs/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /已有标签页时，先用 create/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /已有标签页时，先用 diagnose/);
   assert.match(TABBIT_BROWSER_TOOL_GUIDE, /task 名称（允许空格）/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /diagnose 只检查运行状态，不创建 task/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /Tabbit 会自动创建任务/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /当前 CLI 不支持 create、tabs、resource 命令/);
   assert.match(TABBIT_BROWSER_TOOL_GUIDE, /每个新的 nodejs 程序必须使用新的 requestId/);
-  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /Unknown task name.*先用 create/);
+  assert.match(TABBIT_BROWSER_TOOL_GUIDE, /Unknown task name.*先用 resume/);
 });
 
 test('浏览器循环不会把“现在继续提交评论”当成最终回复', () => {

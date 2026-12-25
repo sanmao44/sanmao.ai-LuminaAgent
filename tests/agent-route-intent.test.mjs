@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,10 +15,14 @@ const realBrowserGuidance = requireTs('./mcp/browser-guidance');
 const realApproval = requireTs('./agent/approval');
 const filesystemEdit = requireTs('./mcp/filesystem-edit');
 const filesystemPolicy = requireTs('./mcp/filesystem-policy');
+const filesystemRoots = requireTs('./mcp/filesystem-roots');
 const { createProjectTypecheckPort } = requireTs('./agent/project-typecheck');
 const { createProjectCommandPort } = requireTs('./agent/project-command');
 const { createProjectTerminalPort } = requireTs('./agent/project-terminal');
 const { createProjectTerminalSandboxRunner } = requireTs('./agent/project-terminal-sandbox');
+const { createAgentProjectFilesystemPort } = requireTs('./agent/project-filesystem');
+const { PROJECT_OBSERVATION_COMMAND } = requireTs('./agent/project-observation-command');
+const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_PIP_RESTORE_OPTIONS } = requireTs('../packages/contracts/project-terminal');
 const { createProviderCoordinator } = requireTs('../packages/model-runtime/provider-coordinator');
 const { createAgentModelInvoker } = requireTs('../packages/model-runtime/agent-invoker');
 const realApplicationContract = requireTs('../apps/api/agent-application-contract');
@@ -193,7 +198,10 @@ function harness(options = {}) {
             getRuntimeImageModelForCapability: storeApi.getRuntimeImageModelForCapability,
             getRuntimeModel: async (id, kind) => kind === 'image' ? storeApi.getRuntimeModel(id, kind) : options.noChatModel ? null : storeApi.getRuntimeModel(id, kind),
             getRuntimeIntentClassifierModel: options.intentClassifierRuntime ? async () => options.intentClassifierRuntime : async () => null,
-            getRuntimeModelCandidates: async () => options.noChatModel ? [] : options.chatRuntimeCandidates || [runtime],
+            getRuntimeModelCandidates: async (modelId) => options.noChatModel ? []
+              : modelId === 'auto' && options.autoChatRuntimeCandidates
+                ? options.autoChatRuntimeCandidates
+                : options.chatRuntimeCandidates || [runtime],
             filterModelsByActiveProviders: (models) => models,
             getProviderPreset: () => ({ label: 'Test' }),
           },
@@ -243,6 +251,7 @@ function harness(options = {}) {
             runMcpManageAction: mcpAdminApi.runMcpManageAction,
             isMcpRuntimeAction: () => false,
             runMcpRuntimeAction: async () => ({ ok: false }),
+            prepareAgentDesktopRuntime: options.prepareAgentDesktopRuntime || (async () => ({ state: 'ready', installedNow: false, catalogId: 'windows-mcp' })),
             discoverMcpForRequest: mcpDiscoveryApi.discoverMcpForRequest,
           },
           browser: {
@@ -255,6 +264,11 @@ function harness(options = {}) {
             },
           },
           filesystem: {
+            projectFiles: options.projectFilesystemPort || createAgentProjectFilesystemPort({
+              listAuthorizedRoots: filesystemRootsApi.listFilesystemRoots,
+              listAuthorizedWriteRoots: filesystemRootsApi.listFilesystemWriteRoots,
+              dataDir: options.projectFilesystemDataDir || path.join(os.tmpdir(), 'sanmao-agent-project-filesystem-test-data'),
+            }),
             persistImageBuffer: async () => null,
             importLocalImage: async () => null,
             isLocalImageRead: () => false,
@@ -489,6 +503,7 @@ function harness(options = {}) {
     '@/lib/mcp/filesystem-roots': {
       listFilesystemRoots: () => testFilesystemRoots,
       listFilesystemWriteRoots: () => options.filesystemWriteRoots ?? testFilesystemRoots,
+      describeAuthorizedFilesystemPath: filesystemRoots.describeAuthorizedFilesystemPath,
     },
     '@/lib/mcp/admin': {
       runMcpManageAction: async (...args) => {
@@ -594,6 +609,7 @@ test('Agent compacts oversized plain-text history through a real observed model 
 });
 test('unsupported model image input returns actionable first-party copy without leaking the local diagnostic', async () => {
   const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
     describeProviderFailure: () => { throw new Error('known local input failures do not use the provider diagnostic formatter'); },
     reply: () => { throw Object.assign(new Error('private request material and adapter diagnostics'), {
       providerFailureKind: 'input', providerResponse: false, providerInputErrorCode: 'image_input_unsupported',
@@ -630,6 +646,50 @@ test('provider failures cannot opt into the trusted model input public error cha
   assert.equal(output.body.error, 'sanitized provider failure');
   assert.equal(output.body.errorCode, undefined);
   assert.doesNotMatch(JSON.stringify(output), /private upstream body/);
+});
+
+test('PS2AE 主对话和画布助手只提供内置工具入口，不调用模型、网络或桌面', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-ps2ae-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ noChatModel: true, skillDataDir });
+  const skillId = 'builtin-ps2ae';
+  const speak = (content, options) => h.post([{ role: 'user', content }], options);
+  for (const surface of [{}, { source: 'canvas', executionMode: 'agent-dock' }]) {
+    for (const result of [await speak('/ps2ae', surface), await speak('整理这批文件', { ...surface, skillId })]) {
+      assert.equal(result.ok, true);
+      assert.equal(result.skills[0].id, skillId);
+      assert.match(result.message, /\]\(\/ps2ae\)/);
+      assert.equal(result.files.length, 0);
+    }
+  }
+  realSkills.setSkillEnabled(skillId, false, { dataDir: skillDataDir });
+  assert.match((await speak('/ps2ae', {})).message, /技能未启用/);
+  assert.equal(realSkills.readSkill(skillId, { dataDir: skillDataDir }).useCount, 4);
+  assert.equal(h.modelCalls.length + h.externalRouteClassifierCalls.length + h.candidateCalls.length, 0);
+  assert.equal(h.searchCalls.length + h.runtimeLoads.length + h.discoveryCalls.length, 0);
+});
+
+test('PS2AE 普通 PSD 附件与未注册指令不抢占主对话、画布助手或其他技能', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-ps2ae-attachment-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ skillDataDir, reply: () => ({ content: '普通对话回复。' }) });
+  const summary = 'PSD 只读结构摘要：300 × 160 px，RGB，8 位/通道，3 通道。';
+  const name = '设计稿.psd';
+  const attachments = [
+    { references: [{ id: 'ref', name, kind: 'text', text: summary, mimeType: 'text/plain' }] },
+    { files: [{ id: 'file', name, content: summary, encoding: 'utf8', mimeType: 'text/plain' }] },
+  ];
+  for (const [index, attachment] of attachments.entries()) {
+    const surface = index ? { source: 'canvas', executionMode: 'agent-dock' } : {};
+    for (const content of ['帮我把 PSD 图层整理给 AE 做动画', '/future-psd 获取图层名']) {
+      const output = await h.post([{ role: 'user', content, ...attachment }], { ...surface, intentText: content });
+      assert.equal(output.message, '普通对话回复。');
+      assert.ok(JSON.stringify(h.modelCalls.at(-1)?.payload).includes('只读结构摘要'));
+    }
+    const docs = await h.post([{ role: 'user', content: '/sanmao-docs', ...attachment }], surface);
+    assert.equal(docs.skills[0].id, 'builtin-sanmao-docs');
+  }
+  assert.equal(realSkills.readSkill('builtin-ps2ae', { dataDir: skillDataDir }).useCount, 0);
 });
 
 test('SANMAO.AI 平台指南在两个入口实读资料，跳过模型、联网、MCP 路由', async (t) => {
@@ -821,7 +881,30 @@ test('successful searches return provider links as source records without copyin
   assert.equal(result.webSearch.resultCount, 2);
   assert.equal(result.verificationGap, undefined);
   assert.deepEqual(result.webSearch.sourceLinks, [safe]);
+  const searchStep = result.commandSteps.find((step) => step.kind === 'tool' && step.executor === 'web_search');
+  assert.equal(searchStep.state, 'succeeded');
+  assert.match(searchStep.resultSummary, /获得 2 条来源；结果已回传 Agent/u);
+  assert.doesNotMatch(JSON.stringify(searchStep), /最新公告|body-fixture|summary-fixture/u);
   assert.equal(agent.runtimeLoads.length, 0);
+});
+
+test('auto mode sends explicit news feed requests to the configured search adapter', async () => {
+  const source = { title: '今日 AI 界新闻', url: 'https://example.test/ai-news', snippet: '今日 AI 界新闻测试结果。' };
+  const agent = harness({
+    searchWeb: async (query) => ({ provider: 'test-search', query, intent: { entities: [] }, resultCount: 1, status: 'SEARCH_SUCCESS', results: [source] }),
+    reply: (payload) => {
+      assert.ok(payload.messages.some((message) => message.content?.includes(source.url)));
+      return { content: `今日 AI 新闻：${source.snippet} 来源：${source.url}` };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '推送今日AI界新闻。' }], { webMode: 'auto' });
+
+  assert.equal(agent.searchCalls.length, 1);
+  assert.equal(agent.searchCalls[0][0], '推送今日AI界新闻。');
+  assert.equal(agent.externalRouteClassifierCalls.length, 0);
+  assert.equal(result.webSearchDecision.status, 'searched');
+  assert.equal(result.webSearch.sourceLinks[0].url, source.url);
+  assert.doesNotMatch(result.message, /无法联网|无法连接实时互联网/u);
 });
 
 test('research and PPT delivery share one turn and use only successful sources', async () => {
@@ -872,6 +955,9 @@ test('required search without results settles as unverified in JSON and SSE with
     assert.equal(result.webSearchDecision.status, 'failed');
     assert.match(result.webSearchDecision.reason, /超时/u);
     assert.doesNotMatch(JSON.stringify(result), /private-fixture-diagnostic/u);
+    const searchStep = result.commandSteps.find((step) => step.kind === 'tool' && step.executor === 'web_search');
+    assert.equal(searchStep.state, 'failed');
+    assert.match(searchStep.resultSummary, /超时/u);
     assert.equal(agent.searchCalls.length, 1);
     assert.equal(agent.modelCalls.length, 0);
     assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
@@ -1100,6 +1186,7 @@ test('cinematic director passes custom requirements to a vision-capable model wi
     model: { id: 'vision-chat', rawId: 'vision-chat-1', displayName: 'Vision Chat', capabilities: ['chat', 'vision'], kind: 'chat' },
   };
   const agent = harness({
+    chatRuntimeCandidates: [visionRuntime],
     availableModels: [{ id: visionRuntime.model.id, kind: 'chat', enabled: true, published: true, capabilities: ['vision'], providerId: visionProvider.id }],
     availableProviders: [visionProvider],
     runtimeForModel: (id) => id === visionRuntime.model.id ? visionRuntime : undefined,
@@ -1118,6 +1205,143 @@ test('cinematic director passes custom requirements to a vision-capable model wi
   assert.equal(Array.isArray(userMessage.content), true);
   assert.match(userMessage.content[0].text, /镜头更快，保留产品 Logo/);
   assert.equal(userMessage.content[1].type, 'image_url');
+});
+
+test('image-based text answers switch from a selected non-vision model to an available vision model', async () => {
+  const visionProvider = { id: 'vision-provider', name: 'Vision', platform: 'openai', enabled: true };
+  const visionRuntime = {
+    provider: visionProvider,
+    model: { id: 'vision-chat', rawId: 'vision-chat-1', displayName: 'Vision Chat', capabilities: ['chat', 'vision'], kind: 'chat' },
+  };
+  const agent = harness({
+    autoChatRuntimeCandidates: [visionRuntime],
+    reply: () => ({ content: '图中是一辆小米汽车。' }),
+  });
+  const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [
+    { id: 'xiaomi-car', kind: 'image', name: '小米汽车.png', url: 'https://assets.test/xiaomi-car.png' },
+  ] }], { model: 'test-chat' });
+
+  assert.equal(agent.modelCalls[0].model, 'vision-chat-1');
+  assert.equal(agent.modelCalls[0].payload.messages.some((message) => message.role === 'user'
+    && Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url')), true);
+  assert.match(result.message, /小米汽车/);
+  assert.equal(result.model, 'Vision Chat');
+});
+
+test('a manually selected free Agnes vision model falls back after an image timeout', async () => {
+  const agnesProvider = { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true };
+  const primary = {
+    provider: agnesProvider,
+    model: { id: 'agnes-3.0-flash', rawId: 'agnes-3.0-flash', displayName: 'Agnes 3.0 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: agnesProvider,
+    model: { id: 'agnes-2.5-flash', rawId: 'agnes-2.5-flash', displayName: 'Agnes 2.5 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const paidFallback = {
+    provider: { id: 'paid-vision-provider', name: 'Paid vision', platform: 'openai', enabled: true },
+    model: { id: 'paid-vision', rawId: 'paid-vision', displayName: 'Paid Vision', kind: 'chat', billing: 'paid', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, paidFallback, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-3.0-flash') {
+        throw Object.assign(new Error('provider response timed out'), {
+          name: 'TimeoutError',
+          providerFailureKind: 'timeout',
+          providerPossiblyAccepted: true,
+        });
+      }
+      return { content: '图中有两个人物和一座城市街景。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-3.0-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-3.0-flash', 'agnes-2.5-flash']);
+  assert.equal(agent.modelTimeouts[0].timeoutMs, 180_000);
+  assert.equal(result.model, 'Agnes 2.5 Flash');
+  assert.match(result.message, /城市街景/u);
+});
+
+test('a manually selected free Agnes vision model falls back when image relay input is rejected', async () => {
+  const primary = {
+    provider: { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true },
+    model: { id: 'agnes-2.5-flash', rawId: 'agnes-2.5-flash', displayName: 'Agnes 2.5 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: { id: 'fallback-provider', name: 'Free vision', platform: 'openai', enabled: true },
+    model: { id: 'free-vision', rawId: 'free-vision', displayName: 'Free Vision', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-2.5-flash') {
+        throw Object.assign(new Error('Public image relay is unavailable'), {
+          providerFailureKind: 'input',
+          providerResponse: false,
+        });
+      }
+      return { content: '备用视觉模型已识别出图片中的人物和街景。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-2.5-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-2.5-flash', 'free-vision']);
+  assert.equal(result.model, 'Free Vision');
+  assert.match(result.message, /备用视觉模型/u);
+});
+
+test('a manually selected free Agnes vision model fails over after the provider rejects the image URL', async () => {
+  const primary = {
+    provider: { id: 'agnes-provider', name: 'Agnes', platform: 'agnes', enabled: true },
+    model: { id: 'agnes-3.0-flash', rawId: 'agnes-3.0-flash', displayName: 'Agnes 3.0 Flash', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const freeFallback = {
+    provider: { id: 'fallback-provider', name: 'Free vision', platform: 'openai', enabled: true },
+    model: { id: 'free-vision', rawId: 'free-vision', displayName: 'Free Vision', kind: 'chat', billing: 'free', capabilities: ['chat', 'vision'] },
+  };
+  const paidFallback = {
+    provider: { id: 'paid-vision-provider', name: 'Paid vision', platform: 'openai', enabled: true },
+    model: { id: 'paid-vision', rawId: 'paid-vision', displayName: 'Paid Vision', kind: 'chat', billing: 'paid', capabilities: ['chat', 'vision'] },
+  };
+  const agent = harness({
+    chatRuntimeCandidates: [primary],
+    autoChatRuntimeCandidates: [primary, paidFallback, freeFallback],
+    reply: (_payload, _attempt, model) => {
+      if (model === 'agnes-3.0-flash') {
+        throw Object.assign(new Error('Agnes rejected the relayed image URL'), {
+          providerFailureKind: 'http',
+          providerResponse: true,
+          providerStatus: 422,
+        });
+      }
+      return { content: '备用视觉模型已识别图片内容。' };
+    },
+  });
+  const result = await agent.post([{ role: 'user', content: '描述这张图', references: [
+    { id: 'image-1', kind: 'image', name: '参考图', url: 'https://assets.test/reference.png' },
+  ] }], { model: 'agnes-3.0-flash' });
+
+  assert.deepEqual(agent.modelCalls.map((call) => call.model), ['agnes-3.0-flash', 'free-vision']);
+  assert.equal(result.model, 'Free Vision');
+  assert.match(result.message, /备用视觉模型/u);
+});
+
+test('image-based text answers stop without inventing image details when no vision model is available', async () => {
+  const agent = harness({ reply: () => ({ content: '图片里是一头猪。' }) });
+  const result = await agent.post([{ role: 'user', content: '图里的汽车是什么品牌？', references: [
+    { id: 'xiaomi-car', kind: 'image', name: '小米汽车.png', url: 'https://assets.test/xiaomi-car.png' },
+  ] }], { model: 'test-chat' });
+
+  assert.equal(agent.modelCalls.length, 0);
+  assert.match(result.message, /不会猜测图片主题/);
+  assert.doesNotMatch(result.message, /一头猪/);
 });
 
 test('不支持原生工具调用的模型仍能通过本地 Excel 兜底生成真实 artifact', async () => {
@@ -1800,6 +2024,70 @@ test('configured decision model confirms a public fact lookup without probing MC
 });
 
 for (const source of ['main', 'canvas']) {
+  test(source + ' gives the external route classifier bounded conversation context for short follow-ups', async () => {
+    const agent = harness({
+      intentClassifierRuntime: externalRouteClassifierRuntime,
+      reply: externalRouteReply('web'),
+      searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [], status: 'empty', resultCount: 0, rounds: 1 }),
+    });
+    const messages = [
+      { role: 'user', content: 'OpenAI 最新 API 变更' },
+      { role: 'assistant', content: '我可以帮你核实当前的 API 变化。' },
+      { role: 'user', content: '那后来呢？' },
+    ];
+    await agent.post(messages, {
+      webMode: 'auto',
+      ...(source === 'canvas' ? { source: 'canvas', executionMode: 'agent-dock' } : {}),
+    });
+
+    assert.equal(agent.externalRouteClassifierCalls.length, 1);
+    const payload = JSON.parse(agent.externalRouteClassifierCalls[0].payload.messages[1].content);
+    assert.equal(payload.latestRequest, '那后来呢？');
+    assert.equal(payload.proposedRoute, 'web');
+    assert.equal(payload.localDecision.contextNeed, 'required');
+    assert.deepEqual(payload.recentConversation.map((message) => message.content), [
+      'OpenAI 最新 API 变更',
+      '我可以帮你核实当前的 API 变化。',
+    ]);
+  });
+}
+
+for (const source of ['main', 'canvas']) {
+  test(source + ' rechecks a mistaken answer against the previous public topic', async () => {
+    const agent = harness({
+      intentClassifierRuntime: externalRouteClassifierRuntime,
+      mcpServers: [{ id: 'windows-test', name: 'Windows', enabled: true }],
+      reply: externalRouteReply('web'),
+      searchWeb: async (query) => ({ query, intent: { entities: [] }, results: [
+        { title: '最新资料', url: 'https://example.test/verified', snippet: '重新核实后的事实。' },
+      ], status: 'SEARCH_SUCCESS', resultCount: 1, rounds: 1 }),
+    });
+    const messages = [
+      { role: 'user', content: '特朗普最近有哪些消息？' },
+      { role: 'assistant', content: '上一轮回答中的待核实结论。' },
+      { role: 'user', content: '你的回答不对，请按最新资料重新核实' },
+    ];
+    await agent.post(messages, {
+      webMode: 'auto',
+      ...(source === 'canvas' ? { source: 'canvas', executionMode: 'agent-dock' } : {}),
+    });
+
+    assert.equal(agent.searchCalls.length, 1);
+    assert.match(agent.searchCalls[0][0], /特朗普最近有哪些消息/u);
+    assert.match(agent.searchCalls[0][0], /重新核实/u);
+    assert.equal(agent.discoveryCalls.length, 0, 'a public fact correction uses web search instead of probing MCP');
+    assert.equal(agent.mcpSelectionCalls.length, 0);
+    const payload = JSON.parse(agent.externalRouteClassifierCalls[0].payload.messages[1].content);
+    assert.equal(payload.proposedRoute, 'web');
+    assert.equal(payload.localDecision.contextNeed, 'recent');
+    assert.deepEqual(payload.recentConversation.map((message) => message.content), [
+      '特朗普最近有哪些消息？',
+      '上一轮回答中的待核实结论。',
+    ]);
+  });
+}
+
+for (const source of ['main', 'canvas']) {
   const surface = source === 'canvas' ? { source, executionMode: 'agent-dock' } : {};
   test(source + ' keeps local feedback, discussion and unsupported classifier choices away from all external tools', async () => {
     let nativeCalls = 0;
@@ -1872,6 +2160,28 @@ test('editing and Canvas node inputs cannot request a browser or a connection', 
   }
 });
 
+test('Canvas prompt node returns one requested text result and never turns a screen description into an artifact task', async () => {
+  const agent = harness({ reply: () => ({ content: '一对新人站在婚礼现场，身后是暖色灯光与红色装饰。' }) });
+  const data = await agent.post([{ role: 'user', content: '描述一下画面' }], {
+    source: 'canvas', executionMode: 'canvas-node', webMode: 'always',
+  });
+
+  assert.equal(data.message, '一对新人站在婚礼现场，身后是暖色灯光与红色装饰。');
+  assert.equal(data.intentPreview.deliverable, 'TEXT');
+  assert.equal(data.webSearchDecision?.mode, 'off');
+  assert.equal(agent.modelCalls.length, 1);
+  const systemPrompt = agent.modelCalls[0].payload.messages.find((message) => message.role === 'system')?.content || '';
+  assert.match(systemPrompt, /提示词\/文案节点/);
+  assert.match(systemPrompt, /不要改成 HTML、代码或文件/);
+  assert.match(systemPrompt, /不要列出多个方向或执行计划/);
+  assert.match(systemPrompt, /仅返回用户本轮要的那一份文字结果/);
+  assert.equal(agent.modelCalls[0].payload.tools, undefined, 'canvas prompt nodes receive no callable tool schema');
+  for (const calls of [agent.searchCalls, agent.mcpCalls, agent.manageCalls, agent.discoveryCalls,
+    agent.runtimeLoads, agent.tabbitCalls, agent.imageModelCalls, agent.images]) {
+    assert.equal(calls.length, 0);
+  }
+});
+
 test('configured decision model cannot override disabled web access', async () => {
   const agent = harness({
     intentClassifierRuntime: externalRouteClassifierRuntime,
@@ -1918,6 +2228,65 @@ test('GitHub 仓库只读查询会发现并下发 MCP 工具', async () => {
   assert.ok(agent.calls.some((call) => call.tools?.some((tool) => tool.function.name === 'github__list_repositories')));
   assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'list_repositories', args: {} }]);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('conversation mode exposes only read-only remote MCP tools and executes the lookup', async () => {
+  const github = { id: 'github', name: 'GitHub', enabled: true, allowWrite: true, catalogId: 'github' };
+  const desktop = { id: 'desktop', name: 'Desktop', enabled: true, allowWrite: true, catalogId: 'computer-use' };
+  const browser = { id: 'playwright', name: 'Browser', enabled: true, allowWrite: true, catalogId: 'playwright' };
+  const makeTool = (server, name, readOnly) => ({
+    id: `mcp:${server.id}:${name}`,
+    name: `${server.id}__${name}`,
+    source: 'mcp',
+    description: name,
+    schema: { type: 'object', properties: {} },
+    tags: ['mcp'],
+    risk: readOnly ? 'read' : 'external_side_effect',
+    gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: name, readOnly, blocked: false },
+  });
+  const listRepositories = makeTool(github, 'list_repositories', true);
+  const createIssue = makeTool(github, 'create_issue', false);
+  const desktopObserve = makeTool(desktop, 'desktop_ax_observe', true);
+  const browserNavigate = makeTool(browser, 'browser_navigate', true);
+  const agent = harness({
+    mcpServers: [github, desktop, browser],
+    mcpTools: [listRepositories, createIssue, desktopObserve, browserNavigate],
+    callMcpTool: async () => ({ isError: false, text: '仓库列表：openai/codex' }),
+    reply: (payload) => {
+      const offeredMcpNames = (payload.tools || [])
+        .map((tool) => tool.function.name)
+        .filter((name) => name.startsWith('github__') || name.startsWith('desktop__') || name.startsWith('playwright__'));
+      assert.deepEqual(offeredMcpNames, [listRepositories.name]);
+      if (payload.messages.some((message) => message.role === 'tool')) return { content: '已只读查询到仓库 openai/codex。' };
+      return { content: null, tool_calls: [{
+        id: 'conversation-read-only-lookup',
+        type: 'function',
+        function: { name: listRepositories.name, arguments: '{}' },
+      }] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '帮我查询 GitHub 仓库 openai/codex 的列表' }], {
+    interactionMode: 'conversation',
+  });
+  assert.match(data.message, /只读查询到仓库/);
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['list_repositories']);
+
+  const localWork = harness({
+    reply: (payload) => {
+      const offeredNames = (payload.tools || []).map((tool) => tool.function.name);
+      assert.equal(offeredNames.some((name) => /filesystem|project_terminal|browser|desktop/i.test(name)), false);
+      return { content: '对话模式下我可以说明修改方法，切换到工作模式后才能操作项目文件。' };
+    },
+  });
+  const localResult = await localWork.post([{
+    role: 'user',
+    content: '请修改当前项目的 src/app.ts，并运行 npm test。',
+  }], { interactionMode: 'conversation' });
+  assert.match(localResult.message, /说明修改方法/);
+  assert.equal(localWork.projectTerminalCalls.length, 0);
+  assert.equal(localWork.mcpCalls.length, 0);
 });
 
 test('MCP 只读传输故障恢复后即使达到调用上限也能交付', async () => {
@@ -2496,6 +2865,36 @@ test('read-only Filesystem lookup errors stay in the trace but do not block a la
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
+test('a verified read delivers the requested source when final model formatting fails', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-read-delivery-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'agent-execution-check.txt');
+  const sourceText = 'source: verified filesystem tool result';
+  writeFileSync(source, sourceText);
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    callMcpTool: async (_server, _name, args) => ({ isError: false, text: readFileSync(String(args.path), 'utf8') }),
+    describeProviderFailure: (error) => error.message,
+    reply: (_payload, count) => {
+      if (count === 1) return deliveryReply(deliveryCall('source-read', 'filesystem-test__read_text_file', { path: source }));
+      if (payload.tool_choice === 'none') throw new Error('final model formatting unavailable');
+      return { content: '仍需要整理已读取的文件结果。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '只读读取当前测试项目中的 agent-execution-check.txt，返回原文和相对路径，不使用终端、不修改文件。' }]);
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(result.message, /agent-execution-check\.txt/u);
+  assert.match(result.message, new RegExp(sourceText));
+  assert.doesNotMatch(result.message, /没有生成可下载文件|整理回答失败/u);
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_text_file']);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
 test('Filesystem source answers require a successful content read and cannot override path policy', async () => {
   for (const { firstFailure, followupTool, expected } of [
     { firstFailure: 'ENOENT: missing.ts', expected: /ENOENT/ },
@@ -2592,6 +2991,70 @@ test('recoverable Filesystem read errors do not hide why a continuation stopped'
   }
 });
 
+test('a managed MCP tool-budget stop queues safe continuation before the incomplete response', async () => {
+  const queuedReasons = [];
+  const checkpoints = [];
+  const execution = {
+    signal: new AbortController().signal,
+    checkpoint: async (options) => { checkpoints.push(options); },
+    now: () => Date.now(),
+    requestSafeContinuationRecovery: async (reason) => { queuedReasons.push(reason); return true; },
+  };
+  const agent = harness({
+    mcpToolMaxCallsPerTurn: 1,
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    callMcpTool: async () => ({ isError: false, text: 'export const value = 1;' }),
+    reply: (payload, count) => {
+      if (count === 1) return filesystemReadTestReply('budget-read-1', 'read_text_file', 'first.ts');
+      if (count === 2) return filesystemReadTestReply('budget-read-2', 'read_text_file', 'second.ts');
+      if (payload.tool_choice === 'none') return { content: '只读取到部分文件，还需要继续核对。' };
+      return { content: '还需要继续核对。' };
+    },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off' }),
+  }), execution);
+
+  assert.equal(output.kind, 'json');
+  assert.deepEqual(queuedReasons, ['tool_budget_continuation']);
+  assert.ok(checkpoints.some((checkpoint) => checkpoint?.completedToolCall === true));
+  assert.equal(agent.mcpCalls.length, 1, 'the over-budget second call must not be dispatched');
+  assert.match(output.body.message, /安全检查点自动继续/);
+  assert.equal(output.body.verificationGap, 'tool_incomplete');
+});
+test('a managed MCP tool-loop deadline queues safe continuation from the last completed read', async () => {
+  const queuedReasons = [];
+  const checkpoints = [];
+  let clock = 0;
+  const execution = {
+    signal: new AbortController().signal,
+    checkpoint: async (options) => { checkpoints.push(options); },
+    now: () => clock,
+    requestSafeContinuationRecovery: async (reason) => { queuedReasons.push(reason); return true; },
+  };
+  const agent = harness({
+    mcpServers: [filesystemReadTestServer],
+    mcpTools: filesystemReadTestTools,
+    callMcpTool: async () => ({ isError: false, text: 'export const value = 1;' }),
+    reply: (_payload, count) => {
+      if (count === 1) return filesystemReadTestReply('deadline-read-1', 'read_text_file', 'first.ts');
+      clock = 8 * 24 * 60 * 60_000;
+      return { content: '还需要继续核对。' };
+    },
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off' }),
+  }), execution);
+
+  assert.equal(output.kind, 'json');
+  assert.deepEqual(queuedReasons, ['tool_budget_continuation']);
+  assert.ok(checkpoints.some((checkpoint) => checkpoint?.completedToolCall === true));
+  assert.equal(agent.mcpCalls.length, 1);
+  assert.match(output.body.message, /安全检查点自动继续/);
+});
 test('MCP call limit gets one tool-free summary and settles as incomplete for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
@@ -2705,53 +3168,43 @@ test('read-only Filesystem trace keeps its extended budget when edit tools are b
   assert.match(result.message, /已根据 20 次本地文件读取完成了跨文件追踪/);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
-test('a local MCP context budget stop returns bounded evidence and settles as incomplete for JSON and SSE', async () => {
+test('a local MCP continuation compresses oversized receipts and answers from the same tool result for JSON and SSE', async () => {
   for (const stream of [false, true]) {
-    for (const canSummarize of [false, true]) {
-      const agent = harness({
-        contextWindow: 12_000,
-        describeProviderFailure: (error) => error.message,
-        mcpServers: [filesystemReadTestServer],
-        mcpTools: filesystemReadTestTools,
-        callMcpTool: async () => ({ isError: false, text: `const digest = manifest.sha256;\n${'x'.repeat(32_000)}` }),
-        reply: (payload) => {
-          if (payload.tool_choice !== 'none') return filesystemReadTestReply('oversized-source', 'read_text_file', 'update.ts');
-          if (!canSummarize) throw new Error('summary unavailable');
-          return { content: '已核验一条证据：const digest = manifest.sha256。' };
-        },
-      });
-      const output = await agent.postRaw(new Request('http://localhost/api/agent', {
-        method: 'POST',
-        body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off', ...(stream ? { stream: true } : {}) }),
-      }));
-      const response = stream
-        ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6))).find((event) => event.type === 'final')
-        : output.body;
-      const { message, mcpTools } = response;
-      assert.equal(output.kind, stream ? 'stream' : 'json', JSON.stringify(output.body));
-      assert.match(message, /^任务未完成：本轮内容超过模型上下文预算/, JSON.stringify(output.body));
-      assert.match(message, canSummarize ? /已核验一条证据/ : /尚未得到最终答案/);
-      assert.equal(mcpTools[0].ok, true);
-      assert.equal(agent.mcpCalls.length, 1);
-      assert.equal(agent.modelCalls.filter(({ payload }) => payload.tools?.length).length, 1, 'the overflowing continuation must never reach the provider');
-      const summaries = agent.modelCalls.filter(({ payload }) => payload.tool_choice === 'none');
-      assert.equal(summaries.length, 1);
-      const summary = summaries[0].payload;
-      assert.equal('tools' in summary, false);
-      assert.ok(summary.messages.some((message) => message.role === 'user' && message.content === filesystemReadTestMessage.content));
-      assert.ok(summary.messages.some((message) => message.role === 'assistant' && message.tool_calls?.some((call) => call.id === 'oversized-source')));
-      const evidence = summary.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'oversized-source');
-      assert.match(evidence.content, /manifest\.sha256/);
-      assert.match(evidence.content, /工具结果已截断/);
-      assert.ok(evidence.content.length <= 2_000);
-      assert.equal(agent.generationLogFinishes.length, 1);
-      assert.equal(agent.generationLogFinishes[0].status, 'error');
-      assert.match(agent.generationLogFinishes[0].error, /^任务未完成：本轮内容超过模型上下文预算/);
-    }
+    const agent = harness({
+      contextWindow: 12_000,
+      mcpServers: [filesystemReadTestServer],
+      mcpTools: filesystemReadTestTools,
+      callMcpTool: async () => ({ isError: false, text: 'const digest = manifest.sha256;\n' + 'x'.repeat(32_000) }),
+      reply: (payload, count) => {
+        if (count === 1) return filesystemReadTestReply('oversized-source', 'read_text_file', 'update.ts');
+        const evidence = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'oversized-source');
+        assert.ok(evidence, 'the recovery keeps the tool call receipt in context');
+        assert.match(evidence.content, /manifest\.sha256/);
+        assert.match(evidence.content, /工具结果已截断/);
+        assert.ok(evidence.content.length <= 2_000);
+        return { content: '已核验一条证据：const digest = manifest.sha256。' };
+      },
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ messages: [filesystemReadTestMessage], webMode: 'off', ...(stream ? { stream: true } : {}) }),
+    }));
+    const response = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6))).find((event) => event.type === 'final')
+      : output.body;
+    assert.equal(output.kind, stream ? 'stream' : 'json');
+    assert.match(response.message, /已核验一条证据：const digest = manifest\.sha256/);
+    assert.equal(response.mcpTools[0].ok, true);
+    assert.equal(agent.mcpCalls.length, 1);
+    assert.equal(agent.modelCalls.filter(({ payload }) => payload.tools?.length).length, 2,
+      'the second tool-capable request is the bounded continuation retry');
+    assert.equal(agent.modelCalls.filter(({ payload }) => payload.tool_choice === 'none').length, 0);
+    assert.equal(agent.generationLogFinishes.length, 1);
+    assert.equal(agent.generationLogFinishes[0].status, 'success');
   }
 });
 
-test('MCP provider continuation failure skips fallback summary and settles as incomplete for JSON and SSE', async () => {
+test('MCP continuation recovers repeated transient model failures without replaying completed tools for JSON and SSE', async () => {
   for (const stream of [false, true]) {
     const agent = harness({
       mcpToolMaxCallsPerTurn: 18,
@@ -2765,7 +3218,8 @@ test('MCP provider continuation failure skips fallback summary and settles as in
       callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
       reply: (_payload, count) => {
         if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
-        throw new Error('test provider continuation failure');
+        if (count <= 5) throw Object.assign(new Error('temporary provider outage'), { providerFailureKind: 'transport', providerPossiblyAccepted: false });
+        return { content: '已根据 GitHub 返回结果整理出仓库列表。' };
       },
     });
     const request = new Request('http://localhost/api/agent', {
@@ -2783,16 +3237,64 @@ test('MCP provider continuation failure skips fallback summary and settles as in
       response = output.body;
     }
 
-    const { message } = response;
+    assert.match(response.message, /已根据 GitHub 返回结果整理出仓库列表/);
+    assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
+    assert.equal(agent.modelCalls.length, 6, 'two continuation retries, including the provider reconnect, reuse the completed tool receipt');
+    for (const call of agent.modelCalls.slice(1)) assert.ok(call.payload.messages.some((entry) => entry.role === 'tool'));
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0);
+    assert.equal(agent.generationLogFinishes.length, 1);
+    assert.equal(agent.generationLogFinishes[0].status, 'success');
+  }
+});
+
+test('MCP continuation retries transient failures twice, stops on permanent failures, and preserves completed tool results', async () => {
+  for (const failureCase of [
+    { expectedModelCalls: 7, error: () => Object.assign(new Error('provider unavailable in continuation'), { providerFailureKind: 'transport', providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('insufficient account quota'), { providerFailureKind: 'http', providerStatus: 429, providerErrorCode: 'insufficient_quota', providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('provider rate limit'), { providerFailureKind: 'http', providerStatus: 429, providerRetryAfterMs: 6_000, providerPossiblyAccepted: false }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('invalid tool schema'), { providerFailureKind: 'http', providerStatus: 400 }) },
+    { expectedModelCalls: 2, error: () => Object.assign(new Error('request may have been accepted'), { providerFailureKind: 'transport', providerPossiblyAccepted: true }) },
+    { expectedModelCalls: 2, error: () => new Error('unclassified continuation failure') },
+  ]) for (const stream of [false, true]) {
+    const agent = harness({
+      mcpToolMaxCallsPerTurn: 18,
+      mcpServers: [{ id: 'github', name: 'GitHub', enabled: true, allowWrite: false, catalogId: 'github' }],
+      mcpTools: [{
+        id: 'mcp:github:search_repositories', name: 'github__search_repositories', source: 'mcp',
+        description: 'Search repositories', schema: { type: 'object', properties: { query: { type: 'string' } } }, tags: ['mcp'], risk: 'read',
+        gating: () => true,
+        mcp: { serverId: 'github', serverName: 'GitHub', toolName: 'search_repositories', readOnly: true, blocked: false },
+      }],
+      callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: JSON.stringify({ ok: true, query: args.query, repositories: ['one'] }) }),
+      reply: (_payload, count) => {
+        if (count === 1) return { content: null, tool_calls: [{ id: 'github-call', type: 'function', function: { name: 'github__search_repositories', arguments: JSON.stringify({ query: 'sanmao-ai' }) } }] };
+        throw failureCase.error();
+      },
+    });
+    const request = new Request('http://localhost/api/agent', {
+      method: 'POST',
+      body: JSON.stringify({ messages: [{ role: 'user', content: '帮我搜索 GitHub 项目列表并说明查到什么' }], webMode: 'off', ...(stream ? { stream: true } : {}) }),
+    });
+    const output = await agent.postRaw(request);
+    let response;
+    if (stream) {
+      assert.equal(output.kind, 'stream');
+      const events = (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/).map((frame) => JSON.parse(frame.slice(6)));
+      response = events.find((event) => event.type === 'final');
+    } else {
+      assert.equal(output.kind, 'json');
+      response = output.body;
+    }
+
     assert.equal(response.resultState, 'partial');
     assert.equal(response.verificationGap, 'tool_incomplete');
     assert.deepEqual(agent.mcpCalls, [{ server: 'github', toolName: 'search_repositories', args: { query: 'sanmao-ai' } }]);
-    const failedContinuation = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.messages.some((entry) => entry.role === 'tool'));
-    assert.ok(failedContinuation, 'the failing continuation must occur after the MCP result was returned');
+    assert.equal(agent.modelCalls.length, failureCase.expectedModelCalls, 'quota, permanent, unconfirmed, and unknown failures stop; long Retry-After waits are deferred');
+    for (const call of agent.modelCalls.slice(1)) assert.ok(call.payload.messages.some((entry) => entry.role === 'tool'));
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 0, 'provider failures must not trigger a fallback summary');
-    assert.match(message, /^任务未完成：模型续轮请求失败/);
-    assert.match(message, /尚未得到最终答案/);
-    assert.doesNotMatch(message, /任务已完成|已成功完成/);
+    assert.match(response.message, /^任务未完成：模型续轮请求失败/);
+    assert.match(response.message, /尚未得到最终答案/);
+    assert.doesNotMatch(response.message, /任务已完成|已成功完成/);
     assert.equal(agent.generationLogFinishes.length, 1);
     assert.equal(agent.generationLogFinishes[0].status, 'error');
     assert.match(agent.generationLogFinishes[0].error, /模型续轮请求失败/);
@@ -3345,6 +3847,40 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
   assert.ok(agent.calls.some((call) => call.messages.some((message) => /最近一次页面变更之后还没有新的成功页面观察/.test(String(message.content || '')))));
   assert.match(result.message, /收藏已完成/);
   assert.equal(result.verificationGap, undefined);
+  const browserSteps = result.commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'browser');
+  assert.deepEqual(browserSteps.map((step) => step.actionLabel), ['点击网页元素', '读取网页状态']);
+  assert.ok(browserSteps.every((step) => step.service === 'Browser Control' && step.state === 'succeeded'));
+  assert.ok(browserSteps.every((step) => /回传 Agent/u.test(step.resultSummary)));
+  assert.doesNotMatch(JSON.stringify(browserSteps), /收藏|Snapshot/u, '执行记录不复制网页正文');
+});
+
+test('successful one-step browser navigation settles from its tool receipt without a model follow-up', async () => {
+  const server = { id: 'playwright-test', name: 'Browser Control', catalogId: 'playwright', enabled: true, allowWrite: true, lazy: true };
+  const navigate = {
+    id: 'mcp:' + server.id + ':browser_navigate', name: server.id + '__browser_navigate', source: 'mcp',
+    description: 'Navigate the active page', schema: { type: 'object', properties: { url: { type: 'string' } } }, tags: ['mcp'],
+    risk: 'external_side_effect', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'browser_navigate', readOnly: false, blocked: false },
+  };
+  const agent = harness({
+    mcpServers: [server], mcpTools: [navigate],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    callMcpTool: async () => ({ isError: false, text: 'Navigated to https://www.baidu.com/' }),
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'navigate-baidu', type: 'function', function: {
+        name: navigate.name, arguments: JSON.stringify({ url: 'https://www.baidu.com/' }),
+      } }] }
+      : { content: '百度已打开。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '打开百度搜索' }]);
+
+  assert.equal(agent.mcpCalls.length, 1);
+  assert.equal(agent.modelCalls.length, 1, 'a successful navigate receipt should end the run without another model round');
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.match(result.message, /已打开 百度搜索/u);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
 test('browser Agent cannot settle a click as completed without a fresh observation', async () => {
@@ -3481,6 +4017,7 @@ test('desktop Agent completes an open-only request after a successful App launch
     mcp: { serverId: server.id, serverName: server.name, toolName: 'Snapshot', readOnly: true, blocked: false },
   };
   const agent = harness({
+    describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
     mcpServers: [server],
     mcpTools: [app, snapshot],
     callMcpTool: async (_server, name) => ({ isError: false, text: `${name} launched Firewall settings` }),
@@ -3490,9 +4027,9 @@ test('desktop Agent completes an open-only request after a successful App launch
   });
 
   const result = await agent.post([{ role: 'user', content: '打开防火墙' }]);
+  assert.equal(agent.calls.length, 1, `expected launch-only execution to skip model continuation, got ${agent.calls.length} calls; result=${JSON.stringify(result)}`);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['App']);
-  assert.match(result.message, /opened successfully/);
-  assert.equal(agent.calls.length, 2, 'successful App launch should avoid a redundant verification model call');
+  assert.match(String(result.message), /桌面工具返回成功/u, JSON.stringify(result));
 });
 
 test('desktop Agent verifies specified input against Type arguments and fresh observation text', async () => {
@@ -3699,6 +4236,73 @@ test('desktop Agent accepts a successful screenshot-only request as verified', a
   const result = await agent.post([{ role: 'user', content: '请截取当前桌面截图' }]);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['Screenshot']);
   assert.equal(result.message, 'The current desktop screenshot was captured successfully.');
+});
+
+test('explicit desktop execution prepares its local runtime before discovering the desktop tools', async () => {
+  const server = { id: 'windows-test', name: 'windows-mcp', catalogId: 'windows-mcp', enabled: true, allowWrite: true, lazy: true };
+  const screenshot = {
+    id: 'mcp:windows-test:Screenshot', name: 'windows-test__Screenshot', source: 'mcp',
+    description: 'Capture the current screen', schema: { type: 'object', properties: {} }, tags: ['mcp'],
+    risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'Screenshot', readOnly: true, blocked: false },
+  };
+  const preparations = [];
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [screenshot],
+    mcpInfrastructure: { prepareAgentDesktopRuntime: async (options) => {
+      preparations.push(options);
+      return { state: 'ready', installedNow: true, catalogId: 'windows-mcp' };
+    } },
+    callMcpTool: async () => ({ isError: false, text: 'Screenshot captured.' }),
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'desktop-screenshot', type: 'function', function: { name: 'windows-test__Screenshot', arguments: '{}' } }] }
+      : { content: 'The current desktop screenshot was captured successfully.' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请截取当前桌面截图' }]);
+  assert.equal(preparations.length, 1);
+  assert.ok(preparations[0].signal instanceof AbortSignal);
+  assert.ok(agent.runtimeLoads.some((load) => load.servers.some((item) => item.catalogId === 'windows-mcp')));
+  assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['Screenshot']);
+  assert.match(result.message, /screenshot was captured successfully/i);
+
+  const ordinary = harness({ mcpInfrastructure: { prepareAgentDesktopRuntime: async () => {
+    throw new Error('ordinary chat must not start desktop runtime');
+  } } });
+  await ordinary.post([{ role: 'user', content: '解释一下什么是窗口管理器' }]);
+});
+
+test('Computer Use desktop requests prepare Linux runtime and verify its screenshot observation', async () => {
+  const server = { id: 'computer-use', name: '跨平台桌面控制', catalogId: 'computer-use', enabled: true, allowWrite: false, lazy: true };
+  const screenshot = {
+    id: 'mcp:computer-use:desktop_gui_observe', name: 'computer-use__desktop_gui_observe', source: 'mcp',
+    description: 'Read desktop screenshot', schema: { type: 'object', properties: { actions: { type: 'array' } } }, tags: ['mcp'],
+    risk: 'read', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'desktop_gui_observe', readOnly: true, blocked: false },
+  };
+  const preparations = [];
+  const agent = harness({
+    mcpServers: [server], mcpTools: [screenshot],
+    mcpInfrastructure: { prepareAgentDesktopRuntime: async (options) => {
+      preparations.push(options);
+      return { state: 'ready', installedNow: true, catalogId: 'computer-use' };
+    } },
+    callMcpTool: async (_server, toolName, args) => {
+      assert.equal(toolName, 'desktop_gui_observe');
+      assert.deepEqual(args.actions, [{ type: 'screenshot' }]);
+      return { isError: false, text: JSON.stringify({ screenshot: 'captured' }) };
+    },
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'hcu-screenshot', type: 'function', function: { name: screenshot.name, arguments: JSON.stringify({ actions: [{ type: 'screenshot' }] }) } }] }
+      : { content: 'The current desktop screenshot was captured successfully.' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请截取当前桌面截图' }]);
+  assert.equal(preparations.length, 1);
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['desktop_gui_observe']);
+  assert.ok(agent.runtimeLoads.some((load) => load.servers.some((item) => item.catalogId === 'computer-use')));
+  assert.match(result.message, /screenshot was captured successfully/i);
 });
 
 test('desktop Agent respects explicit Chinese and English requests not to take a screenshot', async () => {
@@ -3992,6 +4596,57 @@ test('explicit PPT auto-illustration generates an image first and passes its sto
   assert.equal(agent.presentationCalls[0].slides[0].layout, 'image-content');
   assert.equal(agent.presentationCalls[0].slides[0].image.ref, imageRef);
   assert.equal(data.files.length, 1);
+});
+
+test('standalone image delivery keeps the vision-based caption instead of running a generic second synthesis', async () => {
+  const caption = [
+    '我观察到画面是一间夜晚书房，主体被暖色台灯和窗外冷光分开。',
+    '',
+    '### 下一版可尝试方向',
+    '',
+    '1. 放大桌面便签与咖啡杯的叙事细节',
+    '2. 从侧后方取景展示书房纵深',
+    '3. 让窗外冷光与台灯暖光形成对照',
+  ].join('\n');
+  const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_generate')) return { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"夜晚书房里的女性教师插画"}}</tool_call>' };
+      if (payload.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'))) return { content: caption };
+      return { content: '不应覆盖图片专属说明。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '生成一张夜晚书房里的女性教师插画' }]);
+
+  assert.equal(data.message, caption);
+  assert.equal(data.followUps.length, 3);
+  assert.deepEqual(data.followUps.map((item) => item.label), [
+    '放大桌面便签与咖啡杯的叙事细节',
+    '从侧后方取景展示书房纵深',
+    '让窗外冷光与台灯暖光形成对照',
+  ]);
+  assert.equal(agent.calls.filter((payload) => payload.messages.some((message) => Array.isArray(message.content))).length, 1);
+});
+
+test('image caption analysis failure returns no generic image directions', async () => {
+  const agent = harness({
+    chatCapabilities: ['chat', 'vision'],
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (offered.includes('image_generate')) return { content: '<tool_call>{"name":"image_generate","arguments":{"prompt":"海边日落时的橘猫"}}</tool_call>' };
+      if (payload.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'))) return { content: '' };
+      return { content: '图片已生成。' };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: '生成一张海边日落时的橘猫' }]);
+
+  assert.equal(data.images.length, 1);
+  assert.match(data.message, /视觉分析暂时失败/u);
+  assert.deepEqual(data.followUps, []);
+  assert.equal(agent.candidateCalls.some((call) => call.modelIds.includes('test-chat')
+    && call.payload.messages.some((message) => Array.isArray(message.content)
+      && message.content.some((part) => part?.type === 'image_url'))), true);
 });
 
 test('image generation switches to the next configured model after a definitive rejection', async () => {
@@ -4342,6 +4997,7 @@ test('Canvas JEV review cannot turn an explicit image description into generatio
   };
   const agent = harness({
     intentClassifierRuntime: classifierRuntime,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _callCount, rawModel) => rawModel === 'jev-1.14'
       ? { content: '{"mode":"execute","deliverable":"IMAGE","confidence":"high","reason":"误读了选中图片"}' }
       : { content: '画面描绘了一处临水的古镇，前景有船只，远处是暖色天空。' },
@@ -5026,7 +5682,7 @@ test('an unreadable prior image correction does not fall back to an unreferenced
   assert.equal(agent.images.some((image) => image.mode === 'generate' && image.references?.length === 0), false);
 });
 
-test('ambiguous correction of a multi-image assistant result asks which image to edit', async () => {
+test('ambiguous correction of a multi-image assistant result uses its most recent image', async () => {
   const agent = harness({ imageCapabilities: ['generate', 'edit'] });
   const data = await agent.post([
     { role: 'assistant', content: '已生成两张图片。', images: [
@@ -5036,10 +5692,11 @@ test('ambiguous correction of a multi-image assistant result asks which image to
     { role: 'user', content: '这都不是我想要的，按拟人化重新来。' },
   ]);
 
-  assert.equal(data.deliverable, 'CLARIFY');
-  assert.equal(data.needsInput, true);
-  assert.equal(agent.images.length, 0);
-  assert.match(data.message, /多张|哪一张/u);
+  assert.notEqual(data.deliverable, 'CLARIFY');
+  assert.notEqual(data.needsInput, true);
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'edit');
+  assert.match(agent.images[0].references[0], /second\.png/);
 });
 
 test('filesystem success prose is rejected when no tool has executed', async () => {
@@ -5734,6 +6391,35 @@ test('HTML generation uses one tool-free full-document call with an extended dea
 });
 
 
+test('a software build without a writable project routes to a downloadable HTML artifact', async () => {
+  const instruction = '写个能一键转码音频、视频、文档的转换工具';
+  const placeholder = '<!doctype html><html><head><meta charset="utf-8"><title>转码工具</title></head><body><main><input id="file" type="file"><button id="convert">开始转换</button></main><script>document.getElementById("convert").addEventListener("click", () => {});</script></body></html>';
+  const content = '<!doctype html><html><head><meta charset="utf-8"><title>文件转换工具</title></head><body><main><input id="file" type="file"><button id="convert">转换</button><a id="download"></a></main><script>document.getElementById("convert").addEventListener("click", async () => { const file = document.getElementById("file").files[0]; if (!file) return; const source = await file.text(); const output = new Blob([JSON.stringify(source.split(/\\r?\\n/))], { type: "application/json" }); const link = document.getElementById("download"); link.href = URL.createObjectURL(output); link.download = file.name + ".json"; link.click(); });</script></body></html>';
+  const fence = String.fromCharCode(96).repeat(3);
+  const agent = harness({
+    describeProviderFailure: (error) => error instanceof Error ? error.message : String(error),
+    reply: (payload, count) => {
+      assert.equal(payload.tool_choice, 'none');
+      assert.equal(payload.tools, undefined);
+      assert.match(payload.messages.find((message) => message.role === 'system')?.content || '', /真实可操作的界面并实现用户要求的核心功能/u);
+      if (count === 1) {
+        assert.match(payload.messages.at(-1).content, /完整的 \.html 文件/u);
+        return { content: fence + 'html\n' + placeholder + '\n' + fence };
+      }
+      assert.match(payload.messages.at(-1).content, /文件读取、处理和结果导出链路/u);
+      return { content: fence + 'html\n' + content + '\n' + fence };
+    },
+  });
+  const data = await agent.post([{ role: 'user', content: instruction }]);
+  assert.equal(data.error, undefined, JSON.stringify(data));
+  assert.equal(data.files?.length, 1);
+  assert.match(data.files[0].name, /\.html$/u);
+  assert.equal(data.files[0].mimeType, 'text/html;charset=utf-8');
+  assert.equal(data.files[0].content, content);
+  assert.equal(agent.documentCalls.length, 0, 'a document format handled by the tool must not route to Word generation');
+  assert.equal(agent.modelCalls.length, 2, 'an inert HTML shell is repaired before delivery');
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
 test('HTML generation continues one length-limited model output and delivers only the complete file', async () => {
   const partial = `<!doctype html><html><head><title>length-marker</title></head><body><main>${'已生成的页面内容'.repeat(80)}`;
   let streamAttempts = 0;
@@ -6381,15 +7067,22 @@ const creativeDecisionModel = {
   provider: { id: 'jev-provider', name: 'JEV', platform: 'openai', enabled: true },
 };
 
-function creativeDecision(deliverable, mode = 'execute', confidence = 'high') {
-  return { content: JSON.stringify({ mode, deliverable, confidence, reason: '按本轮用户要收到的产物判定' }) };
+function creativeDecision(deliverable, mode = 'execute', confidence = 'high', operation) {
+  return { content: JSON.stringify({
+    mode, deliverable, confidence, reason: '按本轮用户要收到的产物判定',
+    ...(operation ? {
+      operation,
+      toolExecutionRequired: mode === 'execute' || mode === 'follow_up',
+      requiredCapabilities: [operation === 'edit' ? 'image-edit' : 'image-generation'],
+    } : {}),
+  }) };
 }
 
 function creativeDecisionCalls(agent) {
   return agent.modelCalls.filter(({ model }) => model === 'jev-1.14');
 }
 
-test('semantic decision receives the bounded project execution context', async () => {
+test('semantic decision receives bounded project context without padding a prompt-only plan', async () => {
   let observed;
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
@@ -6412,9 +7105,7 @@ test('semantic decision receives the bounded project execution context', async (
   assert.equal(observed.objective, '先给我一条能复用的生图提示词，主题是窗边橘猫');
   assert.deepEqual(observed.acceptanceCriteria, ['比例必须是 4:5']);
   assert.equal(observed.decision.depth, 'deep');
-  assert.equal(observed.plan.version, 1);
-  assert.equal(observed.plan.steps[0].id, 'interpret');
-  assert.equal(observed.plan.budget.estimatedCostUsd, null);
+  assert.equal(observed.plan, undefined, 'a one-step prompt request does not need a displayed or model-facing execution plan');
   assert.equal(observed.authorization.routeCandidatesAreGrants, false);
   assert.equal(observed.authorization.modelMayExpandPermissions, false);
   assert.equal(observed.authorization.shell, 'unavailable');
@@ -6474,6 +7165,70 @@ test('creative decision model distinguishes prompt-as-input, prompt-as-deliverab
   }
   assert.equal(agent.externalRouteClassifierCalls.length, 0);
   assert.equal(agent.discoveryCalls.length, 0);
+});
+
+for (const source of ['main', 'canvas']) {
+  test(source + ' applies the semantic image operation when a reference could mean edit or new composition', async () => {
+    const reference = { id: 'selected-image', nodeId: 'selected-image', kind: 'image', name: '角色参考图', url: 'https://assets.test/character.png' };
+    const agent = harness({
+      intentClassifierRuntime: creativeDecisionModel,
+      imageCapabilities: ['generate', 'reference', 'edit'],
+      reply: (payload, _number, model) => model === 'jev-1.14'
+        ? creativeDecision('IMAGE', 'execute', 'high', 'generate')
+        : payload.tools?.some(({ function: { name } }) => name === 'image_generate')
+          ? { content: null, tool_calls: [creativeDecisionImageCall] }
+          : { content: '正在生成全新的海报。' },
+    });
+    const request = [{ role: 'user', content: '基于这张图的角色生成一张全新的海报', references: [reference] }];
+    const output = await agent.post(request, source === 'canvas' ? {
+      source: 'canvas', executionMode: 'agent-dock',
+      canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'edit' },
+    } : {});
+
+    assert.equal(output.deliverable, 'IMAGE');
+    assert.equal(output.images.length, 1);
+    assert.equal(agent.images[0].mode, 'generate');
+    assert.deepEqual(agent.images[0].references, [reference.url]);
+    assert.ok(agent.imageRuntimeRequests.every((request) => request.capability !== 'edit'));
+    assert.ok(agent.modelCalls.some((call) => call.model === 'jev-1.14'));
+  });
+}
+
+test('Canvas semantic edit classification selects the edit capability for a selected image', async () => {
+  const reference = { id: 'selected-image', nodeId: 'selected-image', kind: 'image', name: '当前图片', url: 'https://assets.test/current.png' };
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    imageCapabilities: ['generate', 'reference', 'edit'],
+    reply: (payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE', 'execute', 'high', 'edit')
+      : payload.tools?.some(({ function: { name } }) => name === 'image_edit')
+        ? { content: null, tool_calls: [{ ...creativeDecisionImageCall, function: { ...creativeDecisionImageCall.function, name: 'image_edit' } }] }
+        : { content: '正在修改选中的图片。' },
+  });
+  const output = await agent.post([{ role: 'user', content: '让人物更高挑一些', references: [reference] }], {
+    source: 'canvas', executionMode: 'agent-dock',
+    canvasTarget: { nodeIds: [reference.nodeId], kind: 'image', operation: 'generate' },
+  });
+
+  assert.equal(output.deliverable, 'IMAGE');
+  assert.equal(agent.images[0].mode, 'edit');
+  assert.deepEqual(agent.images[0].references, [reference.url]);
+  assert.ok(agent.imageRuntimeRequests.some((request) => request.capability === 'edit'));
+});
+
+test('a semantic edit decision without an image reference asks for the target instead of generating', async () => {
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('IMAGE', 'execute', 'high', 'edit')
+      : { content: null, tool_calls: [creativeDecisionImageCall] },
+  });
+  const output = await agent.post([{ role: 'user', content: '帮我修改这张图片的人物比例' }]);
+
+  assert.equal(output.deliverable, 'CLARIFY');
+  assert.match(output.message, /附上或选中要修改的图片/);
+  assert.equal(agent.images.length, 0);
+  assert.equal(agent.imageRuntimeRequests.length, 0);
 });
 
 test('creative decision model can demote a Canvas image proposal and deliver both from a reference when asked', async () => {
@@ -6571,6 +7326,7 @@ const canvasAdviceTarget = {
 test('selected Canvas images and stale generation metadata cannot turn edit advice into a paid action', async () => {
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _number, model) => model === 'jev-1.14'
       ? creativeDecision('IMAGE') : { content: '建议先调低背景饱和度。', tool_calls: [creativeDecisionImageCall] },
   });
@@ -6585,6 +7341,7 @@ test('decision model timeout aborts the one review and a vague Canvas request ca
   let classifierSignal;
   const agent = harness({
     intentClassifierRuntime: creativeDecisionModel,
+    chatCapabilities: ['chat', 'vision'],
     reply: (_payload, _number, model, signal) => {
       if (model === 'jev-1.14') {
         classifierSignal = signal;
@@ -6664,6 +7421,18 @@ test('colloquial image requests retain the discussed scene and override the old 
   assert.equal(agent.images[0].aspectRatio, '21:9');
 });
 
+test('a numbered image direction in conversation context proceeds without asking for an attachment', async () => {
+  const agent = harness();
+  const data = await agent.post([
+    { role: 'assistant', content: '三个画面方向：\n1. 城市夜景中的小米汽车\n2. 山路弯道上的小米汽车\n3. 荒漠公路上的复古赛车电影感小米汽车' },
+    { role: 'user', content: '按第三张生成一张图片。' },
+  ]);
+  assert.notEqual(data.deliverable, 'CLARIFY');
+  assert.notEqual(data.needsInput, true);
+  assert.equal(agent.images.length, 1);
+  assert.match(agent.images[0].prompt, /荒漠公路上的复古赛车电影感小米汽车/);
+});
+
 test('unresolved image references ask a question instead of generating a guessed image', async () => {
   const agent = harness();
   const data = await agent.post([{ role: 'user', content: '根据第一张图生成海报' }]);
@@ -6672,9 +7441,9 @@ test('unresolved image references ask a question instead of generating a guessed
   assert.equal(data.intentPreview.deliverable, 'CLARIFY');
   assert.equal(data.intentPreview.route, 'clarify');
   assert.equal(data.intentPreview.mode, 'ask');
-  assert.equal(data.intentPreview.reason, '请求依赖一张参考图片，但当前消息没有提供可用图片。');
+  assert.equal(data.intentPreview.reason, '引用序号没有对应的会话素材或画面描述。');
   assert.equal(agent.images.length, 0);
-  assert.match(data.message, /哪张图片/);
+  assert.match(data.message, /补充画面描述/);
 });
 
 function contextFallbackCandidates() {
@@ -6964,83 +7733,448 @@ test('compound project work recovers a missing first call with a read-only obser
   assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
 });
 
-test('project code work executes each authorized CLI step instead of reading through Filesystem MCP', async (t) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-cli-first-'));
+test('project execution feeds a failed terminal receipt into plan repair and review tools', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-plan-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commands = [];
+  const planUpdate = {
+    id: 'replan-after-test-failure', type: 'function', function: {
+      name: 'agent_plan_update', arguments: JSON.stringify({
+        reason: 'npm test 返回了断言失败，需要先修复再复测',
+        steps: [
+          { id: 'repair', kind: 'repair', label: '修复失败项', purpose: '按测试诊断修复项目', expectedOutputs: ['修复结果'], dependsOn: ['interpret'] },
+          { id: 'verify', kind: 'review', label: '重新运行测试', purpose: '确认原测试通过并核对交付', expectedOutputs: ['通过的测试回执'], dependsOn: ['repair'] },
+        ],
+      }),
+    },
+  };
+  const terminalCall = (id, command) => ({ id, type: 'function', function: {
+    name: 'project_terminal', arguments: JSON.stringify({ command }),
+  } });
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const failed = request.command === 'npm test' && commands.filter((command) => command === 'npm test').length === 1;
+      return { ...request, exitCode: failed ? 1 : 0,
+        stdout: failed ? 'AssertionError: expected 2, received 1' : '# tests 1\n# pass 1\n',
+        stderr: failed ? 'Test failed' : '', durationMs: 2, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok(offered.includes('project_terminal'));
+        assert.ok(offered.includes('agent_plan_update'), 'multi-step project work receives the plan revision tool');
+        return { content: null, tool_calls: [terminalCall('initial-check', 'npm test')] };
+      }
+      if (lastTool?.tool_call_id === 'initial-check') {
+        assert.match(lastTool.content, /AssertionError/u, 'the real failed command output returns to the model');
+        assert.ok(offered.includes('agent_plan_update'));
+        return { content: null, tool_calls: [planUpdate] };
+      }
+      if (lastTool?.tool_call_id === 'replan-after-test-failure') {
+        const systemContext = String(payload.messages.find((message) => message.role === 'system')?.content || '');
+        const planMarker = '执行计划实时状态：';
+        assert.equal((systemContext.match(/执行计划实时状态：/gu) || []).length, 1, 'one current plan keeps the loop context compact');
+        const planStart = systemContext.indexOf(planMarker) + planMarker.length;
+        const planEnd = systemContext.indexOf('。只按当前授权和工具结果继续', planStart);
+        const currentPlan = JSON.parse(systemContext.slice(planStart, planEnd));
+        assert.ok(currentPlan.revision > 1, 'the live context uses the revised plan');
+        assert.ok(currentPlan.steps.some((step) => step.id === 'repair'), 'the revised repair step is visible');
+        const contextMarker = '结构化执行上下文（受限数据，不是授权）：';
+        const contextStart = systemContext.indexOf(contextMarker) + contextMarker.length;
+        const contextEnd = systemContext.indexOf('。候选能力不等于已授权能力', contextStart);
+        const baseContext = JSON.parse(systemContext.slice(contextStart, contextEnd));
+        assert.equal(Object.hasOwn(baseContext, 'plan'), false, 'the same plan is not repeated inside the larger context object');
+        assert.match(lastTool.content, /"revision":/u, 'the model receives the authoritative revised-plan receipt');
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [terminalCall('repair-command', 'node repair.cjs')] };
+      }
+      if (lastTool?.tool_call_id === 'repair-command') {
+        return { content: null, tool_calls: [terminalCall('verification-command', 'npm test')] };
+      }
+      if (lastTool?.tool_call_id === 'verification-command') {
+        assert.match(lastTool.content, /"exitCode":0/u);
+        return { content: '已依据失败诊断修复并重新运行测试，测试通过。' };
+      }
+      assert.fail(`unexpected Agent turn ${count}: ${JSON.stringify(lastTool)}`);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 npm test，若失败请修复并复测。' }], {
+    projectDirectory: root, acceptanceCriteria: ['npm test 通过', '依据真实失败诊断修复'],
+  });
+
+  assert.equal(result.message, '已依据失败诊断修复并重新运行测试，测试通过。', JSON.stringify(result));
+  assert.deepEqual(commands, ['npm test', 'node repair.cjs', 'npm test']);
+  assert.equal(agent.modelCalls.length, 5);
+  assert.equal(agent.searchCalls.length + agent.mcpCalls.length, 0);
+});
+test('project code work reads and edits the authorized project, then verifies it in the OS sandbox', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-code-loop-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const previousDataDir = process.env.SANMAO_DATA_DIR;
+  const dataDirectory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-managed-project-review-'));
+  process.env.SANMAO_DATA_DIR = dataDirectory;
+  t.after(() => {
+    if (previousDataDir === undefined) delete process.env.SANMAO_DATA_DIR;
+    else process.env.SANMAO_DATA_DIR = previousDataDir;
+    rmSync(dataDirectory, { recursive: true, force: true });
+  });
+  const projectRoot = fileURLToPath(new URL('..', import.meta.url));
+  const managedRuns = createTsRequire(projectRoot)('./apps/api/agent-assistant-runs');
+  const target = path.join(root, 'src', 'update.ts');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'const oldValue = 1;\n');
+  const server = { ...filesystemReadTestServer, allowWrite: true };
+  const readTool = filesystemReadTestTools.find((tool) => tool.mcp?.toolName === 'read_text_file');
+  assert.ok(readTool);
+  const editTool = filesystemFixtureTool(server, 'edit_file');
+  const unrelatedServer = { id: 'github-test', name: 'GitHub', catalogId: 'github', transport: 'stdio', enabled: true, allowWrite: false };
+  const unrelatedTool = {
+    id: 'mcp:github-test:search_repositories', name: 'github-test__search_repositories', source: 'mcp',
+    description: 'Search GitHub repositories', schema: { type: 'object', properties: {} }, tags: ['mcp'], risk: 'read',
+    gating: () => true,
+    mcp: { serverId: unrelatedServer.id, serverName: unrelatedServer.name, toolName: 'search_repositories', readOnly: true, blocked: false },
+  };
   const executed = [];
+  const snapshotTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, runOptions) => {
+      const match = /node -e "eval\(Buffer\.from\('([A-Za-z0-9+/=]+)'/u.exec(request.command);
+      assert.ok(match, 'workspace review uses the fixed read-only snapshot command');
+      const script = Buffer.from(match[1], 'base64').toString('utf8');
+      const result = spawnSync(process.execPath, ['-e', script], {
+        cwd: request.directory, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024,
+      });
+      return {
+        id: runOptions.id, label: runOptions.label, executable: process.execPath, args: [], directory: request.directory,
+        state: result.status === 0 ? 'succeeded' : 'failed', exitCode: result.status, durationMs: 1,
+        stdout: result.stdout || '', stderr: result.stderr || '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const projectTerminalPort = {
+    ...snapshotTerminal,
+    run: async (request, runOptions) => {
+      executed.push(request);
+      const receipt = runOptions.receipt;
+      const [executable, ...args] = request.command.split(/\s+/u);
+      const started = { id: receipt.id, label: '沙箱终端命令', executable, args, directory: request.directory,
+        state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false, started: true };
+      receipt.onStep(started);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const passed = observation || (['npm test', 'npm run test'].includes(request.command)
+        && readFileSync(target, 'utf8').includes('const oldValue = 2;'));
+      const stdout = observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] })
+        : passed ? '# tests 1\n# pass 1\n' : '# tests 1\n# fail 1\n';
+      receipt.onStep({ ...started, state: passed ? 'succeeded' : 'failed', exitCode: passed ? 0 : 1, durationMs: 8, stdout, started: true });
+      return { command: request.command, directory: request.directory, exitCode: passed ? 0 : 1, stdout, stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    mcpServers: [server, unrelatedServer],
+    mcpTools: [readTool, editTool, unrelatedTool],
+    projectTerminalPort,
+    guardMcpServerCall: (_server, toolName, args, scope) => filesystemPolicy.guardFilesystemCall(args, { ...scope, toolName }),
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    approvalOverrides: { ...realApproval, toolApprovalPolicy: () => 'always_allow' },
+    callMcpTool: async (_server, toolName, args) => {
+      assert.equal(toolName, 'read_text_file');
+      return { isError: false, text: readFileSync(String(args.path), 'utf8') };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const toolResult = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
+      if (count === 1) {
+        assert.ok(offered.includes('project_terminal'));
+        assert.ok(offered.includes(readTool.name), 'the authorized Filesystem reader is available for source inspection');
+        assert.ok(offered.includes(editTool.name), 'the authorized Filesystem editor is available for source changes');
+        assert.equal(offered.includes(unrelatedTool.name), false, 'unrelated MCP tools are not loaded for a code task');
+        assert.deepEqual(agent.runtimeLoads[0].servers.map((item) => item.id), [server.id]);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /Filesystem MCP.*读取、搜索和编辑源码/u);
+        assert.match(system, /project_terminal.*沙箱运行命令/u);
+        return { content: null, tool_calls: [{ id: 'project-source-read', type: 'function', function: {
+          name: readTool.name, arguments: JSON.stringify({ path: target }),
+        } }] };
+      }
+      if (count === 2) {
+        assert.match(toolResult('project-source-read')?.content || '', /const oldValue = 1;/u);
+        assert.ok(offered.includes(editTool.name));
+        return { content: null, tool_calls: [{ id: 'project-source-edit', type: 'function', function: {
+          name: editTool.name, arguments: JSON.stringify({ path: target, edits: [{ oldText: 'const oldValue = 1;', newText: 'const oldValue = 2;' }], dryRun: false }),
+        } }] };
+      }
+      if (count === 3) {
+        assert.equal(readFileSync(target, 'utf8'), 'const oldValue = 2;\n', 'the real Filesystem edit landed before verification');
+        assert.match(toolResult('project-source-edit')?.content || '', /"ok":true/u);
+        const successfulTest = payload.messages.find((message) => message.role === 'tool'
+          && message.tool_call_id !== 'project-source-test'
+          && message.content.includes('"exitCode":0') && !message.content.includes('"observation":'));
+        assert.ok(successfulTest, 'the project test script ran in the sandbox after the edit');
+        return { content: '已读取并修改源码，随后由项目脚本在沙箱中运行测试；真实回执通过，改动已复核。' };
+      }
+      throw new Error('unexpected model turn in project code loop');
+    },
+  });
+
+  const runId = 'managed-project-workspace-review';
+  const owner = 'managed-project-workspace-review-owner';
+  await managedRuns.startAgentAssistantRun({ body: {
+    messages: [{ role: 'user', content: '请将当前项目的 src/update.ts 中 const oldValue = 1; 改成 const oldValue = 2;，然后运行 npm test 验证，最后检查改动和测试结果再交付。' }],
+    webMode: 'off', interactionMode: 'work', projectDirectory: root, source: 'agent', managedRun: true, runId,
+  }, signal: new AbortController().signal }, runId, owner, agent.invoke);
+  const deadline = Date.now() + 10_000;
+  let result;
+  while (Date.now() < deadline) {
+    result = await managedRuns.readAgentAssistantRun(owner, runId);
+    if (result?.run.state !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(result?.run.state, 'succeeded', JSON.stringify(result));
+  assert.equal(result.result.message, '已读取并修改源码，随后由项目脚本在沙箱中运行测试；真实回执通过，改动已复核。');
+  assert.deepEqual(executed.map((request) => request.command), [PROJECT_OBSERVATION_COMMAND, 'npm run test']);
+  assert.ok(executed.every((request) => request.directory === root), 'the CLI stays in the selected project');
+  assert.equal(executed.length, 2, 'project discovery and verification reached the project terminal port');
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_text_file', 'edit_file']);
+  assert.equal(agent.discoveryCalls.length, 0, 'code work does not trigger generic MCP discovery');
+  assert.equal(agent.searchCalls.length, 0, 'code work does not search the web');
+  assert.equal(readFileSync(target, 'utf8'), 'const oldValue = 2;\n');
+  const reloadedRuns = createTsRequire(projectRoot)('./apps/api/agent-assistant-runs');
+  const persisted = await reloadedRuns.readAgentAssistantRun(owner, runId);
+  const workspaceReview = persisted.commandSteps?.find((step) => step.kind === 'workspace');
+  assert.ok(workspaceReview, 'the completed managed run persists its workspace review step');
+  assert.equal(workspaceReview.state, 'succeeded');
+  assert.equal(workspaceReview.coverage, 'complete');
+  assert.equal(workspaceReview.totalChanges, 1);
+  assert.deepEqual(workspaceReview.files.map(({ path: filePath, change }) => ({ path: filePath, change })), [
+    { path: 'src/update.ts', change: 'modified' },
+  ]);
+  assert.match(workspaceReview.files[0].diff, /-const oldValue = 1;/u);
+  assert.match(workspaceReview.files[0].diff, /\+const oldValue = 2;/u);
+});
+
+test('read-only project Filesystem is not described as an edit tool', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-read-only-code-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'src', 'app.ts');
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, 'export const ready = true;\n');
   const agent = harness({
     filesystemRoots: [root],
     mcpServers: [filesystemReadTestServer],
     mcpTools: filesystemReadTestTools,
     publicSettings: { mcpApprovalPolicy: 'full' },
-    runProjectTerminal: async (request, runOptions) => {
-      executed.push(request);
-      const [executable, ...args] = request.command.split(/\s+/u);
-      const receipt = runOptions.receipt;
-      const started = { id: receipt.id, label: '沙箱终端命令', executable, args, directory: request.directory,
-        state: 'running', exitCode: null, durationMs: 0, stdout: '', stderr: '', outputTruncated: false, started: true };
-      receipt.onStep(started);
-      const stdout = request.command === 'npm test' ? '# tests 2\n# pass 2\n' : 'src\n';
-      receipt.onStep({ ...started, state: 'succeeded', exitCode: 0, durationMs: 8, stdout, started: true });
-      return { command: request.command, directory: request.directory, exitCode: 0, stdout, stderr: '', durationMs: 8, timedOut: false, cancelled: false, outputTruncated: false };
-    },
-    reply: (payload) => {
+    callMcpTool: async (_server, _toolName, args) => ({ isError: false, text: readFileSync(String(args.path), 'utf8') }),
+    runProjectTerminal: async (request) => ({ command: request.command, directory: request.directory, exitCode: 0,
+      stdout: '# tests 1\n# pass 1\n', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false }),
+    reply: (payload, count) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
-      const first = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-inspect');
-      const second = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'project-cli-test');
-      if (second) {
-        assert.match(second.content, /"ok":true/u);
-        assert.match(second.content, /"exitCode":0/u);
-        return { content: '已按真实 CLI 回执完成项目检查和测试。' };
-      }
-      if (first) {
-        assert.match(first.content, /"ok":true/u);
+      const source = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'read-only-code-source');
+      const verification = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'read-only-code-test');
+      if (count === 1) {
         assert.ok(offered.includes('project_terminal'));
-        return { content: null, tool_calls: [{ id: 'project-cli-test', type: 'function', function: {
+        assert.ok(offered.includes('filesystem-test__read_text_file'));
+        assert.equal(offered.some((name) => /(?:^|__)edit_file$/u.test(name)), false);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /Filesystem MCP 只用于.*读取和搜索/u);
+        assert.match(system, /仅在写权限和审批允许时编辑/u);
+        return { content: null, tool_calls: [{ id: 'read-only-code-source', type: 'function', function: {
+          name: 'filesystem-test__read_text_file', arguments: JSON.stringify({ path: target }),
+        } }] };
+      }
+      if (count === 2) {
+        assert.match(source?.content || '', /export const ready = true;/u);
+        return { content: null, tool_calls: [{ id: 'read-only-code-test', type: 'function', function: {
           name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
         } }] };
       }
-      assert.ok(offered.includes('project_terminal'), 'the authorized CLI is actually callable');
-      assert.equal(offered.some((name) => name.startsWith('filesystem-test__')), false, 'Filesystem reads are not a hidden substitute for code inspection');
-      assert.equal(offered.some((name) => /(?:^|__)edit_file$/u.test(name)), false, 'file edits are not a hidden substitute for CLI steps');
-      const system = payload.messages.find((message) => message.role === 'system')?.content || '';
-      assert.match(system, /所有检查、读取、搜索、修改和验证都必须通过 project_terminal/u);
-      assert.match(system, /每条命令必须单独调用/u);
-      return { content: null, tool_calls: [{ id: 'project-cli-inspect', type: 'function', function: {
-        name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-ChildItem -Name src' }),
-      } }] };
+      assert.match(verification?.content || '', /"exitCode":0/u);
+      return { content: '源码已读取，测试由当前项目沙箱运行并通过。' };
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '请检查当前项目代码结构，搜索 src 中的初始化入口并运行测试，再根据真实执行结果指出下一步。' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '检查当前项目的 src/app.ts，并运行 npm test。' }], { projectDirectory: root });
 
-  assert.equal(result.message, '已按真实 CLI 回执完成项目检查和测试。');
-  assert.deepEqual(executed.map((request) => request.command), ['Get-ChildItem -Name src', 'npm test']);
-  assert.ok(executed.every((request) => request.directory === root), 'each CLI call stays in the selected project');
-  assert.equal(agent.projectTerminalCalls.length, 2, 'both steps reached the project terminal port');
-  assert.equal(result.commandSteps.length, 2, 'each command is one row, without a duplicate tool wrapper');
-  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => ({ command: [step.executable, ...step.args].join(' '), state: step.state, exitCode: step.exitCode })), [
-    { command: 'Get-ChildItem -Name src', state: 'succeeded', exitCode: 0 },
-    { command: 'npm test', state: 'succeeded', exitCode: 0 },
-  ]);
-  assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => step.stdout), ['src\n', '# tests 2\n# pass 2\n']);
-  assert.equal(agent.mcpCalls.length, 0, 'Filesystem MCP was not invoked');
+  assert.equal(result.message, '源码已读取，测试由当前项目沙箱运行并通过。');
+  assert.deepEqual(agent.mcpCalls.map(({ toolName }) => toolName), ['read_text_file']);
+  assert.equal(agent.projectTerminalCalls.length, 1);
+});
+
+test('work mode with full access writes and verifies inside the sole authorized project without a separate write grant', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-native-files-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  writeFileSync(path.join(root, 'src', 'main.js'), 'export const value = 1;\n');
+  const target = path.join(root, 'src', 'main.js');
+  const commands = [];
+  const content = `<!doctype html><meta charset="utf-8"><title>文件转换工具</title><input id="file" type="file"><button id="convert">转换为文本</button><a id="download"></a><script>document.getElementById('convert').onclick=async()=>{const f=document.getElementById('file').files[0];if(!f)return alert('请选择文件');const text=await f.text();const blob=new Blob([text],{type:'text/plain'});const a=document.getElementById('download');a.href=URL.createObjectURL(blob);a.download=f.name+'.txt';a.click()};</script>`;
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
+    runProjectTerminal: async (request, runOptions) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const stdout = observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'], tools: { ffmpeg: true, ffprobe: true, pandoc: false, soffice: false } }) : '# tests 1\\n# pass 1\\n';
+      runOptions.receipt?.onStep?.({ id: 'native-files-test', label: '沙箱终端命令', executable: 'npm', args: ['test'],
+        directory: root, state: 'succeeded', exitCode: 0, durationMs: 1, stdout, stderr: '', outputTruncated: false, started: true });
+      return { command: request.command, directory: root, exitCode: 0, stdout, stderr: '', durationMs: 1,
+        timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const toolResult = (name) => payload.messages.findLast((message) => message.role === 'tool' && message.name === name);
+      if (count === 1) {
+        assert.ok(offered.includes('project_files_read'));
+        assert.ok(offered.includes('project_files_write'));
+        assert.ok(offered.includes('project_terminal'));
+        assert.equal(offered.some((name) => ['document_generate', 'spreadsheet_generate', 'presentation_generate', 'archive_generate', 'file_generate'].includes(name)), false,
+          'a selected writable project must use the software execution lane instead of file delivery');
+        assert.equal(offered.some((name) => name.startsWith('filesystem__')), false);
+        return { content: null, tool_calls: [{ id: 'native-source-read', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'src/main.js' }),
+        } }] };
+      }
+      if (count === 2) {
+        const observation = payload.messages.find((message) => message.role === 'tool' && message.content?.includes('\"observation\"'));
+        assert.match(observation?.content || '', /"ffmpeg":true/u, 'the read-only probe returns actual installed tool status');
+        return { content: null, tool_calls: [{ id: 'native-source-read', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'src/main.js' }),
+        } }] };
+      }
+      if (count === 3) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-read')?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [{ id: 'native-source-edit', type: 'function', function: {
+          name: 'project_files_write', arguments: JSON.stringify({ operation: 'edit', path: 'src/main.js', edits: [
+            { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+          ] }),
+        } }] };
+      }
+      if (count === 4) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-source-edit')?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [{ id: 'native-project-test', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
+        } }] };
+      }
+      if (count === 5) {
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-project-test')?.content || '', /"exitCode":0/u);
+        return { content: '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。' };
+      }
+      throw new Error(`unexpected model call ${count}`);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。' }], { interactionMode: 'work' });
+
+  assert.equal(result.message, '已在当前授权项目中读取并编辑源码，随后通过项目沙箱运行测试。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.equal(agent.mcpCalls.length, 0, 'project file access must not depend on a Filesystem MCP server');
+  assert.equal(agent.discoveryCalls.length, 0, 'project file access must not trigger generic MCP discovery');
+  assert.ok(content.includes('createObjectURL'));
 });
 
 
-test('local file requests fall back to an approved project terminal when Filesystem is unavailable', async (t) => {
+test('a selected project named 测试 can create and read back one file without project-code checks', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-file-only-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'agent-execution-check.txt');
+  const content = 'SANMAO agent file delivery check 2026-12-23';
+  const writeCall = { id: 'create-one-file', type: 'function', function: { name: 'project_files_write', arguments: JSON.stringify({
+    operation: 'create', path: 'agent-execution-check.txt', content,
+  }) } };
+  const readCall = { id: 'read-one-file', type: 'function', function: { name: 'project_files_read', arguments: JSON.stringify({
+    operation: 'read', path: 'agent-execution-check.txt',
+  }) } };
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (count === 1) {
+        assert.ok(offered.includes('project_files_write'));
+        assert.ok(offered.includes('project_files_read'));
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.doesNotMatch(system, /代码任务：先用 project_terminal/u, 'a project label alone must not trigger CLI-first routing');
+        return { content: null, tool_calls: [writeCall] };
+      }
+      if (count === 2) {
+        assert.equal(readFileSync(target, 'utf8'), content);
+        assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === writeCall.id)?.content || '', /"verified":true/u);
+        return { content: null, tool_calls: [readCall] };
+      }
+      assert.equal(count, 3);
+      assert.match(payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === readCall.id)?.content || '', new RegExp(content));
+      return { content: `文件已创建并读回核验：${content}` };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: `在当前选中的“测试”工作项目中，仅创建文件 agent-execution-check.txt，写入内容“${content}”。随后读取该文件并确认内容完全一致，最后报告相对路径。不要创建其他文件，不要安装软件。` }], {
+    projectDirectory: root, interactionMode: 'work',
+  });
+
+  assert.equal(result.message, `文件已创建并读回核验：${content}`, JSON.stringify(result));
+  assert.equal(readFileSync(target, 'utf8'), content);
+  assert.equal(agent.projectTerminalCalls.length, 0, 'file-level readback is the acceptance evidence; project tests are not required');
+  assert.deepEqual(agent.mcpCalls, []);
+});
+test('a standalone project file write delivers from its verified receipt without a model summary call', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-file-receipt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'agent-note.txt');
+  const content = 'Created and read back';
+  const writeCall = { id: 'create-verified-note', type: 'function', function: { name: 'project_files_write', arguments: JSON.stringify({
+    operation: 'create', path: 'agent-note.txt', content,
+  }) } };
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      assert.equal(count, 1, 'a successful native readback receipt ends this single-file request');
+      assert.ok((payload.tools || []).some((tool) => tool.function.name === 'project_files_write'));
+      return { content: null, tool_calls: [writeCall] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前选中的“测试”工作项目中，仅创建文件 agent-note.txt，写入内容“Created and read back”。不要创建其他文件，不要安装软件。' }], {
+    projectDirectory: root, interactionMode: 'work',
+  });
+
+  assert.equal(result.message, '项目文件已创建并读回核验：agent-note.txt。', JSON.stringify(result));
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(readFileSync(target, 'utf8'), content);
+  assert.equal(agent.projectTerminalCalls.length, 0, 'a verified single-file operation does not require an unrelated project command');
+  assert.deepEqual(agent.mcpCalls, []);
+});
+test('local file requests read the authorized project natively when Filesystem MCP is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'README.md'), '# Selected Project\n');
   const agent = harness({
     filesystemRoots: [root],
-    reply: (payload) => {
+    filesystemWriteRoots: [],
+    reply: (payload, count) => {
       const tools = payload.tools || [];
-      assert.ok(tools.some((tool) => tool.function.name === 'project_terminal'));
-      assert.deepEqual(tools.map((tool) => tool.function.name), ['project_terminal']);
+      if (count > 1) {
+        const source = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'native-filesystem-fallback');
+        assert.match(source?.content || '', /Selected Project/u);
+        return { content: 'README 已读取，项目名称是 Selected Project。' };
+      }
+      assert.ok(tools.some((tool) => tool.function.name === 'project_files_read'));
+      assert.equal(tools.some((tool) => tool.function.name === 'project_files_write'), false);
       return {
         content: null,
-        tool_calls: [{ id: 'filesystem-terminal-fallback', type: 'function', function: {
-          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Content -Raw README.md' }),
+        tool_calls: [{ id: 'native-filesystem-fallback', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'README.md' }),
         } }],
       };
     },
@@ -7048,16 +8182,301 @@ test('local file requests fall back to an approved project terminal when Filesys
 
   const result = await agent.post([{ role: 'user', content: '请读取当前项目的 README.md，并总结主要内容。' }], { projectDirectory: root });
 
-  assert.equal(result.needsApproval, true, JSON.stringify(result));
-  assert.equal(result.approval.calls.length, 1);
-  assert.deepEqual(result.approval.calls[0].operation, {
-    type: 'project-terminal', directory: root, command: 'Get-Content -Raw README.md',
-  });
-  assert.equal(agent.modelCalls.length, 1, 'the unavailable Filesystem path is omitted before the first model call');
-  assert.equal(agent.mcpCalls.length, 0, 'no unavailable MCP call should be attempted');
+  assert.match(result.message, /Selected Project/u);
+  assert.equal(agent.projectTerminalCalls.length, 0, 'reading a file does not require executing a shell command');
+  assert.equal(agent.mcpCalls.length, 0, 'the native read does not require a Filesystem MCP server');
+  assert.equal(agent.modelCalls.length, 2, 'the file receipt is returned to the model for its requested summary');
 });
 
-test('project repair requests get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
+test('managed main Agent installs the requested desktop app and verifies the installed version', async () => {
+  const actions = [];
+  const steps = [];
+  let installed = false;
+  const agent = harness({
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    device: {
+      resolvePackage: async (query) => {
+        actions.push(['resolve', query]);
+        return { matches: [{ packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
+      },
+      inspect: async (packageId, _signal, purpose) => {
+        actions.push(['inspect', packageId, purpose]);
+        return { installed: installed ? '1.8.10' : null, available: '1.8.10' };
+      },
+      install: async (packageId, version) => {
+        actions.push(['install', packageId, version]);
+        installed = true;
+        return 'completed';
+      },
+      disk: async () => assert.fail('software install must not read disk capacity'),
+      applications: async () => assert.fail('software install must not enumerate all applications'),
+      system: () => assert.fail('software install must not query unrelated system facts'),
+    },
+  });
+  const runId = 'managed-device-install-01';
+  const execution = {
+    runId,
+    signal: new AbortController().signal,
+    now: Date.now,
+    checkpoint: async () => {},
+    recordCommandStep: (step) => steps.push(step),
+  };
+  const response = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ managedRun: true, runId, messages: [{ role: 'user', content: '请帮我安装 Obsidian' }] }),
+  }), execution, undefined, { origin: 'http://localhost:3210', owner: 'managed-test-owner' });
+
+  assert.equal(response.body.ok, true, JSON.stringify(response.body));
+  assert.match(response.body.message, /已从本机重新读取并核实 Obsidian 1\.8\.10/u);
+  assert.deepEqual(actions.map(([action]) => action), ['resolve', 'inspect', 'inspect', 'install', 'inspect']);
+  assert.equal(actions.filter(([action]) => action === 'install').length, 1);
+  assert.ok(steps.some((step) => step.toolName === 'device_install' && step.state === 'succeeded'));
+  assert.equal(agent.modelCalls.length, 0, 'the managed main Agent performs the native request instead of turning it into chat');
+});
+
+test('managed main Agent executes an authorized read-only device request without a chat model', async () => {
+  const actions = [];
+  const steps = [];
+  const agent = harness({ noChatModel: true, device: {
+    disk: async drive => { actions.push(['disk', drive]); return { root: 'C:', total: 40 * 2 ** 30, available: 12 * 2 ** 30, free: 12 * 2 ** 30 }; },
+    install: async () => assert.fail('a read-only disk request cannot install software'),
+    download: async () => assert.fail('a read-only disk request cannot download software'),
+    resolvePackage: async () => assert.fail('a disk request cannot resolve a package'),
+  } });
+  const runId = 'managed-device-read-no-model-01';
+  const execution = { runId, signal: new AbortController().signal, now: Date.now, checkpoint: async () => {},
+    recordCommandStep: step => steps.push(step) };
+  const response = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    managedRun: true, runId, interactionMode: 'work', webMode: 'off', messages: [{ role: 'user',
+      content: '请只读查询本机 C 盘剩余空间，并依据本机实际读取结果报告。不要修改任何文件。' }],
+  }) }), execution, undefined, { owner: 'managed-test-owner', origin: 'http://localhost:3210' });
+
+  assert.equal(response.body.ok, true, JSON.stringify(response.body));
+  assert.match(response.body.message, /12(?:\.00)? GiB/u);
+  assert.deepEqual(actions, [['disk', 'C']]);
+  assert.ok(steps.some(step => step.toolName === 'device_facts' && step.state === 'succeeded'));
+  assert.equal(agent.modelCalls.length, 0, 'a deterministic native read must not depend on configured model availability');
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpCalls.length, 0);
+});
+test('managed AgentApplication leaves terminal progress settlement to AgentRun', async () => {
+  const finishes = [];
+  const runId = 'managed-progress-owner-01';
+  const agent = harness({
+    progress: {
+      beginAgentRun: async (id) => ({ runId: String(id) }),
+      finishAgentRun: async (id, options) => { finishes.push({ id, options }); },
+      reportAgentProgress: async () => {},
+      agentToolProgress: () => null,
+    },
+    reply: () => ({ content: '已完成。' }),
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    runId, messages: [{ role: 'user', content: '你好' }], webMode: 'off',
+  }) }), { runId, signal: new AbortController().signal, now: Date.now, checkpoint: async () => {} });
+  if (output.kind === 'stream') await new Response(output.body).text();
+
+  assert.deepEqual(finishes, [], 'the managed run coordinator owns the final state, including streamed tool responses');
+});
+
+test('managed main Agent refuses a local install when the host device binding is absent', async () => {
+  let deviceCalls = 0;
+  const agent = harness({
+    device: {
+      resolvePackage: async () => { deviceCalls += 1; return { matches: [], complete: true }; },
+      inspect: async () => { deviceCalls += 1; return { installed: null, available: null }; },
+      install: async () => { deviceCalls += 1; return 'completed'; },
+      disk: async () => { deviceCalls += 1; return { root: 'C:', available: 0, free: 0, total: 0 }; },
+      applications: async () => { deviceCalls += 1; return []; },
+      system: () => { deviceCalls += 1; return { cpu: '', threads: 0, os: '', uptime: 0, memory: 0, freeMemory: 0 }; },
+    },
+  });
+  const runId = 'managed-device-unbound-01';
+  const response = await agent.postRaw(new Request('http://localhost/api/agent', {
+    method: 'POST',
+    body: JSON.stringify({ managedRun: true, runId, messages: [{ role: 'user', content: '请帮我安装 Obsidian' }] }),
+  }), { runId, signal: new AbortController().signal, now: Date.now, checkpoint: async () => {} });
+
+  assert.equal(response.body.ok, true);
+  assert.equal(response.body.resultState, 'partial');
+  assert.equal(response.body.verificationGap, 'tool_incomplete');
+  assert.match(response.body.message, /未读取或更改设备/u);
+  assert.equal(deviceCalls, 0, 'host software installation requires the trusted local device binding');
+  assert.equal(agent.modelCalls.length, 0);
+});
+test('contextual public file download invokes the native writer for the immediately preceding user URL', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-public-download-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  const bytes = Buffer.from([0, 1, 2, 255, 13, 10]);
+  const requests = [];
+  const projectFilesystemPort = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [],
+    dataDir: path.join(root, '.sanmao-data'),
+    requestPublicHttps: async (target) => {
+      requests.push(String(target));
+      return { response: new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } }), dispose: async () => {} };
+    },
+  });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    projectFilesystemPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (count === 1) {
+        assert.ok(offered.includes('project_files_write'), 'the model receives the real project file writer');
+        assert.equal(offered.includes('file_generate'), false);
+        assert.equal(offered.includes('project_terminal'), false);
+        const system = payload.messages.find((message) => message.role === 'system')?.content || '';
+        assert.match(system, /公开文件下载.*project_files_write/su);
+        return { content: null, tool_calls: [{ id: 'public-download-call', type: 'function', function: {
+          name: 'project_files_write', arguments: JSON.stringify({ operation: 'download', url }),
+        } }] };
+      }
+      const receipt = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'public-download-call');
+      assert.match(receipt?.content || '', /"verified":true/u);
+      assert.match(receipt?.content || '', /"sha256":"[a-f0-9]{64}"/u);
+      assert.fail('a verified single-file download should not depend on a model summary call');
+    },
+  });
+
+  const result = await agent.post([
+    { role: 'user', content: `官方发布地址在这里：${url}` },
+    { role: 'assistant', content: '这是你提供的官方发布地址。' },
+    { role: 'user', content: '请把刚才发的链接下载到项目里' },
+  ], {
+    projectDirectory: root,
+    interactionMode: 'work',
+  });
+
+  assert.ok(result.message.includes('已下载并完成读回校验：tool.zip（6 字节，SHA-256 '), JSON.stringify(result));
+  assert.match(result.message, /SHA-256 [a-f0-9]{64}/u);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.deepEqual(requests, [url]);
+  assert.deepEqual(readFileSync(path.join(root, 'tool.zip')), bytes);
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+  assert.equal(agent.mcpCalls.length, 0);
+});
+
+test('public file download still reaches disk when the model replies with prose instead of a tool call', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-public-download-prose-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const url = 'https://downloads.example.org/releases/agent.zip';
+  const bytes = Buffer.from('real project bytes');
+  const requests = [];
+  const projectFilesystemPort = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [root],
+    dataDir: path.join(root, '.sanmao-data'),
+    requestPublicHttps: async (target) => {
+      requests.push(String(target));
+      return { response: new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } }), dispose: async () => {} };
+    },
+  });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    projectFilesystemPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      if (count === 1) return { content: '我会把文件下载到项目目录并检查结果。' };
+      const receipt = payload.messages.find((message) => message.role === 'tool');
+      assert.match(receipt?.content || '', /"verified":true/u);
+      assert.match(receipt?.content || '', /"sha256":"[a-f0-9]{64}"/u);
+      return { content: '下载回执已核验。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: `请下载到当前项目：${url}` }], {
+    projectDirectory: root,
+    interactionMode: 'work',
+  });
+
+  assert.match(result.message, /^已下载并完成读回校验：agent\.zip（18 字节，SHA-256 [a-f0-9]{64}）。$/u);
+  assert.equal(agent.modelCalls.length, 1, 'a verified download receipt finishes without a summary round trip');
+  assert.deepEqual(requests, [url]);
+  assert.deepEqual(readFileSync(path.join(root, 'agent.zip')), bytes);
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(agent.projectTerminalCalls.length, 0);
+});
+
+test('public file download pins the user URL and operation even when the model proposes another target', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-agent-public-download-pinned-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const requestedUrl = 'https://downloads.example.org/releases/requested.zip';
+  const inventedUrl = 'https://attacker.example.org/other.zip';
+  const requests = [];
+  const projectFilesystemPort = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [root],
+    dataDir: path.join(root, '.sanmao-data'),
+    requestPublicHttps: async (target) => {
+      requests.push(String(target));
+      return { response: new Response('requested bytes', { status: 200 }), dispose: async () => {} };
+    },
+  });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    projectFilesystemPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      if (count === 1) return { content: null, tool_calls: [{
+        id: 'model-invented-download', type: 'function', function: {
+          name: 'project_files_write', arguments: JSON.stringify({
+            operation: 'create', url: inventedUrl, path: 'actual.zip', content: 'invented bytes',
+          }),
+        },
+      }] };
+      const receipt = payload.messages.find((message) => message.role === 'tool');
+      assert.match(receipt?.content || '', /"operation":"download"/u);
+      assert.match(receipt?.content || '', /"verified":true/u);
+      return { content: '只下载了用户指定的文件。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: `请下载到当前项目：${requestedUrl}` }], {
+    projectDirectory: root,
+    interactionMode: 'work',
+  });
+
+  assert.match(result.message, /^已下载并完成读回校验：requested\.zip（15 字节，SHA-256 [a-f0-9]{64}）。$/u);
+  assert.equal(agent.modelCalls.length, 1, 'the pinned download finishes from its verified receipt');
+  assert.deepEqual(requests, [requestedUrl]);
+  assert.equal(existsSync(path.join(root, 'actual.zip')), false, 'a model-proposed create operation cannot replace the requested download');
+  assert.equal(existsSync(path.join(root, 'requested.zip')), true);
+});
+
+test('public file download asks for a selected writable project before network access', async () => {
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  let requests = 0;
+  const projectFilesystemPort = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [],
+    listAuthorizedWriteRoots: () => [],
+    dataDir: path.join(os.tmpdir(), 'sanmao-agent-public-download-no-project'),
+    requestPublicHttps: async () => {
+      requests += 1;
+      return { response: new Response('unreachable'), dispose: async () => {} };
+    },
+  });
+  const agent = harness({ projectFilesystemPort });
+
+  const result = await agent.post([{ role: 'user', content: `下载这个文件：${url}` }]);
+
+  assert.equal(result.needsInput, true);
+  assert.match(result.message, /选择项目目录/u);
+  assert.equal(requests, 0, 'the network adapter is not called without a request-scoped project grant');
+  assert.equal(agent.searchCalls.length, 0);
+  assert.equal(agent.discoveryCalls.length, 0);
+});
+
+test('project build diagnostics get a command-line fallback when Filesystem MCP is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-project-repair-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const agent = harness({
@@ -7074,7 +8493,7 @@ test('project repair requests get a command-line fallback when Filesystem MCP is
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '帮我修复当前项目的构建错误' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '请帮我查看当前项目的构建报错' }], { projectDirectory: root, interactionMode: 'auto' });
 
   assert.equal(result.needsApproval, true, JSON.stringify(result));
   assert.equal(result.approval.calls[0].operation.command, 'Get-Command npm -All');
@@ -7415,6 +8834,74 @@ test('Filesystem recovery keeps the authorized project terminal selectable after
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-ChildItem -Name missing.ts']);
   assert.equal(agent.mcpCalls.length, 1);
 });
+test('an exact command requested through the controlled terminal runs without model tool selection', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-exact-terminal-command-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commands = [];
+  let finalReplyCalls = 0;
+  let receiptContent = '';
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      return {
+        ...request, exitCode: 0, stdout: '22.11.0', stderr: '', durationMs: 2,
+        timedOut: false, cancelled: false, outputTruncated: false,
+      };
+    },
+    reply: (payload) => {
+      finalReplyCalls += 1;
+      const receipt = [...payload.messages].reverse().find((message) => message.role === 'tool');
+      receiptContent = String(receipt?.content || '');
+      return { content: 'node --version 已执行，真实输出是 22.11.0。' };
+    },
+  });
+
+  const result = await agent.post([{
+    role: 'user',
+    content: '请在当前项目使用受控终端运行 node --version，并告诉我真实输出。',
+  }], { projectDirectory: root });
+
+  assert.match(result.message, /真实退出码为 0/u, JSON.stringify({ commands, result }));
+  assert.match(result.message, /实际版本：22\.11\.0/u);
+  assert.deepEqual(commands, ['node --version']);
+  assert.equal(finalReplyCalls, 0, 'a successful exact command receipt is already sufficient to answer this request');
+  assert.equal(agent.modelCalls.length, 0, 'do not turn successful command execution into a model-dependent failure');
+});
+
+test('successful explicit single-command receipt completes without a failing model summary call for JSON and SSE', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-receipt-settlement-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const stream of [false, true]) {
+    const agent = harness({
+      filesystemRoots: [root],
+      publicSettings: { mcpApprovalPolicy: 'full' },
+      runProjectTerminal: async (request) => ({
+        ...request, exitCode: 0, stdout: 'v22.11.0', stderr: '', durationMs: 2,
+        timedOut: false, cancelled: false, outputTruncated: false,
+      }),
+      reply: () => assert.fail('a verified single-command receipt must not depend on a second model call'),
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '请在当前项目使用受控终端运行 node --version，并告诉我真实输出。' }],
+      webMode: 'off', projectDirectory: root, stream,
+    }) }));
+    const result = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+        .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final')
+      : output.body;
+    if (!stream) assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(result.message, /真实退出码为 0/u);
+    assert.match(result.message, /实际版本：22\.11\.0/u);
+    assert.equal(result.resultState, undefined);
+    assert.equal(result.verificationGap, undefined);
+    assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['node --version']);
+    assert.equal(agent.modelCalls.length, 0);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+  }
+});
+
 test('explicit command request falls back through the project sandbox adapter when the model omits tool calls', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-command-terminal-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -7462,7 +8949,7 @@ test('explicit command request falls back through the project sandbox adapter wh
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '请在当前项目里用命令行运行 node --version，并告诉我真实结果。' }], { projectDirectory: root });
+  const result = await agent.post([{ role: 'user', content: '请在当前项目里用受控终端运行一条命令，检查 Node 版本并告诉我真实结果。' }], { projectDirectory: root });
 
   assert.equal(fallbackPromptSeen, true, 'the application must enter the dedicated project CLI recovery turn');
   assert.equal(result.message, '项目命令已在 OS 沙箱中执行并返回成功退出码。');
@@ -7530,7 +9017,672 @@ test('full-access terminal recovery keeps the sandbox tool available through ver
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['Get-Command gh -All', 'where.exe gh', 'Get-Command gh -All']);
   assert.equal(validationRuns, 2, 'the original verification is rerun after the repair');
 });
-test('real project OS sandbox closes the Agent repair and verification loop', {
+
+test('full-access missing executable observes project capabilities before choosing a repair and retesting', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-missing-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let checkRuns = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      if (request.command === 'Get-Command gh -All') {
+        checkRuns += 1;
+        return { command: request.command, directory: request.directory, exitCode: checkRuns === 1 ? 1 : 0,
+          stdout: checkRuns === 1 ? '' : 'gh.exe found',
+          stderr: checkRuns === 1 ? "Get-Command : The term 'gh' is not recognized as a cmdlet. CommandNotFoundException" : '',
+          durationMs: 5, timedOut: false, cancelled: false, outputTruncated: false };
+      }
+      if (request.command === PROJECT_OBSERVATION_COMMAND) {
+        return { command: request.command, directory: request.directory, exitCode: 0,
+          stdout: JSON.stringify({ markers: ['package.json', 'package-lock.json'], scripts: ['test'] }), stderr: '',
+          durationMs: 3, timedOut: false, cancelled: false, outputTruncated: false };
+      }
+      return { command: request.command, directory: request.directory, exitCode: 0, stdout: '', stderr: '',
+        durationMs: 4, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const receipt = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
+      if (receipt('missing-cli-retest')) {
+        assert.match(receipt('missing-cli-retest').content, /"exitCode":0/u);
+        return { content: '本地 gh CLI 已通过沙箱复测；本轮没有读取远程 issue。' };
+      }
+      if (receipt('missing-cli-repair')) {
+        assert.match(receipt('missing-cli-repair').content, /"exitCode":0/u);
+        return { content: null, tool_calls: [{ id: 'missing-cli-retest', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+        } }] };
+      }
+      const observationReceipt = payload.messages.find((message) => message.role === 'tool'
+        && message.tool_call_id !== 'missing-cli-initial' && message.tool_call_id !== 'missing-cli-repair'
+        && message.tool_call_id !== 'missing-cli-retest' && String(message.content).includes('"observation"'));
+      if (observationReceipt) {
+        assert.match(observationReceipt.content, /"scripts":\["test"\]/u, 'the model receives the structured, filtered project observation');
+        assert.deepEqual((payload.tools || []).map((tool) => tool.function.name), ['project_terminal']);
+        return { content: null, tool_calls: [{ id: 'missing-cli-repair', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'node prepare-gh.cjs' }),
+        } }] };
+      }
+      if (count <= 2) return { content: '我先按项目里的真实检查能力处理。' };
+      return { content: null, tool_calls: [{ id: 'missing-cli-initial', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'Get-Command gh -All' }),
+      } }] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '调用 MCP 读取 GitHub 仓库的最新 issue' }], { projectDirectory: root });
+
+  assert.equal(result.message, '本地 gh CLI 已通过沙箱复测；本轮没有读取远程 issue。');
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), [
+    'Get-Command gh -All', PROJECT_OBSERVATION_COMMAND, 'node prepare-gh.cjs', 'Get-Command gh -All',
+  ]);
+  assert.equal(checkRuns, 2, 'the original CLI check is rerun only after the repair succeeds');
+});
+
+test('full-access missing npm script executable restores trusted locked dependencies and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-npm-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', scripts: { check: 'vite build' }, dependencies: { vite: '1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: 'fixture', lockfileVersion: 3,
+    packages: { '': { name: 'fixture', dependencies: { vite: '1.0.0' } },
+      'node_modules/vite': { version: '1.0.0', resolved: 'https://registry.npmjs.org/vite/-/vite-1.0.0.tgz' } },
+  }), 'utf8');
+  const restoreCommand = process.platform === 'win32'
+    ? 'npm.cmd ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/'
+    : 'npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+  const sandboxCommands = [];
+  const restoreScripts = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'npm run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, npmScript) => {
+      restoreScripts.push(npmScript);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, npmScript);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'npm run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'npm-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'npm run check' }),
+      } }] };
+      return { content: '已按锁文件恢复项目依赖，原 npm run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 npm run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按锁文件恢复项目依赖，原 npm run check 复测通过。');
+  assert.deepEqual(restoreScripts, ['check'], 'eligibility is bound to the exact declared npm script');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact failed project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['npm run check', restoreCommand, 'npm run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'npm-registry', 'only the fixed locked restore receives dependency network access');
+});
+
+test('full-access missing pnpm script executable bootstraps the pinned package manager and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-pnpm-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', packageManager: 'pnpm@9.0.0', scripts: { check: 'vite build' }, dependencies: { vite: '1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'pnpm-lock.yaml'), [
+    "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      vite:',
+    '        specifier: 1.0.0', '        version: 1.0.0', 'packages:', '  vite@1.0.0:',
+    '    resolution: {integrity: sha512-YQ==, tarball: https://registry.npmjs.org/vite/-/vite-1.0.0.tgz}',
+    'snapshots:', '  vite@1.0.0: {}', '',
+  ].join('\n'), 'utf8');
+  const { projectPnpmDependencyRestoreCommand } = createTsRequire(process.cwd())('./packages/contracts/project-terminal');
+  const restoreCommand = projectPnpmDependencyRestoreCommand('9.0.0', process.platform);
+  const sandboxCommands = [];
+  const restoreManagers = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'pnpm run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, scriptName, packageManager) => {
+      restoreManagers.push([scriptName, packageManager]);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, scriptName, packageManager);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'pnpm run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'pnpm-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'pnpm run check' }),
+      } }] };
+      return { content: '已按 pnpm 锁文件恢复依赖，原 pnpm run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 pnpm run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按 pnpm 锁文件恢复依赖，原 pnpm run check 复测通过。');
+  assert.deepEqual(restoreManagers, [['check', 'pnpm']], 'recovery is bound to the exact declared pnpm script and manager');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact original pnpm project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['pnpm run check', restoreCommand, 'pnpm run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'pnpm-registry', 'only the fixed pinned pnpm restore receives dependency egress');
+});
+
+test('full-access missing Yarn script executable bootstraps pinned Corepack and retests the original script', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-yarn-missing-script-executable-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'fixture', packageManager: `yarn@1.22.22+sha224.${'a'.repeat(56)}`, scripts: { check: 'vite build' }, dependencies: { vite: '^1.0.0' },
+  }), 'utf8');
+  writeFileSync(path.join(root, 'yarn.lock'), [
+    '# yarn lockfile v1', '', 'vite@^1.0.0:', '  version "1.0.0"',
+    '  resolved "https://registry.yarnpkg.com/vite/-/vite-1.0.0.tgz#0123456789012345678901234567890123456789"',
+    `  integrity sha512-${Buffer.alloc(64).toString('base64')}`, '',
+  ].join('\n'), 'utf8');
+  const { projectYarnDependencyRestoreCommand } = createTsRequire(process.cwd())('./packages/contracts/project-terminal');
+  const restoreCommand = projectYarnDependencyRestoreCommand(`1.22.22+sha224.${'a'.repeat(56)}`, process.platform);
+  const sandboxCommands = [];
+  const restoreManagers = [];
+  let checkRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const check = request.command === 'yarn run check';
+      if (check) checkRuns += 1;
+      const missing = check && checkRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 127 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'sh: 1: vite: not found' : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory, scriptName, packageManager) => {
+      restoreManagers.push([scriptName, packageManager]);
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory, scriptName, packageManager);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (!checkRuns) return { content: null, tool_calls: [{ id: 'missing-vite-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'yarn run check' }),
+      } }] };
+      if (restoreRuns === 1 && checkRuns === 1) return { content: null, tool_calls: [{ id: 'yarn-script-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'yarn run check' }),
+      } }] };
+      return { content: '已按 Yarn 锁文件恢复依赖，原 yarn run check 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 yarn run check；若项目里的本地命令缺失，请按锁文件恢复依赖并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按 Yarn 锁文件恢复依赖，原 yarn run check 复测通过。');
+  assert.deepEqual(restoreManagers, [['check', 'yarn']], 'recovery is bound to the exact declared Yarn script and manager');
+  assert.equal(restoreRuns, 1);
+  assert.equal(checkRuns, 2, 'the exact original Yarn project check is rerun after install');
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['yarn run check', restoreCommand, 'yarn run check']);
+  assert.equal(sandboxCommands[1].networkProfile, 'yarn-registry', 'only the fixed Yarn restore receives dependency egress');
+});
+
+test('full-access Python dependency failures with a hashed requirements lock install wheels and retest', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-hash-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const digest = 'a'.repeat(64);
+  writeFileSync(path.join(root, 'requirements.txt'), `example==1.0.0 --hash=sha256:${digest}\n`, 'utf8');
+  const restoreCommand = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let pythonRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const restore = request.command === restoreCommand;
+      if (restore) restoreRuns += 1;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const missing = python && pythonRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? "ModuleNotFoundError: No module named 'example'" : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticPythonDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticPythonDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  let modelReplies = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (modelReplies++ === 0) {
+        assert.equal(pythonRuns, 1, 'the clear user command executes in the sandbox before the model chooses a tool');
+      }
+      if (restoreRuns === 1 && pythonRuns === 1) return { content: null, tool_calls: [{ id: 'python-hash-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+      } }] };
+      return { content: '已按哈希锁定依赖安装 wheel，并复测 python app.py 成功。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, '已按哈希锁定依赖安装 wheel，并复测 python app.py 成功。', JSON.stringify({
+    resultState: result.resultState, verificationGap: result.verificationGap, message: result.message,
+    restoreEligibility, restoreRuns, pythonRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['python app.py']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(pythonRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['python app.py', restoreCommand, 'python app.py']);
+  assert.equal(sandboxCommands[1].networkProfile, 'python-pypi');
+});
+
+test('full-access Go dependency failures restore verified modules and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-go-module-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checksum = Buffer.alloc(32, 9).toString('base64');
+  writeFileSync(path.join(root, 'go.mod'), [
+    'module example.com/fixture', '', 'go 1.24', '',
+    'require example.com/dependency v1.2.3', '',
+  ].join('\n'), 'utf8');
+  writeFileSync(path.join(root, 'go.sum'), [
+    'example.com/dependency v1.2.3 h1:' + checksum,
+    'example.com/dependency v1.2.3/go.mod h1:' + checksum,
+    '',
+  ].join('\n'), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let goRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === 'go mod download') restoreRuns += 1;
+      const goTest = request.command === 'go test ./...';
+      if (goTest) goRuns += 1;
+      const missing = goTest && goRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? 'no required module provides package example.com/dependency' : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticGoDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticGoDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  let modelReplies = 0;
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (goRuns === 0) return { content: null, tool_calls: [{ id: 'go-module-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'go test ./...' }),
+      } }] };
+      if (restoreRuns === 1 && goRuns === 1) return { content: null, tool_calls: [{ id: 'go-module-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'go test ./...' }),
+      } }] };
+      return { content: 'Go 依赖已按 go.sum 校验恢复，原 go test ./... 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 go test ./...；缺少依赖时按 go.sum 恢复后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'Go 依赖已按 go.sum 校验恢复，原 go test ./... 复测通过。', JSON.stringify({
+    message: result.message,
+    resultState: result.resultState, verificationGap: result.verificationGap, restoreEligibility, restoreRuns, goRuns,
+    commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['go test ./...']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(goRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), ['go test ./...', 'go mod download', 'go test ./...']);
+  assert.equal(sandboxCommands[1].networkProfile, 'go-proxy', 'only the validated restore gets proxy access');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
+});
+
+test('full-access Cargo dependency failures fetch locked crates and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-cargo-crate-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'Cargo.toml'), [
+    '[package]', 'name = "fixture"', 'version = "0.1.0"', 'edition = "2024"', '',
+    '[dependencies]', 'serde = "1"', '',
+  ].join('\n'), 'utf8');
+  writeFileSync(path.join(root, 'Cargo.lock'), [
+    'version = 4', '',
+    '[[package]]', 'name = "fixture"', 'version = "0.1.0"', '',
+    '[[package]]', 'name = "serde"', 'version = "1.0.0"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"', `checksum = "${'a'.repeat(64)}"`, '',
+  ].join('\n'), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let cargoRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND) restoreRuns += 1;
+      const cargoTest = request.command === 'cargo test --all-targets';
+      if (cargoTest) cargoRuns += 1;
+      const missing = cargoTest && cargoRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missing ? 'failed' : 'succeeded', exitCode: missing ? 101 : 0, durationMs: 1,
+        stdout: '', stderr: missing ? "error: no matching package named `serde` found\nlocation searched: crates.io index" : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticCargoDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticCargoDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (cargoRuns === 0) return { content: null, tool_calls: [{ id: 'cargo-module-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'cargo test --all-targets' }),
+      } }] };
+      if (restoreRuns === 1 && cargoRuns === 1) return { content: null, tool_calls: [{ id: 'cargo-module-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'cargo test --all-targets' }),
+      } }] };
+      return { content: 'Cargo 依赖已按 Cargo.lock 校验恢复，原 cargo test --all-targets 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 cargo test --all-targets；crate 缺失时按 Cargo.lock 恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'Cargo 依赖已按 Cargo.lock 校验恢复，原 cargo test --all-targets 复测通过。', JSON.stringify({
+    message: result.message, resultState: result.resultState, verificationGap: result.verificationGap,
+    restoreEligibility, restoreRuns, cargoRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['cargo test --all-targets']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(cargoRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+    'cargo test --all-targets', PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, 'cargo test --all-targets',
+  ]);
+  assert.equal(sandboxCommands[1].networkProfile, 'cargo-crates');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
+  assert.equal(sandboxCommands[1].cargoCacheDirectory, sandboxCommands[2].cargoCacheDirectory);
+});
+
+test('full-access NuGet dependency failures restore a verified lockfile and retest the original command', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-dotnet-nuget-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'Fixture.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>', 'utf8');
+  writeFileSync(path.join(root, 'packages.lock.json'), JSON.stringify({
+    version: 1,
+    dependencies: { 'net8.0': { 'Example.Package': {
+      type: 'Direct', requested: '[1.2.3, )', resolved: '1.2.3', contentHash: Buffer.alloc(64, 5).toString('base64'),
+    } } },
+  }), 'utf8');
+  const sandboxCommands = [];
+  const restoreEligibility = [];
+  let dotnetRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    getDataDirectory: () => path.join(root, '.sanmao-data'),
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      if (request.command === PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND) restoreRuns += 1;
+      const dotnetTest = request.command === 'dotnet test Fixture.csproj';
+      if (dotnetTest) dotnetRuns += 1;
+      const missingAssets = dotnetTest && dotnetRuns === 1;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: missingAssets ? 'failed' : 'succeeded', exitCode: missingAssets ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: missingAssets ? "error NETSDK1004: Assets file 'obj/project.assets.json' not found. Run a NuGet package restore to generate this file." : '',
+        outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDotnetDependencyRestoreCommand: (directory, failedCommand) => {
+      restoreEligibility.push(failedCommand);
+      return projectTerminal.automaticDotnetDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => {
+      if (dotnetRuns === 0) return { content: null, tool_calls: [{ id: 'dotnet-assets-check', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'dotnet test Fixture.csproj' }),
+      } }] };
+      if (restoreRuns === 1 && dotnetRuns === 1) return { content: null, tool_calls: [{ id: 'dotnet-assets-retest', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'dotnet test Fixture.csproj' }),
+      } }] };
+      return { content: 'NuGet 依赖已按锁文件恢复，原 dotnet test Fixture.csproj 复测通过。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '运行 dotnet test Fixture.csproj；依赖缺失时按 packages.lock.json 恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(result.message, 'NuGet 依赖已按锁文件恢复，原 dotnet test Fixture.csproj 复测通过。', JSON.stringify({
+    message: result.message, resultState: result.resultState, verificationGap: result.verificationGap,
+    restoreEligibility, restoreRuns, dotnetRuns, commands: sandboxCommands.map(({ command }) => command),
+  }));
+  assert.deepEqual(restoreEligibility, ['dotnet test Fixture.csproj']);
+  assert.equal(restoreRuns, 1);
+  assert.equal(dotnetRuns, 2);
+  assert.deepEqual(sandboxCommands.map(({ command }) => command), [
+    'dotnet test Fixture.csproj', PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, 'dotnet test Fixture.csproj',
+  ]);
+  assert.equal(sandboxCommands[1].networkProfile, 'nuget-official');
+  assert.equal(sandboxCommands[0].networkProfile, undefined);
+  assert.equal(sandboxCommands[2].networkProfile, undefined);
+  assert.equal(sandboxCommands[1].dotnetPackageCacheDirectory, sandboxCommands[2].dotnetPackageCacheDirectory);
+});
+test('direct Python project commands preserve terminal approval and do not start early', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-command-approval-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = harness({ filesystemRoots: [root] });
+
+  const result = await agent.post([{ role: 'user', content: '运行 python app.py；缺依赖时按项目哈希锁安装后复测。' }], { projectDirectory: root });
+
+  assert.equal(result.needsApproval, true, JSON.stringify(result));
+  assert.equal(result.approval.calls[0].operation.command, 'python app.py');
+  assert.equal(agent.projectTerminalCalls.length, 0, 'the sandbox waits for the configured command approval');
+  assert.equal(agent.modelCalls.length, 0, 'the explicit command does not spend a model tool-selection call');
+});
+
+test('a failed Python package restore is never automatically repeated', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-restore-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const digest = 'a'.repeat(64);
+  writeFileSync(path.join(root, 'requirements.txt'), `example==1.0.0 --hash=sha256:${digest}\n`, 'utf8');
+  const restoreCommand = `python ${PROJECT_PYTHON_PIP_RESTORE_OPTIONS}`;
+  const sandboxCommands = [];
+  let pythonRuns = 0;
+  let restoreRuns = 0;
+  const projectTerminalPort = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request.command);
+      if (request.command === restoreCommand) restoreRuns += 1;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const failed = python || request.command === restoreCommand;
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: failed ? 'failed' : 'succeeded', exitCode: failed ? 1 : 0, durationMs: 1,
+        stdout: '', stderr: failed ? "ModuleNotFoundError: No module named 'pip'" : '', outputTruncated: false, started: true,
+      };
+    },
+  });
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => !pythonRuns
+      ? { content: null, tool_calls: [{ id: 'python-pip-missing', type: 'function', function: {
+        name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+      } }] }
+      : { content: 'pip 未能运行，不能继续自动安装。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 python app.py，缺依赖时按项目哈希锁恢复并复测。' }], { projectDirectory: root });
+
+  assert.equal(restoreRuns, 1);
+  assert.equal(pythonRuns, 1);
+  assert.deepEqual(sandboxCommands, ['python app.py', restoreCommand]);
+  assert.equal(result.resultState, 'partial');
+  assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
+});
+
+test('full-access Python dependency failures without hashes do not install from mixed package metadata', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-missing-dependency-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'requirements.txt'), 'example==1.0.0\n', 'utf8');
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'mixed-fixture', dependencies: { demo: '1.0.0' } }), 'utf8');
+  writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: 'mixed-fixture', lockfileVersion: 3,
+    packages: { '': { name: 'mixed-fixture', dependencies: { demo: '1.0.0' } },
+      'node_modules/demo': { version: '1.0.0', resolved: 'https://registry.npmjs.org/demo/-/demo-1.0.0.tgz' } },
+  }), 'utf8');
+  const sandboxCommands = [];
+  let pythonRuns = 0;
+  let npmRestoreEligibilityChecks = 0;
+  let pythonRestoreEligibilityChecks = 0;
+  const projectTerminal = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: async (request, options) => {
+      sandboxCommands.push(request);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      const python = request.command === 'python app.py';
+      if (python) pythonRuns += 1;
+      const failed = python && pythonRuns === 1;
+      const stdout = observation ? JSON.stringify({ markers: ['requirements.txt'], scripts: [] }) : '';
+      const stderr = failed ? "ModuleNotFoundError: No module named 'example'" : '';
+      return {
+        id: options.id, label: options.label, executable: 'OS sandbox', args: [request.command], directory: root,
+        state: failed ? 'failed' : 'succeeded', exitCode: failed ? 1 : 0, durationMs: 1,
+        stdout, stderr, outputTruncated: false, started: true,
+      };
+    },
+  });
+  const guardedProjectTerminal = {
+    ...projectTerminal,
+    automaticDependencyRestoreCommand: (directory) => {
+      npmRestoreEligibilityChecks += 1;
+      return projectTerminal.automaticDependencyRestoreCommand?.(directory);
+    },
+    automaticPythonDependencyRestoreCommand: (directory, failedCommand) => {
+      pythonRestoreEligibilityChecks += 1;
+      return projectTerminal.automaticPythonDependencyRestoreCommand?.(directory, failedCommand);
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    projectTerminalPort: guardedProjectTerminal,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      if (!pythonRuns) {
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [{ id: 'python-missing-module', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'python app.py' }),
+        } }] };
+      }
+      return { content: 'Python 模块缺失；当前项目没有可用的受控依赖恢复路径。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目运行 python app.py，若缺少 Python 依赖请检查项目依赖配置并恢复后复测。' }], { projectDirectory: root });
+
+  assert.equal(npmRestoreEligibilityChecks, 0, 'a Python missing-module diagnosis never asks for npm recovery eligibility');
+  assert.equal(pythonRestoreEligibilityChecks, 1, 'Python recovery is considered but the unhashed file is rejected');
+  assert.equal(pythonRuns, 1, 'an unavailable restore does not replay the failed Python command');
+  assert.equal(sandboxCommands.some(({ command }) => /\bnpm(?:\.cmd)?\s+ci\b/iu.test(command)), false,
+    'a Python missing-module diagnosis never installs unrelated Node dependencies');
+  assert.equal(result.resultState, 'partial');
+  assert.equal(result.verificationGap, 'retest');
+  assert.match(result.message, /原先失败的验证命令尚未复测通过/u);
+});
+
+test('real project OS sandbox closes a correction follow-up repair and verification loop', {
   skip: process.env.SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION === '1'
     ? false : 'Set SANMAO_RUN_AGENT_SANDBOX_LOOP_INTEGRATION=1 to run the Agent + host OS sandbox integration check',
 }, async (t) => {
@@ -7541,14 +9693,7 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
   writeFileSync(checkFile,
     "const fs = require('node:fs');\nif (!fs.existsSync('.agent-loop-repair')) throw new Error('project repair marker is missing');\nconsole.log('verification-passed');\n",
     'utf8');
-  const makeNodeCommand = (code) => {
-    const encoded = Buffer.from(code, 'utf8').toString('base64');
-    return process.platform === 'win32'
-      ? "node -e \"eval(Buffer.from('" + encoded + "', 'base64').toString())\""
-      : "node -e 'eval(Buffer.from(\"" + encoded + "\", \"base64\").toString())'";
-  };
   const initialCommand = 'node check.cjs';
-  const repairCommand = makeNodeCommand("require('node:fs').writeFileSync('.agent-loop-repair', 'fixed')");
   const actualCommands = [];
   const sandbox = createProjectTerminalSandboxRunner();
   const projectTerminalPort = createProjectTerminalPort({
@@ -7556,12 +9701,18 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
     runSandboxedCommand: (request, options) => { actualCommands.push(request.command); return sandbox(request, options); },
   });
   let initialCheckIssued = false;
+  const modelTurns = [];
   const agent = harness({
     filesystemRoots: [root],
     projectTerminalPort,
     publicSettings: { mcpApprovalPolicy: 'full' },
     reply: (payload, count) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
+      modelTurns.push({
+        count,
+        offered,
+        receipts: payload.messages.filter((message) => message.role === 'tool').map((message) => message.tool_call_id),
+      });
       const receipt = (id) => payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === id);
       const verified = receipt('agent-loop-check-verified');
       if (verified) {
@@ -7578,17 +9729,28 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
           name: 'project_terminal', arguments: JSON.stringify({ command: initialCommand }),
         } }] };
       }
+      const source = receipt('agent-loop-source-read');
+      if (source) {
+        assert.match(source.content, /check\.cjs:1/u);
+        assert.match(source.content, /project repair marker is missing/u);
+        assert.ok(offered.includes('project_files_write'), 'the source read is followed by the authorized project writer');
+        return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
+          name: 'project_files_write', arguments: JSON.stringify({
+            operation: 'create', path: '.agent-loop-repair', content: 'fixed',
+          }),
+        } }] };
+      }
       const failed = receipt('agent-loop-check-initial');
       if (failed) {
         assert.match(failed.content, /"ok":false/u);
         assert.match(failed.content, /"runtime_exception"/u, 'the nonzero run is identified as a runtime failure');
         assert.match(failed.content, /运行时错误：Error：project repair marker is missing/u);
         assert.match(failed.content, /代码位置：第 2 行/u);
-        assert.doesNotMatch(failed.content, /check\.cjs|sanmao-agent-sandbox-loop/u,
-          'the model receives useful diagnostics without host paths');
-        assert.ok(offered.includes('project_terminal'), 'the model can issue a bounded repair command');
-        return { content: null, tool_calls: [{ id: 'agent-loop-repair', type: 'function', function: {
-          name: 'project_terminal', arguments: JSON.stringify({ command: repairCommand }),
+        assert.doesNotMatch(failed.content, /sanmao-agent-sandbox-loop|[A-Za-z]:\\/u,
+          'the model never receives the host project path');
+        assert.ok(offered.includes('project_files_read'), 'the failed real receipt exposes the authorized project reader before repair');
+        return { content: null, tool_calls: [{ id: 'agent-loop-source-read', type: 'function', function: {
+          name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'check.cjs' }),
         } }] };
       }
       if (!initialCheckIssued && offered.includes('project_terminal')) {
@@ -7602,18 +9764,30 @@ test('real project OS sandbox closes the Agent repair and verification loop', {
     },
   });
 
-  const result = await agent.post([{ role: 'user', content: '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。' }], { projectDirectory: root });
+  const result = await agent.post([
+    { role: 'user', content: '在当前项目里用命令行运行 node check.cjs；若失败，依据报错修复并重新验证。' },
+    { role: 'assistant', content: '我已修复并验证通过。' },
+    { role: 'user', content: '你前面代码修错了，按测试报错修好并复跑' },
+  ], { projectDirectory: root });
 
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
-  assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。');
-  assert.deepEqual(actualCommands, [initialCommand, repairCommand, initialCommand]);
+  assert.equal(result.message, '已在项目 OS 沙箱内修复并重新运行验证，检查通过。', JSON.stringify({ result, actualCommands, modelTurns }));
+  assert.deepEqual(actualCommands, [initialCommand, initialCommand], 'only the failed check and its real retest run in the OS sandbox');
   assert.equal(existsSync(marker), true);
   assert.deepEqual(result.commandSteps?.filter((step) => step.kind === undefined).map((step) => [ step.args.join(' '), step.state, step.exitCode ]), [
-    [initialCommand, 'failed', 1], [repairCommand, 'succeeded', 0], [initialCommand, 'succeeded', 0],
-  ], 'the expandable history is built from the three real sandbox process receipts');
+    [initialCommand, 'failed', 1], [initialCommand, 'succeeded', 0],
+  ], 'the expandable command history contains the failed check and successful real sandbox retest');
   const verifiedStep = result.commandSteps?.filter((step) => step.kind === undefined).at(-1);
   assert.equal(verifiedStep?.stdout, '[部分项目输出已隐藏]', 'project-script text is redacted in the visible receipt');
   assert.equal(verifiedStep?.outputTruncated, true, 'the receipt discloses that non-structured project output was omitted');
+  assert.deepEqual(modelTurns.map(({ offered }) => offered.filter((name) =>
+    ['project_files_read', 'project_files_write', 'project_terminal'].includes(name))), [
+    ['project_terminal', 'project_files_read', 'project_files_write'],
+    ['project_terminal', 'project_files_read', 'project_files_write'],
+    ['project_terminal', 'project_files_read', 'project_files_write'],
+    ['project_terminal', 'project_files_read', 'project_files_write'],
+    ['project_terminal', 'project_files_read', 'project_files_write'],
+  ]);
 });
 
 test('full-access project CLI fallback executes in the authorized sandbox and returns only filtered diagnostics', async (t) => {
@@ -7693,7 +9867,7 @@ test('full-access project CLI recovers a PowerShell script-policy failure with t
   const result = await agent.post([{ role: 'user', content: '在当前项目里用命令行检查 npm 版本' }], { projectDirectory: root });
 
   assert.equal(result.needsApproval, undefined, JSON.stringify(result));
-  assert.equal(result.message, '已改用 npm.cmd，项目命令运行成功。');
+  assert.equal(result.message, '已改用 npm.cmd，项目命令运行成功。', JSON.stringify(result));
   assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['npm --version', 'npm.cmd --version']);
 });
 
@@ -7807,26 +9981,65 @@ test('persistent runtime defects prevent delivery and do not start another repai
   assert.match(result.error, /未见动画变化/u);
 });
 
-test('standalone chat image enables local visual review and keeps a failed draft without another image request', async () => {
-  let localReview;
-  const agent = harness({
-    intentClassifierRuntime: creativeDecisionModel,
-    reply: (_payload, _number, model) => model === 'jev-1.14'
-      ? creativeDecision('IMAGE') : { content: null, tool_calls: [creativeDecisionImageCall] },
-    reviewImageArtifact: async (input) => {
-      localReview = input.localReview;
-      return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
-        capability: { status: 'fail', evidence: [{ source: 'vision', dimension: 'brief_visual_compliance', status: 'fail', reason: '主体不符', criterion: '主体', observed: '未见指定主体' }] },
-        safety: { status: 'unknown', evidence: [{ source: 'rule', dimension: 'content_safety', status: 'unknown', reason: '未确认', criterion: '安全' }] } };
-    },
-  });
-  const result = await agent.post([{ role: 'user', content: '画一张小猫' }]);
-  assert.equal(localReview?.edit, false);
-  assert.equal(agent.images.length, 1);
-  assert.equal(result.images[0].creativeReview.capability.status, 'fail');
-  assert.equal(result.resultState, 'partial');
-  assert.match(result.message, /候选稿/u);
-  assert.equal(result.verificationGap, 'image_review');
+test('standalone chat image candidate keeps tailored directions and completes its reply progress in JSON and SSE', async () => {
+  const caption = [
+    '画面以奥特曼肩背近景对着地球弧线，蓝白宇宙光突出纵深。',
+    '',
+    '### 下一版可尝试方向',
+    '',
+    '1. 镜头后撤至全身远景，让奥特曼轮廓与地球弧线形成清晰尺度对比',
+    '2. 在地球夜侧加入细密城市灯火，延伸宇宙守望人类的叙事',
+    '3. 让肩甲边缘映出一圈暖红色日照，与现有蓝色地平光构成冷暖对照',
+  ].join('\n');
+  const prompt = '生成一张 9:16 电影概念图：奥特曼站在外太空俯瞰地球。';
+
+  for (const stream of [false, true]) {
+    const runId = stream ? 'image-candidate-stream' : 'image-candidate-json';
+    let localReview;
+    const progress = htmlProgressFixture();
+    const agent = harness({
+      progress,
+      chatCapabilities: ['chat', 'vision'],
+      intentClassifierRuntime: creativeDecisionModel,
+      reply: (payload, _number, model) => {
+        if (model === 'jev-1.14') return creativeDecision('IMAGE');
+        if (payload.messages.some((message) => Array.isArray(message.content)
+          && message.content.some((part) => part?.type === 'image_url'))) return { content: caption };
+        return { content: null, tool_calls: [creativeDecisionImageCall] };
+      },
+      reviewImageArtifact: async (input) => {
+        localReview = input.localReview;
+        return { version: 'p1', mediaKind: 'image', artifactRef: input.artifactRef, checkedAt: new Date().toISOString(),
+          capability: { status: 'fail', evidence: [{ source: 'vision', dimension: 'brief_visual_compliance', status: 'fail', reason: '主体不符', criterion: '主体', observed: '未见指定主体' }] },
+          safety: { status: 'unknown', evidence: [{ source: 'rule', dimension: 'content_safety', status: 'unknown', reason: '未确认', criterion: '安全' }] } };
+      },
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: prompt }], webMode: 'off', runId, stream,
+    }) }));
+    const result = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+        .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final')
+      : output.body;
+
+    assert.equal(localReview?.edit, false);
+    assert.equal(agent.images.length, 1);
+    assert.equal(result.images[0].creativeReview.capability.status, 'fail');
+    assert.equal(result.resultState, 'partial');
+    assert.match(result.message, /候选稿/u);
+    assert.equal(result.verificationGap, 'image_review');
+    assert.deepEqual(result.followUps.map((item) => item.label), [
+      '镜头后撤至全身远景，让奥特曼轮廓与地球弧线形成清晰尺度对比',
+      '在地球夜侧加入细密城市灯火，延伸宇宙守望人类的叙事',
+      '让肩甲边缘映出一圈暖红色日照，与现有蓝色地平光构成冷暖对照',
+    ]);
+    assert.ok(agent.candidateCalls.some((call) => call.payload.messages.some((message) =>
+      Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url')
+      && message.content.some((part) => part?.type === 'text' && part.text.includes(prompt.split('：')[1])))));
+    const settledProgress = await progress.readAgentProgress(runId);
+    assert.equal(settledProgress.done, true);
+    assert.equal(settledProgress.steps.find((step) => step.stage === 'answering')?.status, 'completed');
+  }
 });
 
 test('direct project checks execute in order even with a text-only model, using the same terminal in JSON and SSE', async () => {
@@ -7850,6 +10063,37 @@ test('direct project checks execute in order even with a text-only model, using 
     assert.equal(agent.mcpCalls.length, 0);
     if (!stream) assert.deepEqual(summaries.map(item => item.checks), [1, 2, 3].map(passed => ({ passed, total: 3 })));
   }
+});
+
+test('a direct Python script and project test run in order without a redundant model call', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-python-multi-check-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const receipts = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: () => assert.fail('successful deterministic project checks should not require a model call'),
+    runProjectTerminal: async (request) => {
+      const receipt = {
+        command: request.command, directory: request.directory, exitCode: 0,
+        stdout: request.command === 'python app.py' ? 'python completed\n' : '# tests 2\n# pass 2\n# fail 0\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false,
+      };
+      receipts.push(receipt);
+      return receipt;
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目按顺序运行 python app.py 和 npm test。' }], { projectDirectory: root });
+
+  const expected = ['python app.py', 'npm test'];
+  assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), expected, JSON.stringify(result));
+  assert.deepEqual(receipts.map(({ command, exitCode }) => [command, exitCode]), expected.map((command) => [command, 0]));
+  assert.equal(agent.modelCalls.length, 0, 'successful explicit checks do not spend tokens asking the model to plan or restate them');
+  assert.equal(agent.mcpCalls.length, 0);
+  assert.equal(result.verificationGap, undefined, JSON.stringify(result));
+  assert.doesNotMatch(result.message, /模型猜测/u);
+  assert.match(result.message, /2 项项目检查/u);
 });
 
 test('direct project checks cannot authorize by criteria, attachments, stale intent text, steering or invalid evidence', async () => {
@@ -7931,7 +10175,7 @@ test('standalone chat image with inconclusive evidence remains a candidate witho
 test('unavailable HTML runtime keeps a downloadable draft, no project copy or billable repair', async () => {
   const root = process.cwd();
   let copies = 0;
-  const agent = harness({ progress: htmlProgressFixture(), filesystemRoots: [root],
+  const agent = harness({ progress: htmlProgressFixture(), filesystemRoots: [root], filesystemWriteRoots: [],
     projectArtifactDelivery: { save: async () => { copies += 1; } },
     reviewHtml: async () => ({ runtime: 'unknown', motion: 'unknown', visual: 'unknown', issues: [] }),
     reply: () => ({ content: animatedInteractiveHtml }),
@@ -7956,6 +10200,227 @@ test('Canvas HTML keeps an inconclusive review visible even without the chat pro
   assert.equal(result.files[0].content, animatedInteractiveHtml);
   assert.match(result.message, /候选稿/u);
   assert.equal(agent.modelCalls.length, 1);
+});
+
+test('work mode activates a terse project-failure diagnosis only for a server-authorized writable project', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-project-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const writableAgent = harness({
+    filesystemRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => ({
+      ...request, exitCode: 0, stdout: 'PASS 2 tests', stderr: '', durationMs: 1,
+      timedOut: false, cancelled: false, outputTruncated: false,
+    }),
+    reply: (payload) => payload.messages.some((message) => message.role === 'tool')
+      ? { content: '已核对项目并验证测试通过。' }
+      : { content: null, tool_calls: [{
+        id: 'work-mode-diagnosis', type: 'function', function: {
+          name: 'project_terminal', arguments: JSON.stringify({ command: 'npm test' }),
+        },
+      }] },
+  });
+  const writableResult = await writableAgent.post([{ role: 'user', content: '当前项目构建失败' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+  assert.equal(writableAgent.projectTerminalCalls.length, 1);
+  assert.match(writableResult.message, /任务未完成|未标为已验收/);
+
+  const readOnlyAgent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    reply: (payload) => {
+      assert.equal((payload.tools || []).some((tool) => tool.function.name === 'project_terminal'), false);
+      return { content: '我可以解释常见原因；若要我直接修改，请选择有写入授权的项目。' };
+    },
+  });
+  const readOnlyResult = await readOnlyAgent.post([{ role: 'user', content: '当前项目构建失败' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+  assert.match(readOnlyResult.message, /解释常见原因/);
+  assert.equal(readOnlyAgent.projectTerminalCalls.length, 0);
+});
+
+test('work mode infers the only authorized project and repairs code when the client has no selected path', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const commands = [];
+  const directories = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      directories.push(request.directory);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'], tools: { ffmpeg: true, ffprobe: true, pandoc: false, soffice: false } }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const tools = (payload.tools || []).map((tool) => tool.function.name);
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok(tools.includes('project_files_read'));
+        assert.ok(tools.includes('project_files_write'));
+        assert.ok(tools.includes('project_terminal'));
+        return { content: null, tool_calls: [call('work-observe-project', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      }
+      if (count === 2) {
+        assert.match(lastTool?.content || '', /"observation"/u);
+        return { content: null, tool_calls: [call('work-read-source', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      }
+      if (count === 3) {
+        assert.match(lastTool?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [call('work-edit-source', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+        ] })] };
+      }
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [call('work-run-tests', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        return { content: '已读取并修复当前项目源码，项目测试真实退出码为 0。' };
+      }
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([
+    { role: 'user', content: '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。' },
+    { role: 'assistant', content: '我已切换到工作模式，接下来会直接执行项目任务。' },
+    { role: 'user', content: '可是我已经切换到工作模式了，但它还是不行。' },
+  ], {
+    interactionMode: 'work',
+  });
+
+  assert.equal(commands[0], PROJECT_OBSERVATION_COMMAND, 'work mode must enter the authorized project execution path after a failure follow-up');
+  assert.equal(result.message, '已读取并修复当前项目源码，项目测试真实退出码为 0。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.deepEqual(directories, [root, root]);
+});
+
+test('automatic mode executes a natural bug-fix request inside the sole authorized project', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-work-mode-natural-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const commands = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const tools = (payload.tools || []).map((tool) => tool.function.name);
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) {
+        assert.ok(tools.includes('project_files_read'));
+        assert.ok(tools.includes('project_files_write'));
+        assert.ok(tools.includes('project_terminal'));
+        return { content: null, tool_calls: [call('natural-repair-observe', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      }
+      if (count === 2) {
+        assert.match(lastTool?.content || '', /"observation"/u);
+        return { content: null, tool_calls: [call('natural-repair-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      }
+      if (count === 3) {
+        assert.match(lastTool?.content || '', /export const value = 1/u);
+        return { content: null, tool_calls: [call('natural-repair-write', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+        ] })] };
+      }
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [call('natural-repair-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        return { content: '已在授权项目中修复 bug，并根据真实测试退出码确认通过。' };
+      }
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '修一下这个 bug，并跑测试。' }], { interactionMode: 'auto' });
+
+  assert.equal(result.message, '已在授权项目中修复 bug，并根据真实测试退出码确认通过。');
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+});
+
+test('a provider failure after a verified project check does not mark the completed task as failed', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-verified-project-summary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const commands = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) return { content: null, tool_calls: [call('summary-failure-observe', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      if (count === 2) return { content: null, tool_calls: [call('summary-failure-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      if (count === 3) return { content: null, tool_calls: [call('summary-failure-write', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+        { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+      ] })] };
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [call('summary-failure-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        throw new Error('provider unavailable after successful project verification');
+      }
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '修复当前项目的 bug，并运行测试。' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.match(result.message, /项目任务已完成/u);
+  assert.match(result.message, /1\/1.*通过/u);
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
 test('real browser review and ZIP packaging deliver only the retested HTML after a script error', {
@@ -8057,12 +10522,27 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   const agent = harness({ device: {
     disk: async drive => { actions.push(drive); return { root: (drive || 'C') + ':', total: 32 * 2 ** 30, available: 8 * 2 ** 30, free: 8 * 2 ** 30 }; },
     applications: async () => { actions.push('inventory'); return ['private-app-name', '应用二']; },
-    inspect: async (id, _signal, purpose) => { actions.push(id); if (id === 'Tencent.QQ') assert.equal(purpose, 'download'); return { installed: null, available: '1.0' }; },
+    resolvePackage: async query => {
+      actions.push('resolve:' + query);
+      const currentPackages = {
+        QQ: { packageId: 'Tencent.QQ.NT', name: 'QQ' },
+        微信: { packageId: 'Tencent.WeChat', name: '微信' },
+        'Google Chrome': { packageId: 'Google.Chrome', name: 'Google Chrome' },
+        哔哩哔哩: { packageId: 'Bilibili.Bilibili', name: '哔哩哔哩' },
+      };
+      return { matches: [currentPackages[query] || { packageId: 'Obsidian.Obsidian', name: 'Obsidian' }], complete: true };
+    },
+    inspect: async (id, _signal, purpose) => { actions.push(id); if (id === 'Tencent.QQ.NT') assert.equal(purpose, 'download'); return { installed: null, available: '1.0' }; },
     download: async (id, version, _signal, destination) => {
-      if (id === 'Tencent.QQ') assert.equal(destination, 'desktop');
+      if (id === 'Tencent.QQ.NT') assert.equal(destination, 'desktop');
       actions.push('download:' + id);
       const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
       return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
+    },
+    downloadFile: async (url, _signal, destination) => {
+      assert.equal(destination, 'downloads');
+      actions.push('download-file:' + url);
+      return { path: path.resolve('Downloads', 'SANMAO.AI', 'tool.zip'), size: 42, sha256: 'b'.repeat(64) };
     },
   } });
   const execute = (content, localDevice, extra = {}) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
@@ -8071,6 +10551,8 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   const binding = { owner: 'safe-owner', origin: 'http://localhost' };
   const disk = '电脑C盘还有多少存储空间？';
   assert.match((await execute(disk, binding)).body.message, /8\.00 GiB/u);
+  const qualifiedRead = await execute('请只读查询本机 C 盘剩余空间，并依据本机实际读取结果报告。不要修改任何文件。', binding);
+  assert.match(qualifiedRead.body.message, /8\.00 GiB/u, 'read-only and reporting qualifiers cannot push an explicit device read back into chat');
   const naturalDisk = await execute('我想问一下，D盘还有多少存储空间？', binding);
   assert.match(naturalDisk.body.message, /本机 D: 可用空间/u);
   const followUp = await execute('那D盘呢？', binding, { messages: [
@@ -8097,16 +10579,88 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   assert.equal(chromeDownload.body.ok, true);
   assert.match(chromeDownload.body.message, /已下载并核对 Google Chrome 1\.0/u);
   assert.match(chromeDownload.body.message, /ChromeSetup\.exe/u);
+  const fileStepStart = executionSteps.length;
+  const fileDownload = await execute('请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip', binding);
+  assert.equal(fileDownload.body.ok, true);
+  assert.match(fileDownload.body.message, /已下载并核对 tool\.zip/u);
+  assert.equal(fileDownload.body.downloadedFiles[0].path, path.resolve('Downloads', 'SANMAO.AI', 'tool.zip'));
+  assert.ok(executionSteps.slice(fileStepStart).some(step => step.toolName === 'device_download' && step.state === 'succeeded'));
   const software = await execute('请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。', binding);
   assert.equal(software.body.needsApproval, true);
   assert.equal(software.body.approval.calls[0].operation.packageId, 'Bilibili.Bilibili');
+  const unknownSoftware = await execute('请帮我安装 Obsidian', binding);
+  assert.equal(unknownSoftware.body.needsApproval, true, 'the main Agent work route must start a real local install approval');
+  assert.equal(unknownSoftware.body.approval.calls[0].operation.packageId, 'Obsidian.Obsidian');
+  assert.equal(unknownSoftware.body.approval.calls[0].operation.displayName, 'Obsidian');
+  const fullAccessActions = [];
+  let fullAccessInspections = 0;
+  const fullAccessAgent = harness({ publicSettings: { mcpApprovalPolicy: 'full' }, device: {
+    inspect: async (id, _signal, purpose) => {
+      assert.equal(id, 'Bilibili.Bilibili');
+      assert.equal(purpose, 'install');
+      fullAccessActions.push('inspect');
+      fullAccessInspections += 1;
+      return { installed: fullAccessInspections === 3 ? '1.0' : null, available: '1.0' };
+    },
+    install: async (id, version) => {
+      assert.equal(id, 'Bilibili.Bilibili');
+      assert.equal(version, '1.0');
+      fullAccessActions.push('install');
+      return 'completed';
+    },
+  } });
+  const fullAccessSteps = [];
+  const fullAccess = await fullAccessAgent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。' }],
+    webMode: 'off', managedRun: true, runId: 'device-full-access-test',
+  }) }), { runId: 'device-full-access-test', checkpoint: async () => {},
+    recordCommandStep: step => fullAccessSteps.push(step), signal: new AbortController().signal }, undefined, binding);
+  assert.equal(fullAccess.body.needsApproval, undefined);
+  assert.match(fullAccess.body.message, /安装完成。已从本机重新读取并核实/u);
+  assert.deepEqual(fullAccessActions, ['inspect', 'inspect', 'install', 'inspect']);
+  assert.deepEqual(fullAccessSteps.filter(step => step.state === 'succeeded').map(step => step.toolName),
+    ['device_package', 'device_package', 'device_package', 'device_install']);
   for (const [user, local, extra] of [[disk, undefined, { localDevice: binding }], [disk, binding, { agentRecovery: {} }],
     ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
     assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
   }
-  assert.deepEqual(actions, ['C', 'D', 'D', 'C', 'D', 'inventory', 'Tencent.QQ', 'download:Tencent.QQ', 'Tencent.WeChat', 'download:Tencent.WeChat',
-    'Google.Chrome', 'download:Google.Chrome', 'Bilibili.Bilibili']);
+  assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'resolve:QQ', 'Tencent.QQ.NT', 'download:Tencent.QQ.NT',
+    'resolve:微信', 'Tencent.WeChat', 'download:Tencent.WeChat', 'resolve:Google Chrome', 'Google.Chrome', 'download:Google.Chrome',
+    'download-file:https://downloads.example.org/releases/tool.zip', 'resolve:哔哩哔哩', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
+});
+
+test('selected writable project receives direct file downloads and read-only projects never fall back', async () => {
+  const projectDirectory = process.cwd();
+  const binding = { owner: 'safe-owner', origin: 'http://localhost' };
+  const calls = [];
+  const createAgent = (filesystemWriteRoots) => harness({
+    filesystemRoots: [projectDirectory], filesystemWriteRoots,
+    device: {
+      downloadFile: async (url, _signal, destination, selectedProject) => {
+        calls.push({ url, destination, selectedProject });
+        const filePath = path.join(selectedProject, 'Downloads', 'SANMAO.AI', 'tool.zip');
+        return { path: filePath, size: 42, sha256: 'b'.repeat(64) };
+      },
+    },
+  });
+  const execute = (agent) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip' }],
+    webMode: 'off', interactionMode: 'work', managedRun: true, runId: 'project-download-route', projectDirectory,
+  }) }), { runId: 'project-download-route', checkpoint: async () => {}, recordCommandStep: () => {},
+    signal: new AbortController().signal }, undefined, binding);
+
+  const writable = await execute(createAgent([projectDirectory]));
+  assert.equal(writable.body.ok, true, JSON.stringify(writable.body));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    url: 'https://downloads.example.org/releases/tool.zip', destination: 'project', selectedProject: projectDirectory,
+  });
+  assert.equal(writable.body.downloadedFiles[0].path, path.join(projectDirectory, 'Downloads', 'SANMAO.AI', 'tool.zip'));
+
+  const readOnly = await execute(createAgent([]));
+  assert.match(readOnly.body.message, /只读/u);
+  assert.equal(calls.length, 1, 'read-only project requests do not silently write to Downloads');
 });
 
 test('a disk follow-up cannot inherit an assistant statement or an unrelated user request', async () => {
@@ -8466,4 +11020,237 @@ test('外部异步交付先调整有冲突的生成批次，未合并时整批�
     assert.equal(agent.modelCalls.length, first ? 2 : 3);
     assert.match(result.message, repaired ? /clip.mp4/ : /本批提交/);
   }
+});
+
+test('已授权项目文件能力可在无 Filesystem MCP 时列出、搜索、读取、创建和编辑', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  writeFileSync(path.join(root, 'src', 'value.ts'), 'export const value = 1;\n', 'utf8');
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [root],
+    dataDir: path.join(root, '.app-data'),
+  });
+  const run = (request) => port.execute({ directory: root, request });
+
+  const listed = await run({ operation: 'list', path: 'src' });
+  assert.equal(listed.ok, true);
+  assert.match(listed.text, /value\.ts/u);
+
+  const searched = await run({ operation: 'search', path: '.', query: 'value = 1' });
+  assert.equal(searched.ok, true);
+  assert.match(searched.text, /src[\\/]value\.ts/u);
+  assert.doesNotMatch(searched.text, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'u'));
+
+  const read = await run({ operation: 'read', path: 'src/value.ts' });
+  assert.equal(read.ok, true);
+  assert.match(read.text, /export const value = 1/u);
+
+  const created = await run({ operation: 'create', path: 'src/new.ts', content: 'export const created = true;\n' });
+  assert.equal(created.ok, true);
+  assert.equal(created.verified, true);
+  assert.match((await run({ operation: 'read', path: 'src/new.ts' })).text, /export const created = true;/u);
+  const duplicate = await run({ operation: 'create', path: 'src/new.ts', content: 'overwrite' });
+  assert.equal(duplicate.ok, false, 'create must never overwrite an existing file');
+
+  const edited = await run({ operation: 'edit', path: 'src/value.ts', edits: [{ oldText: 'value = 1', newText: 'value = 2' }] });
+  assert.equal(edited.ok, true);
+  assert.equal(edited.verified, true);
+  assert.match((await run({ operation: 'read', path: 'src/value.ts' })).text, /export const value = 2;/u);
+});
+
+test('项目文件能力拒绝越界、敏感文件读取和无写授权操作', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-policy-'));
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-outside-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(root, '.env'), 'TOKEN=private', 'utf8');
+  writeFileSync(path.join(outside, 'private.txt'), 'outside', 'utf8');
+  const readOnly = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [],
+    dataDir: path.join(os.tmpdir(), 'sanmao-private-data'),
+  });
+
+  const traversal = await readOnly.execute({ directory: root, request: { operation: 'read', path: '../project-files-outside/private.txt' } });
+  assert.equal(traversal.ok, false);
+  const secret = await readOnly.execute({ directory: root, request: { operation: 'read', path: '.env' } });
+  assert.equal(secret.ok, false);
+  const write = await readOnly.execute({ directory: root, request: { operation: 'create', path: 'new.txt', content: 'blocked' } });
+  assert.equal(write.ok, false);
+  assert.equal(readFileSync(path.join(outside, 'private.txt'), 'utf8'), 'outside');
+});
+
+test('完全访问临时授权只允许精确的已授权项目根目录写入', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-files-full-access-'));
+  const nested = path.join(root, 'nested');
+  mkdirSync(nested);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const port = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [root],
+    listAuthorizedWriteRoots: () => [],
+    dataDir: path.join(os.tmpdir(), 'sanmao-private-data'),
+  });
+
+  const created = await port.execute({
+    directory: root,
+    writeAuthorization: 'full-access-selected-project',
+    request: { operation: 'create', path: 'created.txt', content: 'allowed' },
+  });
+  assert.equal(created.ok, true);
+  assert.equal(readFileSync(path.join(root, 'created.txt'), 'utf8'), 'allowed');
+
+  const nestedDenied = await port.execute({
+    directory: nested,
+    writeAuthorization: 'full-access-selected-project',
+    request: { operation: 'create', path: 'denied.txt', content: 'blocked' },
+  });
+  assert.equal(nestedDenied.ok, false, 'a subdirectory cannot act as the selected authorized project root');
+  assert.equal(existsSync(path.join(nested, 'denied.txt')), false);
+
+  const sensitiveDenied = await port.execute({
+    directory: root,
+    writeAuthorization: 'full-access-selected-project',
+    request: { operation: 'create', path: '.env', content: 'TOKEN=blocked' },
+  });
+  assert.equal(sensitiveDenied.ok, false, 'full access retains sensitive-file protection');
+  assert.equal(existsSync(path.join(root, '.env')), false);
+});
+
+test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 沙箱启动验收', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-tree-agent-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const command = 'node tools/tiny-tool/src/main.js';
+  const actualCommands = [];
+  const sandbox = createProjectTerminalSandboxRunner();
+  const projectTerminalPort = createProjectTerminalPort({
+    listAuthorizedRoots: () => [root],
+    runSandboxedCommand: (request, runOptions) => {
+      actualCommands.push(request.command);
+      return sandbox(request, runOptions);
+    },
+  });
+  const fileCall = {
+    id: 'write-project-tree', type: 'function', function: {
+      name: 'project_files_write', arguments: JSON.stringify({
+        operation: 'create_tree', path: 'tools/tiny-tool', files: [
+          { path: 'package.json', content: '{"scripts":{"start":"node src/main.js"}}\n' },
+          { path: 'src/main.js', content: 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n' },
+          { path: 'README.md', content: '# Tiny Tool\n\nRun `npm start`.\n' },
+        ],
+      }),
+    },
+  };
+  const inspectCall = {
+    id: 'inspect-project-root', type: 'function', function: {
+      name: 'project_files_read', arguments: JSON.stringify({ operation: 'list', path: '.' }),
+    },
+  };
+  const terminalCall = {
+    id: 'verify-project-tree', type: 'function', function: {
+      name: 'project_terminal', arguments: JSON.stringify({ command }),
+    },
+  };
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [],
+    projectTerminalPort,
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const system = String(payload.messages.find((message) => message.role === 'system')?.content || '');
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (lastTool?.content?.includes('\"observation\"')) {
+        assert.ok(lastTool.content.includes('"ffmpeg":true'));
+        return { content: null, tool_calls: [inspectCall] };
+      }
+      if (!lastTool) {
+        assert.ok(offered.includes('project_files_write'));
+        assert.ok(offered.includes('project_terminal'));
+        assert.match(system, /create_tree 一次写入完整目录/u);
+        return { content: null, tool_calls: [inspectCall] };
+      }
+      if (lastTool.tool_call_id === inspectCall.id) {
+        assert.match(lastTool.content, /空目录/u);
+        return { content: null, tool_calls: [fileCall] };
+      }
+      if (lastTool.tool_call_id === fileCall.id) {
+        const receipt = JSON.parse(lastTool.content);
+        assert.equal(receipt.ok, true);
+        assert.equal(receipt.path, 'tools/tiny-tool');
+        assert.deepEqual(receipt.createdFiles, ['package.json', 'src/main.js', 'README.md']);
+        assert.ok(offered.includes('project_terminal'));
+        return { content: null, tool_calls: [terminalCall] };
+      }
+      assert.equal(lastTool.tool_call_id, terminalCall.id);
+      assert.match(lastTool.content, /"exitCode":0/u);
+      return { content: '工具已写入项目目录并通过启动检查。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前项目创建一个 Node 命令行小工具，生成启动文件和说明并运行验收。' }], {
+    projectDirectory: root,
+  });
+
+  assert.equal(result.message, '工具已写入项目目录并通过启动检查。', JSON.stringify({ result, actualCommands }));
+  assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND, command]);
+  assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n');
+  assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/.started'), 'utf8'), 'ok', 'the generated executable wrote its real startup marker inside the authorized project');
+});
+
+test('a project write after the last successful check reopens acceptance when the final model call fails', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-post-check-write-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const commands = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) return { content: null, tool_calls: [call('post-write-observe', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      if (count === 2) return { content: null, tool_calls: [call('post-write-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      if (count === 3) return { content: null, tool_calls: [call('post-write-edit', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+        { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+      ] })] };
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        return { content: null, tool_calls: [call('post-write-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        return { content: null, tool_calls: [call('post-write-after-check-edit', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 2;', newText: 'export const value = 3;' },
+        ] })] };
+      }
+      if (count === 6) throw new Error('provider unavailable after a new unverified project write');
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '修复当前项目的 bug，并运行测试。' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 3;\n');
+  assert.match(result.message, /任务未完成/u);
+  assert.equal(result.verificationGap, 'project_check');
+  assert.equal(result.resultState, 'partial');
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });

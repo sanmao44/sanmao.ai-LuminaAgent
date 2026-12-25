@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isAdminRequest, isLoopbackRequest, networkMode } from '@/lib/auth';
+import { isAuthorizedHostRequest, isLoopbackRequest, networkMode } from '@/lib/auth';
 import { isLocalLifecycleEnabled } from '@/lib/local-lifecycle';
 import { addPickedLocalProject, eligibleLocalProjects, grantLocalProjectAccess, listLocalProjectDirectories, listLocalProjectWriteDirectories, readLocalProjectGrant, revokeLocalProjectAccess, setLocalProjectWriteAccess } from '@/lib/agent/project-access';
 import { pickFolder } from '@/lib/mcp/pick-folder';
@@ -18,20 +18,28 @@ export function assistantRunOwner(request: Request) {
 
 export function browserBinding(request: Request) {
   try {
-    // The local launchers opt in and bind to loopback. A default HTTP/LAN
-    // deployment must not grant execution merely because Host says localhost.
-    if (networkMode() !== 'local' || !isLocalLifecycleEnabled() || !isLoopbackRequest(request) || !isAdminRequest(request)
+    const mode = networkMode();
+    const loopback = isLoopbackRequest(request);
+    // Local mode is enabled by the host launcher. In LAN mode, every authenticated
+    // same-origin admin browser may bind local project and device access.
+    const hostExecutionEnabled = mode === 'local'
+      ? isLocalLifecycleEnabled()
+      : mode === 'lan';
+    if (!hostExecutionEnabled || !isAuthorizedHostRequest(request) || (mode === 'local' && !loopback)
       || request.headers.get('sec-fetch-site') !== 'same-origin') return null;
     const url = new URL(request.url);
     const host = request.headers.get('host') || url.host;
     const forwardedHost = request.headers.get('x-forwarded-host');
     const forwardedAddress = request.headers.get('x-forwarded-for');
     if ((forwardedHost && forwardedHost.toLowerCase() !== host.toLowerCase())
-      || (forwardedAddress && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(forwardedAddress.toLowerCase()))) return null;
+      || (forwardedAddress && (mode === 'local' || loopback)
+        && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(forwardedAddress.toLowerCase()))) return null;
     const browserOrigin = new URL(`${url.protocol}//${host}`);
     if (browserOrigin.host !== host.toLowerCase() || browserOrigin.port !== url.port
-      || !['localhost', '127.0.0.1', '[::1]'].includes(browserOrigin.hostname)) return null;
-    if (request.method !== 'GET' && request.headers.get('origin') !== browserOrigin.origin) return null;
+      || ['0.0.0.0', '::', '[::]'].includes(browserOrigin.hostname)
+      || (mode === 'local' && !['localhost', '127.0.0.1', '[::1]'].includes(browserOrigin.hostname))) return null;
+    const origin = request.headers.get('origin');
+    if ((origin && origin !== browserOrigin.origin) || (request.method !== 'GET' && !origin)) return null;
     return { origin: browserOrigin.origin, owner: assistantRunOwner(request) };
   } catch { return null; }
 }
@@ -64,7 +72,7 @@ export async function handleAgentProjectAccessRequest(request: Request, chooseFo
   const binding = browserBinding(request);
   if (!binding) return request.method === 'GET'
     ? Response.json({ available: false, projects: [], commandProjects: [], writeProjects: [], grant: null } satisfies AgentProjectAccessState, { headers: noStore })
-    : Response.json({ error: '只允许在本机同源页面更改项目授权。' }, { status: 403, headers: noStore });
+    : Response.json({ error: '请在主机本机或已登录的局域网页面更改项目授权。' }, { status: 403, headers: noStore });
   const token = grantToken(request);
   if (request.method === 'GET') {
     const grant = await readLocalProjectGrant(binding, token);

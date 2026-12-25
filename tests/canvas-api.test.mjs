@@ -132,6 +132,31 @@ test('canvas image generation follows SANMAO response protocol', async () => {
   });
 });
 
+test('canvas masked outpaint sends a provider mask and a separate local preservation mask', async () => {
+  let request;
+  const source = 'data:image/png;base64,SOURCE';
+  const providerMask = 'data:image/png;base64,EDIT';
+  const preservationMask = 'data:image/png;base64,PROTECT';
+  await withFetch(async (input, options) => {
+    request = { input, options };
+    return jsonResponse({ images: [] });
+  }, () => api.generateCanvasImage({
+    imageOperation: 'edit',
+    prompt: '补全扩展区域',
+    model: 'gpt-image-2.6-sunburst',
+    maskUrl: providerMask,
+    preservationMaskUrl: preservationMask,
+    references: [{ url: source, name: '扩图底图' }],
+  }));
+
+  const body = JSON.parse(request.options.body);
+  assert.equal(request.input, '/api/generate');
+  assert.equal(body.imageOperation, 'edit');
+  assert.equal(body.mask, providerMask);
+  assert.equal(body.preservationMask, preservationMask);
+  assert.deepEqual(body.references, [source]);
+});
+
 test('canvas image generation preserves Cangyuan counts up to ten', async () => {
   let request;
   await withFetch(async (input, options) => {
@@ -249,6 +274,32 @@ test('canvas image generation sends the explicit image operation for references'
     assert.equal(payload.imageOperation, 'generate');
     assert.equal(payload.references.length, 1);
     assert.equal(payload.referenceImages.length, 1);
+  } finally {
+    mocks.restore();
+  }
+});
+
+test('canvas reference generation submits the connected image without an edit mask', async () => {
+  const mocks = withImageCanvas({ width: 1200, height: 800 });
+  try {
+    let request;
+    const reference = 'data:image/png;base64,reference';
+    await withFetch(async (input, options) => {
+      request = { input, options };
+      return jsonResponse({ images: [{ url: '/generated.png' }] });
+    }, () => api.generateCanvasImage({
+      prompt: '填充扩展画布中的白色区域，延续参考图现有画面',
+      model: 'gpt-image-2.6-sunburst',
+      imageOperation: 'reference-generate',
+      references: [{ url: reference, name: '扩图底图' }],
+    }));
+
+    assert.equal(request.input, '/api/generate');
+    const payload = JSON.parse(request.options.body);
+    assert.equal(payload.imageOperation, 'reference-generate');
+    assert.deepEqual(payload.references, [reference]);
+    assert.equal('mask' in payload, false);
+    assert.equal('preservationMask' in payload, false);
   } finally {
     mocks.restore();
   }
@@ -730,7 +781,7 @@ test('canvas rejects excess reference media before uploading or generating', asy
   }
 });
 
-test('canvas Cangyuan video omits unsupported stale basic controls', async () => {
+test('canvas Cangyuan video preserves supported aspect and resolution while omitting stale audio', async () => {
   let payload;
   await withFetch(async (_input, options) => {
     payload = JSON.parse(options.body);
@@ -739,7 +790,7 @@ test('canvas Cangyuan video omits unsupported stale basic controls', async () =>
     prompt: 'two speakers discussing a story', modelRawId: 'mu1-muse-podcast',
     videoTransport: 'cangyuan-videos', duration: 120, aspect: '9:16', resolution: '1080p', audio: true,
   }));
-  assert.deepEqual(payload.input, { prompt: 'two speakers discussing a story', seconds: 120, referenceImages: [] });
+  assert.deepEqual(payload.input, { prompt: 'two speakers discussing a story', seconds: 120, aspectRatio: '9:16', resolution: '1080p', referenceImages: [] });
 });
 
 test('canvas Cangyuan video seed rejects fractional and unsafe values before submission', async () => {

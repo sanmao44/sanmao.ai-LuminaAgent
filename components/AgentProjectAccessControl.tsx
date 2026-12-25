@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu';
 import type { AgentProjectAccessState, AgentProjectGrant } from '@/packages/contracts/project-command';
+import type { AgentApprovalPolicy } from './agent-approval-policy';
 import { useAgentProjectFilesystem } from './useAgentProjectFilesystem';
 
 const pickFolder = 'pick-local-project';
@@ -12,8 +13,9 @@ const folderName = (path: string) => path.split(/[\\/]/u).filter(Boolean).at(-1)
 
 const folderIcon = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 19V5h6l2 3h10v11Z" /></svg>;
 
-export default function AgentProjectAccessControl({ directory, access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, onSelectDirectory }: {
+export default function AgentProjectAccessControl({ directory, approvalPolicy = 'trusted', access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, onSelectDirectory }: {
   directory: string | null;
+  approvalPolicy?: AgentApprovalPolicy;
   access: AgentProjectAccessState | null;
   busy: boolean;
   projectGrant: AgentProjectGrant | null;
@@ -52,7 +54,8 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
   const projectAvailable = Boolean(directory && available && !missing && projects.includes(directory));
   const filesystem = useAgentProjectFilesystem(directory, projectAvailable);
   const activeGrant = projectGrant && projectGrant.directory === directory ? projectGrant : null;
-  const projectWriteEnabled = Boolean(directory && access?.writeProjects.includes(directory));
+  const fullAccessWrite = approvalPolicy === 'full' && projectAvailable;
+  const projectWriteEnabled = fullAccessWrite || Boolean(directory && access?.writeProjects.includes(directory));
   const eligible = Boolean(directory && access?.commandProjects?.includes(directory));
   const permissionHint = activeGrant
     ? `点击恢复每次确认。授权 ${new Date(activeGrant.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} 到期；不会中断已启动的进程。`
@@ -61,7 +64,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
     ? '当前项目可运行固定检查。'
     : '固定检查需要 package.json 脚本或 tsconfig.json。';
 
-  const terminalHint = '通用终端命令默认逐条审批。开启「完全访问」后，可在授权项目的系统沙箱中自动执行和修改文件。';
+  const terminalHint = '开启「完全访问」后，当前已授权项目内的文件可自动读写，项目命令在系统沙箱中自动执行。其他目录授权不变。';
   const filesystemLabel = filesystem.working ? filesystem.progress
     : filesystem.loading ? '检查文件工具…'
       : filesystem.ready ? '文件已就绪'
@@ -71,6 +74,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
     ? projectWriteEnabled ? '本地文件工具已就绪，可在当前项目读写；其他目录权限不变。' : '本地文件工具已启动且只读。本轮新生成的交付文件仍会自动存入当前项目，不覆盖已有文件。'
     : filesystem.status?.state === 'unavailable'
       ? '当前本机环境无法启动 Filesystem；新生成的交付文件仍可自动存入项目。'
+      : fullAccessWrite ? '完全访问已允许本轮在当前已授权项目内读写；Filesystem 工具可选启用，生成的交付文件仍自动存入项目且不覆盖。'
       : '首次启用会下载并安装官方 Filesystem 服务；本地文件工具默认只读。选中项目后，本轮新生成的交付文件会自动存入项目且不覆盖；修改现有文件仍需单独授权。';
 
   async function apply(action: () => Promise<void>) {
@@ -93,7 +97,7 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
     ...projects.map((path) => ({ value: path, label: folderName(path), icon: folderIcon, description: path })),
     ...(missing && directory ? [{ value: directory, label: `${folderName(directory)}（目录失效）`, description: directory, icon: folderIcon, disabled: true }] : []),
     ...(available ? [{ value: pickFolder, label: '选择本机文件夹…', icon: folderIcon, description: '只读加入项目；不自动授权命令或写入。' }]
-      : access ? [{ value: refreshProjects, label: '本机启动模式下可选择项目', disabled: true }]
+      : access ? [{ value: refreshProjects, label: '请在主机本机或登录后的局域网模式选择项目', disabled: true }]
       : [{ value: refreshProjects, label: '重新读取项目列表' }]),
   ];
   if (directory && !available) options.push({ value: directory, label: `${folderName(directory)}（未连接）`, icon: folderIcon, disabled: true });
@@ -141,16 +145,18 @@ export default function AgentProjectAccessControl({ directory, access, busy, pro
           <span>{directory ? activeGrant ? '固定检查：自动' : '固定检查：确认' : '固定检查权限'}</span>
         </button>
         <button type="button" className={`agent-project-write-trigger${projectWriteEnabled ? ' is-enabled' : ''}`}
-          aria-label={`项目文件工具写入：${projectWriteEnabled ? '已开启' : '仅只读'}`}
+          aria-label={`项目文件工具写入：${fullAccessWrite ? '完全访问可写' : projectWriteEnabled ? '已开启' : '仅只读'}`}
           aria-pressed={projectWriteEnabled}
-          aria-description="此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；命令执行权限独立管理。"
-          disabled={busy || working || !projectAvailable}
+          aria-description={fullAccessWrite
+            ? '完全访问允许本轮在当前已授权项目内自动读写；其他项目和目录权限不变。'
+            : '此开关控制本地文件工具是否可改动项目文件。选中项目后，本轮新生成的交付文件会自动保存为新文件且不覆盖；命令执行权限独立管理。'}
+          disabled={busy || working || !projectAvailable || fullAccessWrite}
           onClick={() => void apply(async () => {
-            if (!directory || !projectAvailable) return;
+            if (!directory || !projectAvailable || fullAccessWrite) return;
             await setProjectWriteAccess(directory, !projectWriteEnabled);
           })}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
-          <span>{projectWriteEnabled ? '工具可写' : '工具只读'}</span>
+          <span>{fullAccessWrite ? '本轮自动可写' : projectWriteEnabled ? '工具可写' : '工具只读'}</span>
         </button>
         {projectAvailable && <button type="button" className={`agent-project-filesystem-trigger${filesystem.ready ? ' is-ready' : ''}`}
           aria-label={`本地文件工具：${filesystemLabel}`} aria-description={filesystemHint}

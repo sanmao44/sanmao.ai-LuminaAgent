@@ -14,11 +14,18 @@ const dataPathsCompiled = ts.transpileModule(dataPathsSource, { compilerOptions:
 const skillRoutingCompiled = ts.transpileModule(skillRoutingSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const dataPathsUrl = `data:text/javascript;base64,${Buffer.from(dataPathsCompiled).toString('base64')}`;
 const skillRoutingUrl = `data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`;
+const photoshopSource = await readFile(new URL('../packages/contracts/photoshop.ts', import.meta.url), 'utf8');
+const photoshopCompiled = ts.transpileModule(photoshopSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const photoshopUrl = `data:text/javascript;base64,${Buffer.from(photoshopCompiled).toString('base64')}`;
+const ps2aeSource = (await readFile(new URL('../packages/contracts/ps2ae.ts', import.meta.url), 'utf8'))
+  .replace("from './photoshop'", `from '${photoshopUrl}'`);
+const ps2aeCompiled = ts.transpileModule(ps2aeSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const ps2aeUrl = `data:text/javascript;base64,${Buffer.from(ps2aeCompiled).toString('base64')}`;
 const builtInCompiled = ts.transpileModule(builtInSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const builtInUrl = `data:text/javascript;base64,${Buffer.from(builtInCompiled).toString('base64')}`;
 const pluginCompiled = ts.transpileModule(pluginSource, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const pluginUrl = `data:text/javascript;base64,${Buffer.from(pluginCompiled).toString('base64')}`;
-const compiled = ts.transpileModule(source.replace("from '@/packages/contracts/sanmao-docs'", `from '${builtInUrl}'`).replace("from '@/packages/contracts/plugin'", `from '${pluginUrl}'`).replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const compiled = ts.transpileModule(source.replace("from '@/packages/contracts/ps2ae'", `from '${ps2aeUrl}'`).replace("from '@/packages/contracts/sanmao-docs'", `from '${builtInUrl}'`).replace("from '@/packages/contracts/plugin'", `from '${pluginUrl}'`).replace("from './data-paths'", `from '${dataPathsUrl}'`).replace("from '../packages/agent-core/skill-routing'", `from '${skillRoutingUrl}'`).replaceAll("import('undici')", `import('${import.meta.resolve('undici')}')`), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 const skillsModuleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`;
 const skills = await import(skillsModuleUrl);
 const skillRouting = await import(`data:text/javascript;base64,${Buffer.from(skillRoutingCompiled).toString('base64')}`);
@@ -82,7 +89,9 @@ test('内置 SANMAO.AI 平台指南可发现，启停不改正文', async (t) =>
   skills.setSkillEnabled(id, false, store);
   assert.equal(snapshot().enabled, false);
   assert.equal(skills.skillsSnapshot(store).pending.length, 0);
-  assert.equal(skills.buildSkillIndexSection(skills.listSkills(store)), '');
+  const index = skills.buildSkillIndexSection(skills.listSkills(store));
+  assert.ok(!index.includes(id));
+  assert.match(index, /builtin-ps2ae/);
   skills.setSkillEnabled(id, true, store);
   assert.equal(snapshot().enabled, true);
   assert.equal(skills.readSkill(id, store).body, initial.body);
@@ -175,7 +184,7 @@ test('Agent 技能上下文包含索引与工具说明', async () => {
     skills.installSkill({ id: 'demo', name: '演示技能', description: '演示用', body: '步骤' }, store);
     const context = skills.buildAgentSkillContext({ settings: { skillsEnabled: true }, dataDir: store.dataDir });
     assert.equal(context.settings.enabled, true);
-    assert.deepEqual(context.skills.map((skill) => skill.id).sort(), ['builtin-sanmao-docs', 'demo']);
+    assert.deepEqual(context.skills.map((skill) => skill.id).sort(), ['builtin-ps2ae', 'builtin-sanmao-docs', 'demo']);
     assert.match(context.indexSection, /演示技能/);
     assert.match(context.toolHint, /skill_read/);
     const disabled = skills.buildAgentSkillContext({ settings: { skillsEnabled: false }, dataDir: store.dataDir });

@@ -132,7 +132,7 @@ test("video canvas input mode supports automatic locking and restoration", () =>
 function createCangyuanVideoReferenceFixture({
   automatic,
   inputMode = "first-frame",
-  modelRawId = "mu1-muse-video",
+  modelRawId = "muse-video-2.0",
   referenceKinds = ["image"],
 }) {
   const mediaNames = { image: "reference", video: "source", audio: "soundtrack" };
@@ -209,7 +209,7 @@ function createCangyuanVideoReferenceFixture({
   return { synchronized, target, payload: buildCangyuanVideoPayload(modelRawId, input) };
 }
 
-test("automatic Muse reference synchronization submits connected images in the provider reference field", () => {
+test("automatic Muse 2.0 reference synchronization submits connected images in the provider reference field", () => {
   const result = createCangyuanVideoReferenceFixture({ automatic: true });
   assert.equal(result.target.data.params.inputMode, "reference");
   assert.equal(result.synchronized.edges[0].inputRole, "reference-image");
@@ -224,7 +224,7 @@ test("automatic Gemini reference synchronization does not downgrade an image to 
   assert.equal("first_image_url" in result.payload, false);
 });
 
-test("manually selected Muse first-frame mode continues to use the provider first-frame field", () => {
+test("manually selected Muse 2.0 first-frame mode continues to use the provider first-frame field", () => {
   const result = createCangyuanVideoReferenceFixture({ automatic: false, inputMode: "first-frame" });
   assert.equal(result.target.data.params.inputMode, "first-frame");
   assert.equal(result.synchronized.edges[0].inputRole, "first-frame");

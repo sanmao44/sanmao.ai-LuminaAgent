@@ -76,23 +76,23 @@ test("treats an unavailable model as capability-neutral", () => {
   assert.equal(result.supportsAudio, true);
 });
 
-test('official video profiles govern first frames and media slots for historical configurations', () => {
+test('official video profiles govern first frames and media slots for Cangyuan models', () => {
   const project = (rawId) => capabilities.canvasVideoInputCapabilities(
     {kind: 'video', model: 'selected'},
-    {models: [{id: 'selected', rawId, providerId: 'provider', capabilities: ['video-generate', 'video-audio']}],
-     providers: [{id: 'provider', platform: 'custom', baseUrl: 'https://ai.cangyuansuanli.cn/v1', videoTransport: 'openai-videos'}]},
+    {models: [{id: 'selected', rawId, providerId: 'cangyuan', capabilities: ['video-generate', 'video-audio']}],
+     providers: [{id: 'cangyuan', platform: 'cangyuan', baseUrl: 'https://api.cangyuansuanli.cn/v1', videoTransport: 'openai-videos'}]},
   );
   const gemini = project('gf1-gemini-omni-1.2-flash');
   assert.equal(gemini.supportsFirstFrame, true);
   assert.equal(gemini.supportsFrames, true);
   assert.equal(gemini.supportsAudio, false);
   assert.equal(gemini.preferReferenceImages, true);
-  const muse = project('mu1-muse-video');
+  const muse = project('muse-video-2.0');
   assert.equal(muse.supportsReference, true);
   assert.equal(muse.supportsFirstFrame, true);
   assert.equal(muse.supportsFrames, true);
   assert.equal(muse.preferReferenceImages, true);
-  const veo = project('veo-3.1-fast');
+  const veo = project('ve1-veo-3.1-fast');
   assert.equal(veo.supportsReference, false);
   assert.equal(veo.supportsFirstFrame, true);
   assert.equal(veo.supportsFrames, true);

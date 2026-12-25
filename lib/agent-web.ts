@@ -1,5 +1,5 @@
 import { isVideoDownloadBrowserSession, type VideoDownloadBrowserSession } from '../packages/contracts/video-download';
-import { defaultAgentImageFollowUps, sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
+import { sanitizeAgentFollowUps, type AgentFollowUpSuggestion } from '../packages/contracts/agent';
 import { decideWebAccess } from '../packages/agent-core/web-intent';
 export { agentResearchBeforeDelivery } from '../packages/agent-core/web-intent';
 import { isAgentFeedback, isCapabilityQuestion, isCreativeSimulation, isMcpServiceManagementInstruction, isMcpUsageQuestion, isPromptOnlyRequest } from './agent-intent';
@@ -26,6 +26,7 @@ const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件
 const WINDOWS_SYSTEM_TARGET_PATTERN = /(?:防火墙|windows\s*(?:defender|安全中心|更新)|安全中心|系统设置|控制面板|任务管理器|设备管理器|网络设置|网络适配器|个性化|辅助功能|终端|命令提示符|电源选项|蓝牙|音量|服务管理器|事件查看器|注册表|组策略|本地安全策略|系统信息|资源监视器|性能监视器|firewall|settings?|control panel|task manager|device manager|defender|registry|group policy|services?)/i;
 const LOCAL_DESTINATION_PATTERN = /(?:网络设置|设备管理器|个性化|辅助功能|控制面板|任务管理器|终端|命令提示符|文件夹|目录|项目|工作区|剪贴板|计算器|记事本|设置|应用|程序|窗口|菜单|系统|本地|桌面|文件|网络适配器|音量|蓝牙|wifi|wi-?fi|settings?|device manager|task manager|terminal|folder|workspace|clipboard)/i;
 const BROWSER_SEARCH_PATTERN = /(?:搜索|查找|检索|搜一下|搜索一下|find|search|look\s*up)/i;
+const BROWSER_INLINE_SEARCH_PATTERN = /^(.*?)(?:搜索一下|搜一下|搜索|查找|检索)(.+)$/i;
 const BROWSER_SELECTION_PATTERN = /(?:第\s*[一二三四五六七八九十\d]+|第一条|第一个|最(?:多|少|高|低|新|旧)|最高|最低|下载量|排名|排序|哪个|哪一个|挑选|选择|most|highest|lowest|top\s*\d+)/i;
 const BROWSER_DOWNLOAD_ACTION_PATTERN = /(?:下载|保存|导出)(?!量|数|次数)|\b(?:download|save)\b/i;
 const BROWSER_DOWNLOAD_METRIC_PATTERN = /(?:最多下载|下载最多|下载量|下载数|下载次数)/i;
@@ -81,6 +82,12 @@ function browserDestinationFrom(text: string) {
   const rawCandidate = englishMatch?.[1] || match?.[1] || '';
   const candidate = String(rawCandidate).replace(ENGLISH_BROWSER_CHAIN_ACTION_PATTERN, '').replace(CHINESE_BROWSER_CHAIN_ACTION_PATTERN, '').replace(/[.!]+$/g, '').replace(/^['"“”‘’\s]+|['"“”‘’\s]+$/g, '').trim();
   if (!candidate || LOCAL_DESTINATION_PATTERN.test(candidate) || WINDOWS_SYSTEM_TARGET_PATTERN.test(candidate)) return '';
+  // A search engine's name can itself contain “搜索” (for example 百度搜索).
+  // Treat that word as an action only when a query follows it: “打开百度搜索”
+  // means navigate to the named destination, while “打开百度搜索天气” is a
+  // navigation followed by a search for 天气.
+  const inlineSearch = candidate.match(BROWSER_INLINE_SEARCH_PATTERN);
+  if (inlineSearch?.[1].trim() && inlineSearch[2].trim()) return inlineSearch[1].trim();
   return candidate;
 }
 
@@ -95,7 +102,8 @@ export function classifyBrowserAutomation(input: string): BrowserAutomationInten
   const genericNavigation = /(?:打开|访问|进入)\s*(?:浏览器|网页|网站|页面)/i.test(text)
     || /^\s*(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+(?:the\s+)?(?:browser|web\s*page|website|page)\b/i.test(text);
   const browserContext = BROWSER_CONTEXT_PATTERN.test(text);
-  const hasSearch = BROWSER_SEARCH_PATTERN.test(text);
+  const searchScope = destination ? text.replace(destination, '') : text;
+  const hasSearch = BROWSER_SEARCH_PATTERN.test(searchScope);
   const hasSelection = BROWSER_SELECTION_PATTERN.test(text);
   const hasDownloadAction = BROWSER_DOWNLOAD_ACTION_PATTERN.test(text) && !BROWSER_DOWNLOAD_METRIC_PATTERN.test(text);
   const hasInteraction = BROWSER_INTERACTION_PATTERN.test(text);
@@ -209,10 +217,8 @@ export function isChatDirectionHeading(line: string) {
 }
 
 /**
- * Resolve direction text or the safe image defaults used when the transport
- * has no usable structured follow-ups. Ordinary chat deliberately stays empty
- * when the model did not provide a current, answer-specific direction list;
- * injecting a generic template makes unrelated replies look identical.
+ * Resolve only answer-specific direction text. Empty image replies must not
+ * invent generic edit prompts that imply the model inspected the image.
  */
 export function fallbackAgentFollowUps(message: {
   role?: string;
@@ -220,8 +226,7 @@ export function fallbackAgentFollowUps(message: {
   images?: unknown[];
 }, kind: 'chat' | 'image'): AgentFollowUpSuggestion[] {
   if (message?.role && message.role !== 'assistant') return [];
-  const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
-  if (!String(message?.content || '').trim() && !hasImage) return [];
+  if (!String(message?.content || '').trim()) return [];
   const prompts = kind === 'image' ? extractAgentDirections(message.content || '') : extractChatDirections(message.content || '');
   if (prompts.length) {
     return sanitizeAgentFollowUps(prompts.map((prompt, index) => ({
@@ -231,9 +236,6 @@ export function fallbackAgentFollowUps(message: {
       kind: kind === 'image' ? 'image-edit' : 'question',
       risk: kind === 'image' ? 'confirm' : 'none',
     })));
-  }
-  if (kind === 'image') {
-    return hasImage ? defaultAgentImageFollowUps() : [];
   }
   return [];
 }
@@ -356,6 +358,7 @@ export function likelyImageGenerationRequest(input: string) {
 export function likelyFileGenerationRequest(input: string) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text || /^(?:如何|怎么|怎样)/i.test(text) || prohibitsFileDelivery(text)) return false;
+  if (isFilesystemReadbackRequest(text)) return false;
   const fileDeliveryProhibitionPattern = /(?:(?:不(?:要|用)|别|无需|无须|禁止)(?![^，。！？!?;；]{0,8}(?:忘|漏)).{0,20}(?:创建|生成|导出|下载|保存|写入)|严禁(?:写入|创建|生成|导出|下载|保存)).{0,20}(?:任何|任何一个|任何一份)?(?:文件|附件)/gi;
   const deliveryText = text.replace(fileDeliveryProhibitionPattern, ' ');
   // Keep explicit diff file requests while treating an inline diff as a preview.
@@ -373,6 +376,16 @@ export function likelyFileGenerationRequest(input: string) {
   return clauses.some((clause) => /(?:导出|下载|保存|生成|创建|制作|做|整理|写成).{0,16}(?:文件|附件|csv|tsv|json|markdown|\bmd\b|txt|html|css|svg|xml|yaml|代码文件|脚本文件|报告文件|文档文件)/i.test(clause)
     || /(?:给我|提供|返回).{0,12}(?:一个|一份|可下载的)?.{0,12}(?:csv|tsv|json|markdown|md|txt|html|css|svg|xml|yaml|文件|附件)/i.test(clause)
     || /(?:html?|css|svg|xml|yaml|json|csv|tsv|markdown|md|txt)\s*(?:交付|输出|下载|导出|保存|提供|返回)/i.test(clause));
+}
+
+/** A request to quote source text is a Filesystem read, not a generated file. */
+export function isFilesystemReadbackRequest(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!text || !likelyFilesystemRequest(text)) return false;
+  const readsSource = /(?:只读|读取|读一下|读出|查看|检查|搜(?:索)?|打开).{0,64}(?:文件|源码|代码|项目|目录|工作区|[a-z]:[\\/]|\S\.(?:txt|md|json|csv|xml|ya?ml|html?|css|[cm]?js|tsx?))/iu.test(text);
+  const returnsSource = /(?:返回|输出|给我|展示|提供|贴出).{0,24}(?:原文|全文|完整内容|文件内容|源代码|代码原文)|(?:原文|全文|完整内容|文件内容|源代码|代码原文).{0,24}(?:返回|输出|给我|展示|提供|贴出)/iu.test(text);
+  const asksForGeneratedFile = /(?:生成|创建|保存|下载|导出|写入|另存为|制作).{0,20}(?:文件|附件|报告|清单|脚本|代码文件|文档)/iu.test(text);
+  return readsSource && returnsSource && !asksForGeneratedFile;
 }
 
 export function prohibitsFileDelivery(input: string) {
@@ -518,6 +531,41 @@ export function likelyVideoDownloadRequest(input: string, context: readonly Vide
   if (!/https?:\/\/\S+/i.test(previousContent)) return false;
   return /(?:视频|video|mp4|webm|mov|youtube|youtu\.be|bilibili|抖音|快手|douyin|vimeo|xinpianchang)/i.test(previousContent)
     || /https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|bilibili\.com|douyin\.com|vimeo\.com|xinpianchang\.com)\//i.test(previousContent);
+}
+
+/** Extract a literal public HTTPS file URL only from the latest or immediately preceding user turn. */
+export function publicFileDownloadUrl(input: string, previousUserInput = '') {
+  const extract = (value: string) => {
+    const match = String(value || '').match(/https:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+/iu)?.[0]
+      ?.replace(/[),.;!?，。！？；：】）》]+$/u, '');
+    if (!match || match.length > 2_000) return '';
+    try {
+      const url = new URL(match);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.toString() : '';
+    } catch { return ''; }
+  };
+  const current = extract(input);
+  if (current) return current;
+  const previous = extract(previousUserInput);
+  if (!previous) return '';
+  const followUp = String(input || '').replace(/\s+/gu, ' ').trim();
+  const barePreviousUrl = /^https:\/\/[^\s<>"'`\\\u0000-\u001f\u007f]+$/iu.test(String(previousUserInput || '').trim());
+  const unambiguousLinkReference = /^(?:(?:帮我|请|麻烦)\s*)?(?:(?:把|将)\s*)?(?:上面|刚才|前面|这个|该)(?:发的|提供的)?(?:链接|URL|link)(?:的|里的|中的|对应的)?(?:文件)?(?:再)?(?:下载|保存|拉取)(?:一下|下来|到项目(?:里|中))?[。.!！]?$/iu.test(followUp)
+    || /^(?:(?:帮我|请|麻烦)\s*)?(?:下载|保存|拉取)(?:一下)?(?:上面|刚才|前面|这个|该)(?:发的|提供的)?(?:链接|URL|link)(?:的|里的|中的|对应的)?(?:文件)?(?:下来|到项目(?:里|中))?[。.!！]?$/iu.test(followUp)
+    || /^(?:(?:please\s+)?(?:download|save)\s+(?:the\s+)?(?:file\s+from\s+)?(?:the\s+)?(?:link\s+)?(?:above|previous|last|this|that))(?:\s+link)?[.!]?$/iu.test(followUp);
+  return (barePreviousUrl && /^(?:(?:帮我|请|麻烦)?(?:下载|保存|拉取)(?:一下|这个|该文件|文件)?|(?:再|重新)?下载(?:一下|这个|该文件|文件)?|(?:download|save)(?: this)?)[。.!！]?$/iu.test(followUp))
+    || unambiguousLinkReference
+    ? previous : '';
+}
+
+/** Explicit download intent; questions and video extraction remain separate routes. */
+export function likelyPublicFileDownloadRequest(input: string, previousUserInput = '') {
+  const text = String(input || '').replace(/\s+/gu, ' ').trim();
+  if (!text || !publicFileDownloadUrl(text, previousUserInput)) return false;
+  if (/(?:怎么|如何|怎样|为什么|能不能|能否|是否|可以吗|下载方法|下载教程|不要|别|不需要|无需|暂不|先不|how\b|why\b|can you\b|could you\b)/iu.test(text)) return false;
+  if (!/(?:下载|保存|拉取|download|save)/iu.test(text)) return false;
+  if (/(?:视频|video|youtube|youtu\.be|bilibili|抖音|douyin|vimeo|快手)/iu.test(text)) return false;
+  return true;
 }
 
 export function likelyArtifactGenerationRequest(input: string) {

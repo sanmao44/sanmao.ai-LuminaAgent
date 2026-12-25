@@ -42,15 +42,11 @@ export async function POST(request: Request) {
 
   const resolution = await resolveCanvasImageRequestIntent({
     requestedMode: 'auto',
-    isCanvasRequest: true,
-    ...body,
-    signal: request.signal,
+    imageReferenceCount: body.imageReferenceCount,
+    hasMask: body.hasMask,
   });
   const preview: CanvasImageIntentPreview = {
     operation: resolution.operation,
-    ...(resolution.classifierStatus ? { classifierStatus: resolution.classifierStatus } : {}),
-    ...(resolution.classifierModelId ? { classifierModelId: resolution.classifierModelId } : {}),
-    ...(resolution.classifierMs !== undefined ? { classifierMs: resolution.classifierMs } : {}),
   };
   return Response.json(preview, { headers: { 'Cache-Control': 'no-store' } });
 }

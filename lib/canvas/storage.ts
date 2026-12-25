@@ -167,6 +167,15 @@ function sameValue(left: unknown, right: unknown) {
   return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right));
 }
 
+/** IndexedDB keeps the serialized document while the cache hydrates its normalized
+ * projection. Compare both through that same projection so z-index gaps do not
+ * look like edits that happened in another tab. */
+function sameCanvasEntryValue(key: string, left: unknown, right: unknown) {
+  return key.startsWith(DB_DOCUMENT_PREFIX)
+    ? sameValue(normalizeDocument(left), normalizeDocument(right))
+    : sameValue(left, right);
+}
+
 function applyDbRecord(key: string, value: unknown) {
   if (key === DB_PROJECTS_KEY) canvasCache.projects = normalizeProjects(value);
   else if (key === DB_ACTIVE_KEY) canvasCache.activeId = typeof value === 'string' ? value : null;
@@ -225,7 +234,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof B
 
 type CanvasEntryWriteResult = { saved: boolean; guarded?: boolean; changed?: boolean; current: [string, unknown][] };
 
-async function writeCanvasEntries(entries: ReadonlyMap<string, string | null>, guard?: () => boolean, emitWorkspace = true) {
+async function writeCanvasEntries(entries: ReadonlyMap<string, string | null>, guard?: () => boolean, emitWorkspace = true, onConflict?: () => void) {
   const writes: Array<{ key: string; mutation: CanvasStorageMutation }> = [];
   for (const [localKey, raw] of entries) {
     const key = dbKeyForLocalKey(localKey);
@@ -246,20 +255,24 @@ async function writeCanvasEntries(entries: ReadonlyMap<string, string | null>, g
       const snapshot = [...current.entries()];
       if (guard && !guard()) return { result: { saved: false, guarded: true, current: snapshot }, mutations: [] };
       for (const [key, expectedValue] of expected) {
-        if (current.has(key) !== expectedValue.present || (expectedValue.present && !sameValue(current.get(key), expectedValue.value))) {
+        if (current.has(key) !== expectedValue.present
+          || (expectedValue.present && !sameCanvasEntryValue(key, current.get(key), expectedValue.value))) {
           return { result: { saved: false, current: snapshot }, mutations: [] };
         }
       }
       const mutations = writes.filter(({ mutation }) => {
         if (mutation.type === 'delete') return current.has(mutation.key);
-        return !current.has(mutation.key) || !sameValue(current.get(mutation.key), mutation.value);
+        return !current.has(mutation.key) || !sameCanvasEntryValue(mutation.key, current.get(mutation.key), mutation.value);
       }).map((item) => item.mutation);
       return { result: { saved: true, changed: mutations.length > 0, current: snapshot }, mutations };
     });
     if (!result.saved) {
       for (const [key, value] of result.current) applyDbRecord(key, value);
       for (const key of keys) if (!result.current.some(([currentKey]) => currentKey === key)) removeDbRecord(key);
-      if (!result.guarded) storageConflict = true;
+      if (!result.guarded) {
+        storageConflict = true;
+        onConflict?.();
+      }
       return false;
     }
     for (const { mutation } of writes) {
@@ -440,7 +453,7 @@ export function saveCanvasActiveProject(id: string) {
   return writeCanvasEntries(new Map([[CANVAS_ACTIVE_KEY, JSON.stringify(id)]]));
 }
 
-async function persistProjectIdentity(projects: CanvasProject[], storedProjects = readCreativeProjects(), entries = new Map<string, string | null>()) {
+async function persistProjectIdentity(projects: CanvasProject[], storedProjects = readCreativeProjects(), entries = new Map<string, string | null>(), onConflict?: () => void) {
   const preferredProjectId = projects.length === 1 && typeof window !== 'undefined'
     ? (() => {
         try {
@@ -455,7 +468,7 @@ async function persistProjectIdentity(projects: CanvasProject[], storedProjects 
   const identity = reconcileCreativeProjects(preparedProjects, storedProjects);
   entries.set(CANVAS_PROJECTS_KEY, JSON.stringify(identity.canvasProjects));
   entries.set(CREATIVE_PROJECTS_KEY, JSON.stringify(normalizeCreativeProjects(identity.creativeProjects)));
-  const saved = await writeCanvasEntries(entries);
+  const saved = await writeCanvasEntries(entries, undefined, true, onConflict);
   return { ...identity, saved };
 }
 
@@ -673,7 +686,7 @@ export function clearCanvasDeletionTombstones() {
   return writeCanvasEntries(new Map([[CANVAS_DELETION_TOMBSTONES_KEY, JSON.stringify({})]]), undefined, false);
 }
 
-export async function saveCanvasDocument(id: string, document: CanvasDocument, expectedDocument?: CanvasDocument) {
+export async function saveCanvasDocument(id: string, document: CanvasDocument, expectedDocument?: CanvasDocument, onConflict?: () => void) {
   storageQuotaExceeded = false;
   storageConflict = false;
   storageInlineImagesPending = false;
@@ -686,6 +699,7 @@ export async function saveCanvasDocument(id: string, document: CanvasDocument, e
   const projects = readCanvasProjects();
   if (!projects.some((project) => project.id === id) || (expectedDocument && JSON.stringify(normalizeDocument(current)) !== JSON.stringify(normalizeDocument(expectedDocument)))) {
     storageConflict = true;
+    onConflict?.();
     return false;
   }
   const normalized = { ...normalizeDocument(document), version: CANVAS_VERSION };
@@ -699,7 +713,7 @@ export async function saveCanvasDocument(id: string, document: CanvasDocument, e
     [key, JSON.stringify(normalized)],
     [CANVAS_DELETION_TOMBSTONES_KEY, JSON.stringify(tombstones)],
   ]);
-  let identity = await persistProjectIdentity(updatedProjects, readCreativeProjects(), entries);
+  let identity = await persistProjectIdentity(updatedProjects, readCreativeProjects(), entries, onConflict);
   if (!identity.saved && storageQuotaExceeded) {
     let candidate = identity.creativeProjects;
     let prunedAutomaticVersions = 0;
@@ -711,7 +725,7 @@ export async function saveCanvasDocument(id: string, document: CanvasDocument, e
       // Keep checkpoint pruning in the same transaction as the document save.
       // If this attempt fails, IndexedDB retains both the original metadata and
       // the previously saved document.
-      identity = await persistProjectIdentity(updatedProjects, candidate, entries);
+      identity = await persistProjectIdentity(updatedProjects, candidate, entries, onConflict);
     }
     if (identity.saved) storagePrunedAutomaticCheckpoints += prunedAutomaticVersions;
   }

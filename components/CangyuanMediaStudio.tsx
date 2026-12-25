@@ -10,12 +10,13 @@ import CangyuanSuggestionInput from '@/components/cangyuan/CangyuanSuggestionInp
 import CangyuanMediaUploadField from '@/components/cangyuan/CangyuanMediaUploadField';
 import CangyuanMusicOptionsFields, { cangyuanMusicTaskKindName } from '@/components/cangyuan/CangyuanMusicOptionsFields';
 import AudioTranscription from '@/components/AudioTranscription';
+import AudioIsolationStudio from '@/components/audio/AudioIsolationStudio';
 import CangyuanThreeDScenarioPicker from '@/components/cangyuan/CangyuanThreeDScenarioPicker';
 import CangyuanTripoQualityOptions, { applyTripoQualityOptions } from '@/components/cangyuan/CangyuanTripoQualityOptions';
 import CangyuanReferenceImagePreview from '@/components/cangyuan/CangyuanReferenceImagePreview';
 import { speechVoiceOptions } from '@/components/audio/voice-options';
 import VoiceSampleButton from '@/components/audio/VoiceSampleButton';
-import SpeechAdvancedOptions, { speechDialogueDraftError, type SpeechAdvancedDraft } from '@/components/audio/SpeechAdvancedOptions';
+import SpeechAdvancedOptions, { speechAdvancedDraftError, speechDialogueDraftError, type SpeechAdvancedDraft } from '@/components/audio/SpeechAdvancedOptions';
 import { speechOutputFormatLabel } from '@/components/audio/speech-format-options';
 import { supportedSpeechModels } from '@/components/audio/model-options';
 import { GenerationLogAudioPlayer, GenerationLogAudioWorks } from '@/components/GenerationLogAudio';
@@ -34,8 +35,9 @@ import type {
 } from '@/packages/contracts/cangyuan-media';
 import { CANGYUAN_TRIPO3D_V31_PUBLIC_MODEL, getCangyuan3DModelProfile, getCangyuanMusicModelProfile, reconcileCangyuan3DMode } from '@/packages/contracts/cangyuan-media';
 import type { SpeechOutputFormat } from '@/packages/contracts/audio-synthesis';
-import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, SPEECH_PLATFORM_TEXT_LIMIT } from '@/packages/contracts/audio-synthesis';
+import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isSeedAudioModel, SPEECH_PLATFORM_TEXT_LIMIT } from '@/packages/contracts/audio-synthesis';
 import { findMiniMaxSystemVoice } from '@/packages/contracts/minimax-system-voices';
+import { CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS, cangyuanDeepSeekTtsBillingCharacterCount, truncateCangyuanDeepSeekTtsText } from '@/packages/contracts/cangyuan-tools';
 import type { PublicState, RegistryModel } from '@/lib/types';
 import { listGenerationLogs } from '@/lib/generation-log-client';
 import type { GenerationLog } from '@/lib/generation-log';
@@ -44,7 +46,7 @@ import { filterModelsByActiveProviders } from '@/lib/provider-availability';
 import { CANGYUAN_3D_TASK_POLL_INTERVAL_MS, CANGYUAN_MEDIA_TASK_POLL_INTERVAL_MS, nextCangyuanTaskPollBatch } from '@/lib/cangyuan-media-task-polling';
 import './CangyuanMediaStudio.css';
 
-type StudioMode = 'speech' | 'transcription' | 'music' | 'sound-effect' | '3d';
+type StudioMode = 'speech' | 'transcription' | 'audio-isolation' | 'music' | 'sound-effect' | '3d';
 type StudioNotice = { kind: 'error' | 'info' | 'success'; text: string } | null;
 type SpeechResult = { url: string; name: string; modelName: string; contentType: string; extension: string };
 
@@ -211,7 +213,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
   const speechSampleProviderKey = isCangyuanProvider(publicState?.providers.find((provider) => provider.id === speechModel?.providerId)) ? 'cangyuan' : '';
   const speechProfile = useMemo(() => getSpeechModelProfile(speechModel?.rawId || '', speechSampleProviderKey || undefined), [speechModel, speechSampleProviderKey]);
   const usesRegisteredVoice = Boolean(speechProfile?.supportsVoiceId && speechAdvanced.voiceId?.trim());
-  const selectedSystemVoice = speechProfile?.publicModel.startsWith('minimax-speech-2.8-')
+  const isMiniMaxAudioSpeech = isMiniMaxAudioSpeechModel(speechProfile?.publicModel || '');
+  const selectedSystemVoice = isMiniMaxLegacySpeechTtsModel(speechProfile?.publicModel || '')
     ? findMiniMaxSystemVoice(speechAdvanced.voiceId || '', speechSampleProviderKey)
     : undefined;
   const speechFormats = speechProfile
@@ -219,9 +222,15 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
     : ['mp3', 'wav'] as const;
   const speechSpeedRange = speechProfile ? getSpeechModelSpeedRange(speechProfile.publicModel, speechAdvanced.engine, speechSampleProviderKey) : undefined;
   const selectedSpeechFormat = speechFormats.includes(speechFormat) ? speechFormat : speechFormats[0];
-  const speechTextLimit = speechProfile?.textMaxLength ?? SPEECH_PLATFORM_TEXT_LIMIT;
+  const isSeedAudio = isSeedAudioModel(speechProfile?.publicModel || '');
+  const speechTextLimit = isSeedAudio
+    ? speechAdvanced.scenario === 'omni-dubbing' ? 10_000 : 300
+    : speechProfile?.textMaxLength ?? SPEECH_PLATFORM_TEXT_LIMIT;
+  const isDeepSeekToolsTts = speechProfile?.publicModel === 'deepseek-tools-tts';
+  const speechTextCount = isDeepSeekToolsTts ? cangyuanDeepSeekTtsBillingCharacterCount(speechText) : speechText.length;
   const dialogueDraftText = speechAdvanced.dialogueText ?? speechAdvanced.dialogue?.map((line) => `${line.voice} | ${line.text}`).join('\n') ?? '';
   const dialogueDraftError = speechDialogueDraftError(dialogueDraftText);
+  const speechAdvancedError = speechAdvancedDraftError(speechProfile, speechAdvanced);
   const displayedSpeechSpeed = speechSpeedRange ? clampSpeechSpeed(speechSpeed, speechSpeedRange.min, speechSpeedRange.max) : speechSpeed;
   const musicModel = useMemo(() => musicModels.find((model) => model.id === musicModelId) || musicModels[0], [musicModelId, musicModels]);
   const musicProfile = useMemo(() => getCangyuanMusicModelProfile(musicModel?.rawId || ''), [musicModel]);
@@ -374,6 +383,10 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
   async function submitSpeech() {
     const text = speechText.trim();
     if (!text || !speechModel || busy) return;
+    if (speechAdvancedError) {
+      setNotice({ kind: 'error', text: speechAdvancedError });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -386,9 +399,11 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
           source: 'workspace',
           ...(!speechProfile
             ? (speechCustomVoice.trim() ? { voice: speechCustomVoice.trim() } : {})
-            : speechProfile && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom'
+            : speechProfile.parameterContract === 'model-input-only'
+              ? {}
+            : speechProfile && !isSeedAudio && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom'
               ? (speechCustomVoice.trim() ? { voice: speechCustomVoice.trim() } : {})
-              : (speechProfile && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice ? { voice: speechVoiceChoice } : {})),
+              : (speechProfile && !isSeedAudio && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice ? { voice: speechVoiceChoice } : {})),
           ...(speechFormats.includes(speechFormat) ? { format: speechFormat } : {}),
           ...(speechSpeedRange ? { speed: clampSpeechSpeed(speechSpeed, speechSpeedRange.min, speechSpeedRange.max) } : {}),
           ...getSpeechModelAdvancedOptions(speechProfile?.publicModel || '', speechAdvanced, speechSampleProviderKey || undefined),
@@ -629,11 +644,12 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
         <div>
           <p className="cangyuan-studio-eyebrow">创作工作台</p>
           <h1>媒体生成</h1>
-          <p>配音、转写、音乐与三维模型在一个工作区中使用和管理。</p>
+          <p>配音、转写、人声提取、音乐与三维模型在一个工作区中使用和管理。</p>
         </div>
         <nav className="cangyuan-studio-tabs" aria-label="生成类型">
           <button type="button" className={mode === 'speech' ? 'active' : ''} aria-pressed={mode === 'speech'} onClick={() => { setMode('speech'); setNotice(null); }}><WorkspaceIcon name="microphone" size={18} />配音</button>
           <button type="button" className={mode === 'transcription' ? 'active' : ''} aria-pressed={mode === 'transcription'} onClick={() => { setMode('transcription'); setNotice(null); }}><WorkspaceIcon name="transcript" size={18} />转写</button>
+          <button type="button" className={mode === 'audio-isolation' ? 'active' : ''} aria-pressed={mode === 'audio-isolation'} onClick={() => { setMode('audio-isolation'); setNotice(null); }}><WorkspaceIcon name="audio" size={18} />人声提取</button>
           <button type="button" className={mode === 'music' ? 'active' : ''} aria-pressed={mode === 'music'} onClick={() => { setMode('music'); setNotice(null); }}><WorkspaceIcon name="music" size={18} />音乐</button>
           <button type="button" className={mode === 'sound-effect' ? 'active' : ''} aria-pressed={mode === 'sound-effect'} onClick={() => { setMode('sound-effect'); setNotice(null); }}><WorkspaceIcon name="audio" size={18} />音效</button>
           <button type="button" className={mode === '3d' ? 'active' : ''} aria-pressed={mode === '3d'} onClick={() => { setMode('3d'); setNotice(null); }}><WorkspaceIcon name="cube" size={18} />三维</button>
@@ -650,6 +666,8 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
       {!loadingState && !stateError && (
         mode === 'transcription' && publicState
           ? <AudioTranscription state={publicState} onOpenModels={onOpenModels} onNotify={onNotify} />
+          : mode === 'audio-isolation' && publicState
+            ? <AudioIsolationStudio state={publicState} onOpenModels={onOpenModels} />
           : <div className="cangyuan-studio-layout">
           <section className="cangyuan-studio-form" aria-label={`${mode === 'speech' ? '配音' : isCreativeAudioMode ? creativeAudioKindName : '三维'}生成设置`}>
             <div className="cangyuan-form-heading">
@@ -734,7 +752,7 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                 </div>}
                 {speechProfile && (
                   <div className="cangyuan-speech-options" aria-label="配音参数">
-                    {!speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && !usesRegisteredVoice && <div className="cangyuan-speech-field">
+                    {speechProfile.parameterContract !== 'model-input-only' && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && !usesRegisteredVoice && <div className="cangyuan-speech-field">
                       <span>音色</span>
                       <SelectMenu
                         value={speechVoiceChoice}
@@ -753,8 +771,10 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                       />
                       {speechVoiceChoice && speechVoiceChoice !== 'custom' && <VoiceSampleButton model={speechProfile.publicModel} voice={speechVoiceChoice} providerKey={speechSampleProviderKey} />}
                     </div>}
-                    {usesRegisteredVoice && !selectedSystemVoice && <small className="cangyuan-speech-note">当前使用自备或已登记音色，生成时会使用该音色，不会以系统音色替代。</small>}
-                    {!usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom' && (
+                    {usesRegisteredVoice && !selectedSystemVoice && !isMiniMaxAudioSpeech && <small className="cangyuan-speech-note">当前使用自备或已登记音色，生成时会使用该音色，不会以系统音色替代。</small>}
+                    {usesRegisteredVoice && isMiniMaxAudioSpeech && <small className="cangyuan-speech-note">所选 MiniMax Audio 系统音色会直接用于生成；当前目录没有可核验的本地样音。</small>}
+                    {speechProfile.parameterContract === 'model-input-only' && <small className="cangyuan-speech-note">官方尚未登记该型号的专属字段；当前只提交模型名和正文。</small>}
+                    {speechProfile.parameterContract !== 'model-input-only' && !usesRegisteredVoice && !speechProfile.supportsDialogue && !speechProfile.requiresVoiceId && speechVoiceChoice === 'custom' && (
                       <label className="cangyuan-speech-field" htmlFor="cangyuan-speech-custom-voice">
                         <span>自定义音色</span>
                         <input
@@ -816,23 +836,23 @@ export default function CangyuanMediaStudio({ onOpenModels, onNotify }: Cangyuan
                   </div>
                 )}
                 <label className="cangyuan-field-label" htmlFor="cangyuan-speech-text">配音文本</label>
-                <textarea id="cangyuan-speech-text" className="cangyuan-prompt" value={speechText} maxLength={speechTextLimit} onChange={(event) => setSpeechText(event.target.value)} placeholder={speechProfile?.supportsDialogue ? '填写对白说明，并在更多语音设置中逐行添加角色台词' : '输入要朗读的文本'} rows={8} />
-                <div className="cangyuan-field-foot"><span>{speechProfile?.supportsDialogue ? '多人对白字段按逐句角色对象提交；官方目录的字段类型定义存在冲突' : speechProfile?.textMaxLength ? `当前型号正文上限 ${speechProfile.textMaxLength} 字符` : `平台输入上限 ${SPEECH_PLATFORM_TEXT_LIMIT} 字符；官方未列该型号专属上限`}</span><span>{speechText.length}/{speechTextLimit}</span></div>
+                <textarea id="cangyuan-speech-text" className="cangyuan-prompt" value={speechText} maxLength={isDeepSeekToolsTts ? undefined : speechTextLimit} onChange={(event) => setSpeechText(isDeepSeekToolsTts ? truncateCangyuanDeepSeekTtsText(event.target.value) : event.target.value)} placeholder={speechProfile?.supportsDialogue ? '填写对白说明，并在更多语音设置中逐行添加角色台词' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '填写配音指令，可结合参考素材；最多 10000 字' : '输入要朗读的文本；最多 300 字' : '输入要朗读的文本'} rows={8} />
+                <div className="cangyuan-field-foot"><span>{isDeepSeekToolsTts ? 'ASCII 按 1 个计费字符，其他字符按 2 个；最多 10000 个计费字符' : speechProfile?.supportsDialogue ? '多人对白字段按逐句角色对象提交；官方目录的字段类型定义存在冲突' : isSeedAudio ? speechAdvanced.scenario === 'omni-dubbing' ? '多模态配音最多 10000 字' : '文本朗读最多 300 字' : speechProfile?.textMaxLength ? `当前型号正文上限 ${speechProfile.textMaxLength} 字符` : `平台输入上限 ${SPEECH_PLATFORM_TEXT_LIMIT} 字符；官方未列该型号专属上限`}</span><span>{speechTextCount}/{isDeepSeekToolsTts ? CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS : speechTextLimit}{isDeepSeekToolsTts ? ' 计费字符' : ''}</span></div>
                 <div className="cangyuan-submit-row">
                   <span>{speechModel?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || !speechText.trim() || !speechModel || isDeepSeekToolsTts && speechTextCount > CANGYUAN_DEEPSEEK_TTS_MAX_BILLING_CHARACTERS || Boolean(speechAdvancedError) || !usesRegisteredVoice && speechProfile && speechVoiceChoice === 'custom' && !speechCustomVoice.trim() || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))} onClick={() => void submitSpeech()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在生成…' : speechProfile?.supportsDialogue ? '生成对白' : '生成配音'}</button>
                 </div>
               </>
             ) : isCreativeAudioMode ? (
               <>
                 {mode === 'music' && continuation && <div className="cangyuan-continuation-banner"><span>续写来源：{continuation.title}</span><button type="button" aria-label="清除续写来源" onClick={clearContinuation}>清除</button></div>}
-                <label className="cangyuan-field-label" htmlFor="cangyuan-music-prompt">{mode === 'sound-effect' ? '音效描述' : '音乐提示词'}{creativeAudioProfile?.promptRequired ? '（必填）' : '（可选）'}</label>
-                <textarea id="cangyuan-music-prompt" className="cangyuan-prompt" value={musicPrompt} maxLength={creativeAudioProfile?.promptMaxLength} onChange={(event) => setMusicPrompt(event.target.value)} placeholder={creativeAudioProfile?.family === 'su2' ? '直接描述希望生成的音乐' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '描述单个声音，例如关门声、雨打窗户' : creativeAudioProfile?.family === 'elevenlabs-music' ? '描述音乐内容、情绪与场景' : creativeAudioProfile?.family === 'suno-workflow' && !creativeAudioProfile.promptRequired ? '此工作流可根据来源素材处理，无需额外提示词' : mode === 'sound-effect' ? '描述想生成的声音效果' : '描述曲风、情绪、乐器与场景'} rows={8} />
-                <div className="cangyuan-field-foot"><span>{creativeAudioProfile?.family === 'su2' ? '仅使用提示词；每次固定生成 1 首' : creativeAudioProfile?.family === 'lyria' ? '一次生成 1 首；时长与节奏速度（每分钟拍数）为目标值，成片以实际结果为准' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '短音效用途；参数按所选型号的时长限制生效' : creativeAudioProfile?.family === 'elevenlabs-music' ? '默认时长 30 秒；高码率 MP3 会增加费用' : '歌词、风格与续作字段按所选型号发送'}</span><span>{creativeAudioProfile?.promptMaxLength ? `${musicPrompt.length}/${creativeAudioProfile.promptMaxLength}` : `${musicPrompt.length} 字`}</span></div>
-                {creativeAudioProfile && <CangyuanMusicOptionsFields profile={creativeAudioProfile} options={musicOptions} onChange={setMusicOptions} onUploadStateChange={handleMediaUploadState} />}
+                <label className="cangyuan-field-label" htmlFor="cangyuan-music-prompt">{mode === 'sound-effect' ? '音效描述' : creativeAudioProfile?.family === 'elevenlabs-audio-processing' ? '补充描述' : '音乐提示词'}{creativeAudioProfile?.promptRequired ? '（必填）' : '（可选）'}</label>
+                <textarea id="cangyuan-music-prompt" className="cangyuan-prompt" value={musicPrompt} maxLength={creativeAudioProfile?.promptMaxLength} onChange={(event) => setMusicPrompt(event.target.value)} placeholder={creativeAudioProfile?.family === 'su2' ? '直接描述希望生成的音乐' : creativeAudioProfile?.family === 'elevenlabs-audio-processing' ? '音频处理不需要提示词；可选填写补充说明' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '描述单个声音，例如关门声、雨打窗户' : creativeAudioProfile?.family === 'elevenlabs-music' ? '描述音乐内容、情绪与场景' : creativeAudioProfile?.family === 'suno-workflow' && !creativeAudioProfile.promptRequired ? '此工作流可根据来源素材处理，无需额外提示词' : mode === 'sound-effect' ? '描述想生成的声音效果' : '描述曲风、情绪、乐器与场景'} rows={8} />
+                <div className="cangyuan-field-foot"><span>{creativeAudioProfile?.family === 'su2' ? '仅使用提示词；每次固定生成 1 首' : creativeAudioProfile?.family === 'lyria' ? '一次生成 1 首；时长与节奏速度（每分钟拍数）为目标值，成片以实际结果为准' : creativeAudioProfile?.family === 'elevenlabs-sfx' ? '短音效用途；参数按所选型号的时长限制生效' : creativeAudioProfile?.family === 'elevenlabs-music' ? '默认时长 30 秒；高码率 MP3 会增加费用' : creativeAudioProfile?.family === 'elevenlabs-audio-processing' ? '根据源录音执行变声或人声隔离' : '歌词、风格与续作字段按所选型号发送'}</span><span>{creativeAudioProfile?.promptMaxLength ? `${musicPrompt.length}/${creativeAudioProfile.promptMaxLength}` : `${musicPrompt.length} 字`}</span></div>
+                {creativeAudioProfile && <CangyuanMusicOptionsFields profile={creativeAudioProfile} options={musicOptions} onChange={setMusicOptions} onUploadStateChange={handleMediaUploadState} modelId={creativeAudioModel?.id} />}
                 <div className="cangyuan-submit-row">
                   <span>{creativeAudioModel?.displayName || '请选择模型'}</span>
-                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || Boolean(creativeAudioProfile?.promptRequired && !musicPrompt.trim()) || !creativeAudioModel} onClick={() => void submitMedia('music')}><WorkspaceIcon name="upRight" size={17} />{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : creativeAudioProfile?.family === 'suno-workflow' ? '运行音乐工具' : `生成${creativeAudioKindName}`}</button>
+                  <button type="button" className="cangyuan-primary-button" disabled={busy || uploadingMediaFields.size > 0 || Boolean(creativeAudioProfile?.promptRequired && !musicPrompt.trim()) || creativeAudioProfile?.family === 'elevenlabs-audio-processing' && (!musicOptions.audioUrl?.trim() || musicOptions.durationMinutes === undefined || Boolean(creativeAudioProfile.requiredVoiceId && !musicOptions.voiceId?.trim())) || !creativeAudioModel} onClick={() => void submitMedia('music')}><WorkspaceIcon name="upRight" size={17} />{uploadingMediaFields.size > 0 ? '正在上传素材…' : busy ? '正在提交…' : creativeAudioProfile?.family === 'suno-workflow' ? '运行音乐工具' : creativeAudioProfile?.modelId === 'elevenlabs-voice-changer' ? '开始变声' : creativeAudioProfile?.modelId === 'elevenlabs-audio-isolation' ? '开始人声隔离' : `生成${creativeAudioKindName}`}</button>
                 </div>
               </>
             ) : (

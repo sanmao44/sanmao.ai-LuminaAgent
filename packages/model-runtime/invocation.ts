@@ -5,6 +5,7 @@ import type { RuntimeObserver } from '../contracts/observability';
 export type ProviderInvocationOptions<T, R> = {
   current: () => T;
   canFailover: boolean;
+  forceFailoverOnError?: (error: unknown) => boolean;
   tools?: boolean;
   reportRetry?: (kind: 'reconnect' | 'rate') => void;
   advance: () => boolean;
@@ -46,8 +47,14 @@ export async function invokeProviderWithFailover<T, R>(options: ProviderInvocati
       const durationMs = Date.now() - startedAt;
       options.onFailure?.(runtime, error, durationMs);
       void options.observer?.emit({ operationId, kind: 'provider', phase: 'failed', at: Date.now(), durationMs, status: 'failed', identity, errorClass: error instanceof Error ? error.name : 'UnknownError' });
+      const forceFailover = options.forceFailoverOnError?.(error) === true;
+      if (count >= 3) throw error;
+      if (forceFailover) {
+        if (!options.canFailover || !options.advance()) throw error;
+        continue;
+      }
       const action = providerRecovery(error, Boolean(options.tools));
-      if (action === 'stop' || count >= 3) throw error;
+      if (action === 'stop') throw error;
       const delay = action === 'reconnect' ? 250 : action === 'rate' ? (error as ModelProviderFailure).providerRetryAfterMs : undefined;
       if (!retried && delay !== undefined && Number.isFinite(delay) && delay >= 0 && delay <= 3_000
         && (action === 'reconnect' || action === 'rate')) {

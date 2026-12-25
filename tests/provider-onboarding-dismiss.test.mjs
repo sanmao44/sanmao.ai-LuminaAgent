@@ -29,6 +29,8 @@ vm.runInNewContext(providerListCompiled, {
       providerPlatformLabel: (platform) => platform || '自定义',
       providerTypeLabel: (type) => type === 'google-gemini' ? '谷歌 Gemini' : '通用兼容接口',
     };
+    if (id === '@/components/cangyuan/CangyuanPricingCatalog') return { default: () => null };
+    if (id === '@/components/cangyuan/CangyuanDeepSeekOcr') return { default: () => null };
     throw new Error(`Unexpected ProviderList dependency: ${id}`);
   },
 });
@@ -488,7 +490,7 @@ test('provider list presents current state and forwards every action through its
   const toggle = info.props.children.find((child) => child?.type === 'label');
   toggle.props.children[0].props.onChange();
   const actions = article.props.children[2].props.children;
-  actions.forEach((button) => button.props.onClick());
+  actions.filter((button) => button?.props?.onClick).forEach((button) => button.props.onClick());
   assert.deepEqual(calls, [
     ['toggle', 'provider-a'],
     ['manual', 'provider-a'],

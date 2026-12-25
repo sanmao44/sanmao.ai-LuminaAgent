@@ -7,6 +7,7 @@ import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';
 import type { ImageModelParameters, ImageOutputFormat } from '@/packages/contracts/creative';
 import type { ImageDownloadAuth } from './image-storage';
 import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';
+import { update65535ImageTaskPrompt } from './65535-image-task-prompt';
 import { inferNativeSearch } from './native-search-detection';
 import { inferModelKind } from './model-kind';
 import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';
@@ -16,6 +17,7 @@ import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';
 import type { CangyuanImageAdvancedParameter, CangyuanImageModelProfile } from './cangyuan-image-capabilities';
 import { isCangyuanProvider } from './cangyuan-provider';
 import { getCangyuanVideoModelCatalogEntry } from './cangyuan-video-model-catalog';
+import { getCangyuanMusicModelProfile } from '../packages/contracts/cangyuan-media';
 import { isSvgImageBytes } from './svg-image';
 import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';
 import { isIP } from 'node:net';
@@ -100,10 +102,14 @@ export function is65535ClaudeModelProvider(provider: Pick<RuntimeProvider, 'plat
   }
 }
 
-async function preparePublicMediaUrl(value: string, kind: 'image' | 'video' | 'audio') {
+async function preparePublicMediaUrl(
+  value: string,
+  kind: 'image' | 'video' | 'audio',
+  options?: { automaticRecoveryWaitMs?: number },
+) {
   const input = String(value || '').trim();
   if (!input || (/^https?:\/\//i.test(input) && !isLocalProviderMediaUrl(input))) return input;
-  return (await import('./signed-media')).preparePublicMediaUrl(input, kind);
+  return (await import('./signed-media')).preparePublicMediaUrl(input, kind, undefined, options);
 }
 
 function isLocalProviderMediaUrl(value: string) {
@@ -224,6 +230,18 @@ function discoveredModelCapabilities(item: any, provider?: RuntimeProvider, id =
   }
   if (/text[-_ ]?to[-_ ]?music|music[-_ ]?(?:generation|generate|creation)|\/music\/(?:generations|generate)(?:[/?"'\s]|$)/i.test(text)) {
     capabilities.push('music-generate');
+  }
+  if (isCangyuanProvider(provider)) {
+    const cangyuanMusicProfile = getCangyuanMusicModelProfile(id);
+    if (cangyuanMusicProfile?.family === 'elevenlabs-audio-processing') {
+      if (cangyuanMusicProfile.modelId === 'elevenlabs-voice-changer') capabilities.push('voice-conversion');
+      if (cangyuanMusicProfile.modelId === 'elevenlabs-audio-isolation') capabilities.push('audio-isolation');
+      capabilities.push('music-generate');
+    } else if (cangyuanMusicProfile?.family === 'suno-sfx' || cangyuanMusicProfile?.family === 'elevenlabs-sfx') {
+      capabilities.push('sound-effect');
+    } else if (cangyuanMusicProfile) {
+      capabilities.push('music-generate');
+    }
   }
   if (/(?:sound[-_ ]?effects?|\bsfx\b|foley)/i.test(text)) {
     capabilities.push('sound-effect');
@@ -768,9 +786,22 @@ async function materializeProviderImageInput(provider: RuntimeProvider, value: s
   throw providerImageInputError('无法识别图片引用，请重新上传图片。');
 }
 
-async function prepareProviderImageInput(provider: RuntimeProvider, value: string, signal?: AbortSignal) {
+async function prepareProviderImageInput(
+  provider: RuntimeProvider,
+  value: string,
+  signal?: AbortSignal,
+  options: { allowInlineData?: boolean } = {},
+) {
+  const raw = normalizeReference(String(value || '').trim());
+  if (requiresPublicImageInput(provider)
+    && /^https:\/\//i.test(raw)
+    && !isPrivateImageReferenceUrl(raw)
+    && !isStoredImageReference(raw)) return raw;
   const dataUrl = await materializeProviderImageInput(provider, value, signal);
   if (!requiresPublicImageInput(provider)) return dataUrl;
+  // 65535's native /v1/tasks contract accepts MIME-qualified data URIs for
+  // image_urls and mask. Keep local media inline instead of requiring a relay.
+  if (options.allowInlineData && /^data:image\//i.test(dataUrl)) return dataUrl;
   const signedMedia = await import('./signed-media');
   try {
     return await signedMedia.preparePublicMediaUrl(dataUrl, 'image');
@@ -786,8 +817,13 @@ async function prepareProviderImageInput(provider: RuntimeProvider, value: strin
   }
 }
 
-async function prepareProviderImageInputs(provider: RuntimeProvider, values: string[], signal?: AbortSignal) {
-  return Promise.all(values.map((value) => prepareProviderImageInput(provider, value, signal)));
+async function prepareProviderImageInputs(
+  provider: RuntimeProvider,
+  values: string[],
+  signal?: AbortSignal,
+  options: { allowInlineData?: boolean } = {},
+) {
+  return Promise.all(values.map((value) => prepareProviderImageInput(provider, value, signal, options)));
 }
 
 const CANGYUAN_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -1423,15 +1459,17 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   sizeMode?: 'system' | 'custom';
   resolution?: string;
   quality?: string;
+  outputFormat?: ImageOutputFormat;
   responseFormat?: 'url' | 'b64_json';
   thinkingLevel?: 'minimal' | 'medium' | 'high';
+  includeThoughts?: boolean;
   mask?: string;
   references?: string[];
 }) {
   const task = input.imageTask;
   const isBanana3 = is65535Banana3Model(rawModelId);
   const isGptImage2N = is65535GptImage2NModel(rawModelId);
-  const resolution = String(input.resolution || '').toUpperCase();
+  const resolution = String(input.resolution || (task ? '2K' : '')).toUpperCase();
   if (task && task !== 'RASTER_LAYERING' && task !== 'SVG_LAYERING') throw new Error('65535 图片分层任务无效。');
   if (task && !isBanana3) throw new Error('65535 图片分层任务仅支持 gemini-nano-banana-3。');
   if (isBanana3 && resolution && !['自动', 'AUTO'].includes(resolution)
@@ -1441,6 +1479,7 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
   if (task === 'SVG_LAYERING' && resolution && !['自动', 'AUTO', '1K', '2K'].includes(resolution)) {
     throw new Error('SVG 分层最高支持 2K，请降低分辨率后重试。');
   }
+  if (isBanana3 && !task && Number(input.count || 1) > 4) throw new Error('Banana 3 单次最多生成 4 张图片。');
   if (task && Number(input.count || 1) !== 1) throw new Error('Banana 3 分层模式一次只能生成一组图层。');
   if (task === 'SVG_LAYERING' && input.sizeMode === 'custom'
     && Math.max(Number(input.width || 0), Number(input.height || 0)) > BANANA3_SVG_MAX_DIMENSION) {
@@ -1458,48 +1497,55 @@ export function build65535ImageTaskRequest(rawModelId: string, input: ImageModel
       || !['minimal', 'medium', 'high'].includes(input.thinkingLevel))) {
     throw new Error('思考档位仅支持 65535 gemini-nano-banana-3 模型，允许 minimal、medium 或 high。');
   }
+  if (input.includeThoughts !== undefined && (!isBanana3 || typeof input.includeThoughts !== 'boolean')) {
+    throw new Error('思考摘要回传仅支持 65535 gemini-nano-banana-3 模型。');
+  }
   if (input.complexity !== undefined
     && (!is65535ImageComplexityModel(rawModelId)
       || (input.complexity !== 'low' && input.complexity !== 'medium' && input.complexity !== 'high'))) {
     throw new Error('规划复杂度仅支持 65535 GPT Image 2.6 系列，允许 low、medium 或 high。');
   }
   const references = input.references || [];
+  const responseFormat = input.responseFormat
+    ?? (/^gpt-image-2\.5(?:$|[-_.])/i.test(rawModelId.trim()) ? 'b64_json' : undefined);
   if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
-  const taskInstructions = task === 'RASTER_LAYERING'
-    ? '请将画面拆分为可独立编辑的 PNG 图层并分别输出。第一层为不含主体的完整背景，须补全被遮挡区域；后续每个主体、装饰、文字分别放在独立图层，并保留透明背景。所有图层使用相同画布尺寸和坐标，叠加后应还原完整画面。不要输出图层拼图。'
-    : task === 'SVG_LAYERING'
-      ? '将画面输出为可独立编辑的 SVG 图层。每层使用相同画布和 viewBox，并保持原始位置与比例，叠加后还原完整构图。'
-      : '';
   const aspect = String(input.aspectRatio || '').trim();
   const size = input.sizeMode === 'custom' && Number(input.width) > 0 && Number(input.height) > 0
     ? mapRatioToSize(aspect || '自动', input.width, input.height)
     : aspect && aspect !== '自动' && aspect !== 'auto' && aspect !== '自定义'
       ? aspect
       : undefined;
-  const generationConfig: Record<string, unknown> = {};
-  const thinkingLevel = input.thinkingLevel?.toUpperCase();
-  if (thinkingLevel) {
+  const generationConfig: Record<string, unknown> = isBanana3
+    ? { responseModalities: ['TEXT', 'IMAGE'] }
+    : {};
+  const effectiveThinkingLevel = input.thinkingLevel || (task ? 'high' : undefined);
+  const thinkingLevel = effectiveThinkingLevel?.toUpperCase();
+  if (thinkingLevel || input.includeThoughts === true) {
     generationConfig.thinkingConfig = {
-      thinkingLevel,
-      includeThoughts: false,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      includeThoughts: input.includeThoughts === true,
     };
   }
-  if (task === 'SVG_LAYERING') {
-    generationConfig.imageConfig = { task: 'SVG_LAYERING' };
-  } else if (task === 'RASTER_LAYERING') {
-    generationConfig.imageConfig = { imageOutputOptions: { mimeType: 'image/png' } };
+  if (isBanana3 && task) {
+    // 65535 documents raster layering as prompt-only; SVG layering is the
+    // mode that requires the explicit Gemini imageConfig.task parameter.
+    if (task === 'SVG_LAYERING') generationConfig.imageConfig = { task: 'SVG_LAYERING' };
   }
   return {
     kind: 'image',
     model: rawModelId,
     input: {
-      prompt: [input.prompt.trim(), taskInstructions].filter(Boolean).join('\n\n'),
+      prompt: update65535ImageTaskPrompt(input.prompt, undefined, task),
       ...(size ? { size } : {}),
-      ...(input.resolution && input.resolution !== '自动' && input.sizeMode !== 'custom' ? { resolution: input.resolution.toLowerCase() } : {}),
-      ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N ? { quality: input.quality } : {}),
+      ...(resolution && !['自动', 'AUTO'].includes(resolution) && input.sizeMode !== 'custom' ? { resolution: resolution.toLowerCase() } : {}),
+      ...(input.quality && !['自动', 'auto'].includes(input.quality) && !isGptImage2N && !task ? { quality: input.quality } : {}),
       ...(input.count && input.count > 1 && !isGptImage2N ? { n: input.count } : {}),
-      ...(input.responseFormat ? { response_format: input.responseFormat } : {}),
-      ...(references.length === 1 ? { image: references[0] } : references.length ? { image_urls: references } : {}),
+      ...(responseFormat ? { response_format: responseFormat } : {}),
+      ...(references.length === 1
+        ? { image: references[0] }
+        : references.length > 1
+          ? { image_urls: references }
+          : {}),
       ...(input.mask ? { mask: input.mask } : {}),
       ...(input.complexity ? { complexity: input.complexity } : {}),
       ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
@@ -1511,14 +1557,43 @@ function normalizeImages(data: any, allowSvgOutput = false): GeneratedImage[] {
   return normalizeProviderImages(data, { allowSvgOutput });
 }
 
+function extract65535ThoughtSummary(data: unknown): string {
+  const summaries: string[] = [];
+  const visited = new Set<object>();
+  const summaryKeys = new Set(['thoughtSummary', 'thought_summary', 'thinkingSummary', 'thinking_summary']);
+  const visit = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || depth > 8 || visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    for (const [key, child] of Object.entries(record)) {
+      if (summaryKeys.has(key) && typeof child === 'string' && child.trim()) summaries.push(child.trim());
+    }
+    if (record.thought === true && typeof record.text === 'string' && record.text.trim()) summaries.push(record.text.trim());
+    for (const [key, child] of Object.entries(record)) {
+      if (/^(?:data|b64_json|image|inline_data)$/i.test(key)) continue;
+      visit(child, depth + 1);
+    }
+  };
+  visit(data, 0);
+  return [...new Set(summaries)].join('\n').slice(0, 8000);
+}
+
 function normalize65535TaskImages(data: any, allowSvgOutput = false): GeneratedImage[] {
   const images = normalizeImages(data, allowSvgOutput);
+  const thoughtSummary = extract65535ThoughtSummary(data);
+  const summarizedImages = thoughtSummary
+    ? images.map((image) => ({ ...image, thoughtSummary }))
+    : images;
   const candidates = [data?.task, data?.data, data].filter((value) => value && typeof value === 'object' && !Array.isArray(value));
   const source = candidates.find((value) => value.cost_usd !== undefined
     || value.image_size_tier !== undefined
     || value.size !== undefined
     || value.expires_at !== undefined);
-  if (!images.length || !source) return images;
+  if (!summarizedImages.length || !source) return summarizedImages;
   const costUsd = Number(source.cost_usd ?? source.costUsd);
   const metadata = {
     ...(Number.isFinite(costUsd) ? { costUsd } : {}),
@@ -1527,9 +1602,9 @@ function normalize65535TaskImages(data: any, allowSvgOutput = false): GeneratedI
     ...(typeof source.expires_at === 'string' ? { expiresAt: source.expires_at } : {}),
   };
   if (Object.keys(metadata).length) {
-    Object.defineProperty(images[0], 'providerTaskMetadata', { value: metadata, enumerable: false });
+    Object.defineProperty(summarizedImages[0], 'providerTaskMetadata', { value: metadata, enumerable: false });
   }
-  return images;
+  return summarizedImages;
 }
 
 export type Accepted65535ImageTaskResult =
@@ -2362,7 +2437,7 @@ async function waitForUpscaleTask(provider: RuntimeProvider, initial: any, signa
   throw acceptedProviderTaskError(new Error('图片超分任务等待超时，请稍后到服务商控制台查看任务状态'), taskId);
 }
 
-export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; mask?: string; references?: string[] }, signal?: AbortSignal): Promise<GeneratedImage[]> {
+export async function generateImage(provider: RuntimeProvider, rawModelId: string, input: ImageModelParameters & { prompt: string; aspectRatio?: string; count?: number; width?: number; height?: number; sizeMode?: 'system' | 'custom'; quality?: string; outputFormat?: ImageOutputFormat; responseFormat?: 'url' | 'b64_json'; background?: 'transparent' | 'opaque' | 'auto'; mask?: string; references?: string[] }, signal?: AbortSignal, submission?: { idempotencyKey?: string }): Promise<GeneratedImage[]> {
   const rawReferences = input.references || [];
   if (rawReferences.some((reference) => typeof reference !== 'string' || !reference.trim())) throw new Error('参考图数据格式无效，请重新添加参考图后再提交。');
   const references = rawReferences.map(normalizeReference);
@@ -2384,8 +2459,12 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     const preserveAllModelResults = is65535GptImage2NModel(rawModelId);
     if (task && references.length > 1) throw new Error('Banana 3 分层模式最多接受一张参考图。');
     if (task && input.mask) throw new Error('Banana 3 分层模式不支持蒙版编辑。');
-    const providerReferences = references.length ? await prepareProviderImageInputs(provider, references, signal) : [];
-    const providerMask = input.mask ? await prepareProviderImageInput(provider, input.mask, signal) : undefined;
+    const providerReferences = references.length
+      ? await prepareProviderImageInputs(provider, references, signal, { allowInlineData: true })
+      : [];
+    const providerMask = input.mask
+      ? await prepareProviderImageInput(provider, input.mask, signal, { allowInlineData: true })
+      : undefined;
     const payload = build65535ImageTaskRequest(rawModelId, {
       ...input,
       count,
@@ -2398,7 +2477,7 @@ export async function generateImage(provider: RuntimeProvider, rawModelId: strin
     try {
       response = await fetchJson(endpoint, {
         method: 'POST',
-        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        headers: { ...authHeaders(provider), 'Content-Type': 'application/json', 'Idempotency-Key': submission?.idempotencyKey?.trim() || randomUUID() },
         body: JSON.stringify(payload),
       }, IMAGE_REQUEST_TIMEOUT, signal);
     } catch (error) {
@@ -2520,7 +2599,10 @@ export function buildImageEditRequestBody(provider: RuntimeProvider, rawModelId:
     n: count,
     size,
   };
-  if (is65535Provider(provider) || isApimartProvider(provider)) jsonBody.image_urls = references;
+  if (is65535Provider(provider)) {
+    if (references.length === 1) jsonBody.image = references[0];
+    else jsonBody.image_urls = references;
+  } else if (isApimartProvider(provider)) jsonBody.image_urls = references;
   else jsonBody.images = references.map((image_url) => ({ image_url }));
   if (input.quality && input.quality !== '自动') jsonBody.quality = input.quality;
   if (input.resolution && input.aspectRatio === '自动' && input.sizeMode !== 'custom') jsonBody.resolution = input.resolution;
@@ -2870,11 +2952,12 @@ export type DeepSeekToolSearchResponse = {
 
 export type DeepSeekToolFetchResult = { title: string; content: string };
 
-function deepSeekApiRoot(provider: Pick<DeepSeekApiProvider, 'baseUrl'>) {
+function deepSeekApiRoot(provider: DeepSeekApiProvider) {
   let url: URL;
   try { url = new URL(provider.baseUrl); }
   catch { throw new Error('DeepSeek API 地址无效'); }
   if (!/^https?:$/.test(url.protocol) || !url.hostname) throw new Error('DeepSeek API 地址必须使用 HTTP 或 HTTPS');
+  if (isCangyuanProvider(provider) && url.hostname.toLowerCase() === 'ai.cangyuansuanli.cn') url.hostname = 'direct-api.cangyuansuanli.cn';
   url.pathname = url.pathname.replace(/\/(?:v1|beta)\/?$/i, '').replace(/\/+$/, '');
   url.search = '';
   url.hash = '';
@@ -2951,7 +3034,7 @@ function deepSeekSearchResult(value: unknown, index: number): DeepSeekToolSearch
 }
 
 function requireDeepSeekToolProvider(provider: DeepSeekApiProvider) {
-  if (provider.platform !== 'deepseek') throw new Error('DeepSeek Search/Fetch 端点仅适用于 DeepSeek 官方服务商配置');
+  if (provider.platform !== 'deepseek' && !isCangyuanProvider(provider)) throw new Error('DeepSeek Search/Fetch 需要 DeepSeek 官方或沧元算力服务商配置。');
 }
 
 const DEEPSEEK_TOOL_MAX_RETRIES = 2;
@@ -2999,13 +3082,13 @@ export async function deepSeekToolSearch(provider: DeepSeekApiProvider, input: D
   if (typeof input.query !== 'string') throw new Error('DeepSeek 搜索 query 必须为字符串');
   const query = input.query.trim();
   const queryLength = Array.from(query).length;
-  if (!queryLength || queryLength > 128) throw new Error('DeepSeek 搜索 query 必须为 1 至 128 个字符');
+  if (!queryLength || queryLength > 10000) throw new Error('DeepSeek 搜索 query 必须为 1 至 10000 个字符');
   const count = input.count ?? 10;
   if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('DeepSeek 搜索 count 必须为 1 至 50');
   if (input.ori_question !== undefined && input.ori_question !== null) {
     if (typeof input.ori_question !== 'string') throw new Error('DeepSeek 搜索 ori_question 必须为字符串或 null');
     const originalQuestionLength = Array.from(input.ori_question).length;
-    if (!originalQuestionLength || originalQuestionLength > 128) throw new Error('DeepSeek 搜索 ori_question 必须为 1 至 128 个字符或 null');
+    if (!originalQuestionLength || originalQuestionLength > 10000) throw new Error('DeepSeek 搜索 ori_question 必须为 1 至 10000 个字符或 null');
   }
   if (input.localization !== undefined && typeof input.localization !== 'string') throw new Error('DeepSeek 搜索 localization 必须为字符串');
   if (input.need_content !== undefined && typeof input.need_content !== 'boolean') throw new Error('DeepSeek 搜索 need_content 必须为布尔值');
@@ -4108,10 +4191,43 @@ function agnesTextEndpoint(provider: RuntimeProvider, protocol: ProviderTextProt
   return providerEndpoint(provider, provider.chatPath, '/chat/completions');
 }
 
-async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: { stream?: boolean } = {}) {
+const AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS = 2_000;
+
+type AgnesChatRequestOptions = { stream?: boolean; inlineImages?: boolean };
+
+async function inlineAgnesImage(value: string) {
+  const { getInlineImageFallbackDataUrl } = await import('./signed-media');
+  return getInlineImageFallbackDataUrl(value).catch(() => null);
+}
+
+async function prepareAgnesChatMessages(messages: ChatMessage[], options: AgnesChatRequestOptions = {}) {
+  return prepareProviderChatMessages(messages, async (value, kind) => {
+    if (kind === 'image' && options.inlineImages) {
+      const inlineFallback = await inlineAgnesImage(value);
+      if (inlineFallback) return inlineFallback;
+    }
+    try {
+      return await preparePublicMediaUrl(value, kind, { automaticRecoveryWaitMs: AGNES_INLINE_IMAGE_RELAY_RECOVERY_WAIT_MS });
+    } catch (error) {
+      const code = String((error as { code?: unknown } | null)?.code || '');
+      if (!['AGNES_MEDIA_RELAY_REQUIRED', 'AGNES_MEDIA_RELAY_UNAVAILABLE', 'AGNES_MEDIA_RELAY_REJECTED', 'AGNES_PUBLIC_MEDIA_URL_REQUIRED'].includes(code)) throw error;
+      if (kind === 'image') {
+        const inlineFallback = await inlineAgnesImage(value);
+        if (inlineFallback) return inlineFallback;
+      }
+      throw decorateProviderFailure(new Error('Public image relay is unavailable'), {
+        providerFailureKind: 'input',
+        providerResponse: false,
+        providerInputErrorCode: 'media_input_unavailable',
+      });
+    }
+  }, { prepareDataUrls: true });
+}
+
+async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: AgnesChatRequestOptions = {}) {
   const protocol = agnesTextProtocol(provider);
-  // Agnes requires a publicly reachable media URL.
-  const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: true });
+  // Prefer public media URLs, but preserve an inline image data URL when relay recovery fails.
+  const messages = await prepareAgnesChatMessages(payload.messages, options);
   const body: Record<string, unknown> = protocol === 'responses'
       ? { model: rawModelId, input: messages, max_output_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
       : protocol === 'messages'
@@ -4122,6 +4238,61 @@ async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, p
     if (protocol === 'chat-completions') body.chat_template_kwargs = { enable_thinking: true };
   }
   return { protocol, body, endpoint: agnesTextEndpoint(provider, protocol) };
+}
+
+function containsAgnesImageInput(messages: readonly ChatMessage[]) {
+  return messages.some((message) => Array.isArray(message.content)
+    && message.content.some((part) => part.type === 'image_url'));
+}
+
+function isAgnesImageInputRejection(error: unknown) {
+  const failure = error as ProviderFailure | null;
+  const status = Number(failure?.providerStatus || failure?.status || 0);
+  return failure?.providerFailureKind === 'http'
+    && failure.providerResponse === true
+    && [400, 413, 415, 422].includes(status);
+}
+
+function markAgnesImageInputRejection(error: unknown) {
+  const failure = error instanceof Error ? error : new Error('Agnes rejected the image input');
+  const details = error as ProviderFailure | null;
+  return decorateProviderFailure(failure, {
+    providerFailureKind: 'http',
+    providerResponse: true,
+    providerStatus: Number(details?.providerStatus || details?.status || 0),
+  });
+}
+
+async function requestAgnesChatWithImageFallback<T>(
+  provider: RuntimeProvider,
+  rawModelId: string,
+  payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort },
+  options: AgnesChatRequestOptions,
+  send: (request: Awaited<ReturnType<typeof agnesChatRequest>>) => Promise<T>,
+) {
+  const relayRequest = await agnesChatRequest(provider, rawModelId, payload, options);
+  try {
+    return await send(relayRequest);
+  } catch (error) {
+    if (!containsAgnesImageInput(payload.messages) || !isAgnesImageInputRejection(error)) throw error;
+
+    let inlineRequest: Awaited<ReturnType<typeof agnesChatRequest>>;
+    try {
+      inlineRequest = await agnesChatRequest(provider, rawModelId, payload, { ...options, inlineImages: true });
+    } catch {
+      throw markAgnesImageInputRejection(error);
+    }
+    if (JSON.stringify(relayRequest.body) === JSON.stringify(inlineRequest.body)) {
+      throw markAgnesImageInputRejection(error);
+    }
+
+    try {
+      return await send(inlineRequest);
+    } catch (inlineError) {
+      if (isAgnesImageInputRejection(inlineError)) throw markAgnesImageInputRejection(inlineError);
+      throw inlineError;
+    }
+  }
 }
 
 function supportsDeepSeekResponsesInput(provider: Pick<RuntimeProvider, 'platform'>, rawModelId: string, messages: readonly ChatMessage[]) {
@@ -4217,9 +4388,13 @@ export async function chatCompletion(provider: RuntimeProvider, rawModelId: stri
     return invokeClaudeCodeProvider(provider, rawModelId, { ...payload, messages }, signal);
   }
   if (isAgnesProvider(provider)) {
-    const request = await agnesChatRequest(provider, rawModelId, payload);
-    const data = await fetchJson(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
-    return normalizeAgnesResponse(data, request.protocol);
+    const data = await requestAgnesChatWithImageFallback(provider, rawModelId, payload, {}, (request) => fetchJson(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) },
+      requestTimeoutMs,
+      signal,
+    ));
+    return normalizeAgnesResponse(data, agnesTextProtocol(provider));
   }
   if (provider.platform === 'deepseek' && deepSeekResponsesModel(rawModelId) === 'deepseek-v4-pro' && deepSeekMessagesContainImage(payload.messages)) {
     throw unsupportedImageInputError('DeepSeek deepseek-v4-pro 不支持图像输入；图生文请切换到 deepseek-flash');
@@ -4267,9 +4442,22 @@ export async function responsesCompletion(
 ) {
   if (isAgnesProvider(provider)) {
     const messages: ChatMessage[] = typeof input === 'string' ? [{ role: 'user', content: input }] : Array.from(input as readonly ChatMessage[]);
-    const request = await agnesChatRequest(provider, rawModelId, { messages, tools: options.tools ? [...options.tools] : undefined }, { stream: options.stream });
-    if (options.stream) return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, 180000, options.signal);
-    return normalizeAgnesResponse(await fetchJson(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) }, 180000, options.signal), request.protocol);
+    const payload = { messages, tools: options.tools ? [...options.tools] : undefined };
+    if (options.stream) {
+      return requestAgnesChatWithImageFallback(provider, rawModelId, payload, { stream: true }, (request) => fetchStreamingResponse(
+        request.endpoint,
+        { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) },
+        180_000,
+        options.signal,
+      ));
+    }
+    const data = await requestAgnesChatWithImageFallback(provider, rawModelId, payload, {}, (request) => fetchJson(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json' }, body: JSON.stringify(request.body) },
+      180_000,
+      options.signal,
+    ));
+    return normalizeAgnesResponse(data, agnesTextProtocol(provider));
   }
   const preparedInput = provider.platform === 'deepseek'
     ? await prepareDeepSeekResponsesInput(input)
@@ -4400,8 +4588,12 @@ export async function chatCompletionStream(provider: RuntimeProvider, rawModelId
     return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)); controller.close(); } }), { headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (isAgnesProvider(provider)) {
-    const request = await agnesChatRequest(provider, rawModelId, payload, { stream: true });
-    return fetchStreamingResponse(request.endpoint, { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) }, requestTimeoutMs, signal);
+    return requestAgnesChatWithImageFallback(provider, rawModelId, payload, { stream: true }, (request) => fetchStreamingResponse(
+      request.endpoint,
+      { method: 'POST', headers: { ...agnesTextHeaders(provider, request.protocol), 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, body: JSON.stringify(request.body) },
+      requestTimeoutMs,
+      signal,
+    ));
   }
   const messages = await prepareProviderChatMessages(payload.messages, preparePublicMediaUrl, { prepareDataUrls: false });
   return fetchStreamingResponse(providerEndpoint(provider, provider.chatPath, '/chat/completions'), {

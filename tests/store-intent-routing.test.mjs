@@ -108,3 +108,62 @@ test('Agent defaults reject JEV and persisted JEV routing settings are migrated'
   assert.equal(persistedState.settings.intentClassifierModelId, null);
   assert.equal(classifier?.model.id, 'jev-current');
 });
+
+test('Cangyuan model@ID selects one source and preserves the suffix for the provider request', async () => {
+  await seedState();
+  persistedState.providers[0].platform = 'cangyuan';
+  persistedState.providers[0].baseUrl = 'https://direct-api.cangyuansuanli.cn/v1';
+  persistedState.providers.push({
+    ...persistedState.providers[0],
+    id: 'provider-2',
+    name: 'Cangyuan fallback connection',
+  });
+  const primary = model('cangyuan-primary', 'gemini-3.8-flash');
+  const fallback = { ...primary, id: 'cangyuan-fallback', providerId: 'provider-2' };
+  persistedState.models = [primary, fallback];
+
+  const selected = await store.getRuntimeModelCandidates('gemini-3.8-flash@ID53744', 'chat');
+  const automatic = await store.getRuntimeModelCandidates('auto', 'chat');
+
+  assert.equal(selected.length, 1);
+  assert.equal(selected[0].model.id, 'cangyuan-primary');
+  assert.equal(selected[0].model.rawId, 'gemini-3.8-flash@ID53744');
+  assert.deepEqual(automatic.map(({ model: candidate }) => candidate.id), ['cangyuan-primary', 'cangyuan-fallback']);
+});
+
+test('deprecated Cangyuan model names are excluded from inference and removed at model sync', async () => {
+  await seedState();
+  persistedState.providers[0].platform = 'cangyuan';
+  persistedState.providers[0].baseUrl = 'https://direct-api.cangyuansuanli.cn/v1';
+  const deprecated = [
+    { id: 'retired-mj-1k', rawId: 'midjourney-1k', kind: 'image' },
+    { id: 'retired-mj-2k', rawId: 'midjourney-2k', kind: 'image' },
+    { id: 'retired-sd15', rawId: 'sd15-seedance-2.5', kind: 'video' },
+    { id: 'retired-sd24', rawId: 'sd24-seedance-2.5', kind: 'video' },
+  ].map((item, index) => ({
+    ...model(item.id, item.rawId),
+    kind: item.kind,
+    source: index === 0 ? 'manual' : 'discovered',
+    capabilities: [item.kind === 'image' ? 'generate' : 'video-generate'],
+    enabled: true,
+    published: true,
+  }));
+  persistedState.models = deprecated;
+
+  assert.equal(store.inferModel('midjourney-1k@ID53744', 'cangyuan').kind, 'unknown');
+  assert.equal(store.inferModel('sd15-seedance-2.5', 'cangyuan').kind, 'unknown');
+  assert.equal(store.inferModel('sd15-seedance-2.5-2', 'cangyuan').kind, 'video');
+  assert.deepEqual(await store.getRuntimeModelCandidates('retired-sd15', 'video'), []);
+  await assert.rejects(() => store.patchModel('retired-mj-1k', { enabled: true }), /已下架/);
+
+  await store.replaceProviderModels('provider-1', 'Cangyuan', [
+    { id: 'midjourney-1k' },
+    { id: 'midjourney-2k' },
+    { id: 'sd15-seedance-2.5' },
+    { id: 'sd24-seedance-2.5' },
+    { id: 'midjourney' },
+    { id: 'sd15-seedance-2.5-2' },
+  ]);
+
+  assert.deepEqual(persistedState.models.map(({ rawId }) => rawId).sort(), ['midjourney', 'sd15-seedance-2.5-2']);
+});

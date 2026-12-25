@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveLocalDataDir } from './data-paths';
+import type { RuntimeRestartStatus } from '../packages/contracts/runtime-service';
 
 const dataDir = resolveLocalDataDir();
 const requestDir = path.join(dataDir, 'runtime-requests');
@@ -45,6 +46,39 @@ export type RuntimeOperationLock = {
   startedAt: string;
   jobId?: string;
 };
+
+const CLAIMED_RUNTIME_RESTART_STATES = new Set<RuntimeRestartStatus['state']>([
+  'stopping',
+  'building',
+  'rolling-back',
+  'completed',
+  // A helper can fail and exit before the route's first status poll. Its
+  // terminal status still proves that it handled the operation.
+  'failed',
+  'failed-rolled-back',
+]);
+
+export function hasRuntimeHelperClaim(input: {
+  operationId: string;
+  token: string;
+  processId: number;
+  lock?: Partial<RuntimeOperationLock> | null;
+  status?: RuntimeRestartStatus | null;
+}) {
+  const lockPid = Number(input.lock?.pid);
+  const lockClaimed = input.lock?.token === input.token
+    && input.lock.operationId === input.operationId
+    && Number.isSafeInteger(lockPid)
+    && lockPid > 0
+    && lockPid !== input.processId;
+  const statusHelperPid = Number(input.status?.helperPid);
+  const statusNeedsHelperIdentity = input.status?.state === 'failed' || input.status?.state === 'failed-rolled-back';
+  const statusClaimed = input.status?.operationId === input.operationId
+    && CLAIMED_RUNTIME_RESTART_STATES.has(input.status.state)
+    && (!statusNeedsHelperIdentity
+      || (Number.isSafeInteger(statusHelperPid) && statusHelperPid > 0 && statusHelperPid !== input.processId));
+  return lockClaimed || statusClaimed;
+}
 
 export type RuntimeDrainStatus = {
   draining: boolean;
@@ -196,41 +230,98 @@ export async function acquireRuntimeOperationLock(
   operationId: string,
   jobId?: string,
 ) {
-  await cleanupStaleOperationLock();
-  await mkdir(path.dirname(operationLockPath), { recursive: true });
-  const token = randomUUID();
-  let handle;
   try {
-    handle = await open(operationLockPath, 'wx');
-  } catch {
-    if (await cleanupStaleOperationLock()) {
+    return await withRuntimeCoordination(async () => {
+      await cleanupStaleOperationLock();
+      await mkdir(path.dirname(operationLockPath), { recursive: true });
+      const token = randomUUID();
+      let handle;
       try {
         handle = await open(operationLockPath, 'wx');
       } catch {
-        return null;
+        if (!(await cleanupStaleOperationLock())) return null;
+        try {
+          handle = await open(operationLockPath, 'wx');
+        } catch {
+          return null;
+        }
       }
-    } else {
-      return null;
-    }
-  }
-  const lock: RuntimeOperationLock = {
-    kind,
-    operationId,
-    token,
-    instanceId: runtimeInstanceId,
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-    ...(jobId ? { jobId } : {}),
-  };
-  try {
-    await handle.writeFile(JSON.stringify(lock));
+      const lock: RuntimeOperationLock = {
+        kind,
+        operationId,
+        token,
+        instanceId: runtimeInstanceId,
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        ...(jobId ? { jobId } : {}),
+      };
+      try {
+        await handle.writeFile(JSON.stringify(lock));
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        await rm(operationLockPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      await handle.close();
+      return { token, lock };
+    });
   } catch (error) {
-    await handle.close().catch(() => undefined);
-    await rm(operationLockPath, { force: true }).catch(() => undefined);
+    if (error instanceof Error && error.message === 'runtime coordination lock timeout') return null;
     throw error;
   }
-  await handle.close();
-  return { token, lock };
+}
+
+/** Recover only an old restart that never left the server process. A claimed
+ * helper changes the lock PID, while active requests and the drain marker keep
+ * this path from interrupting real work. */
+export async function recoverUnclaimedRuntimeRestart(statusPath: string) {
+  try {
+    return await withRuntimeCoordination(async () => {
+      const status = await readFile(statusPath, 'utf8')
+        .then((content) => JSON.parse(content.replace(/^\uFEFF/, '')) as RuntimeRestartStatus)
+        .catch(() => null);
+      if (!status || status.state !== 'starting' || !status.operationId || !status.startedAt) return null;
+
+      const startedAt = Date.parse(status.startedAt);
+      if (!Number.isFinite(startedAt) || Date.now() - startedAt < MARKER_STALE_MS) return null;
+
+      const lock = await readOperationLock();
+      const marker = await readDrainMarker();
+      if (
+        !lock?.token || lock.kind !== 'restart' || lock.operationId !== status.operationId
+        || lock.pid !== process.pid || lock.instanceId !== runtimeInstanceId
+        || marker?.operationId !== status.operationId || marker.pid !== process.pid
+        || marker.instanceId !== runtimeInstanceId
+      ) return null;
+
+      await cleanupStaleRequests();
+      const requests = await readdir(requestDir, { withFileTypes: true }).catch(() => []);
+      if (requests.some((entry) => entry.isFile() && entry.name.endsWith('.json'))) return null;
+
+      const recovered: RuntimeRestartStatus = {
+        ...status,
+        state: 'failed',
+        updatedAt: new Date().toISOString(),
+        progressPercent: 100,
+        progressMessage: '已解除卡住的启动任务，可以重新尝试。',
+        error: '启动进程未能接管任务，卡住的状态已自动恢复。',
+      };
+      const temporary = `${statusPath}.${status.operationId}.recovered.tmp`;
+      await writeFile(temporary, JSON.stringify(recovered, null, 2), 'utf8');
+      await rename(temporary, statusPath);
+
+      const latestLock = await readOperationLock();
+      if (latestLock?.token === lock.token && latestLock.operationId === status.operationId) {
+        await rm(operationLockPath, { force: true }).catch(() => undefined);
+      }
+      const latestMarker = await readDrainMarker();
+      if (latestMarker?.operationId === status.operationId) await rm(drainPath, { force: true }).catch(() => undefined);
+      return recovered;
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'runtime coordination lock timeout') return null;
+    throw error;
+  }
 }
 
 export async function operationLockMatches(token: string) {

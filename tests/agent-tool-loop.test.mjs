@@ -147,7 +147,7 @@ test('DeepSeek Responses server tool history follows assistant tool calls into t
 test('默认预算支持长工具循环并保留总调用上限', async () => {
   assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_STEPS, 40);
   assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_CALLS, 60);
-  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 600_000);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 7 * 24 * 60 * 60_000);
 
   const stepMessages = [];
   let step = 0;
@@ -176,6 +176,28 @@ test('默认预算支持长工具循环并保留总调用上限', async () => {
   assert.equal(callLimited.stopReason, 'max_calls');
   assert.equal(callLimited.toolCallCount, 60);
   assert.equal(callLimited.steps, 31);
+});
+
+test('默认工具循环能在长命令超过旧十分钟预算后继续读取结果', async () => {
+  let now = 0;
+  let modelCalls = 0;
+  const outcome = await loop.runToolLoop({
+    messages: [],
+    now: () => now,
+    callModel: async () => {
+      modelCalls += 1;
+      return modelCalls === 1
+        ? { content: null, tool_calls: [toolCall('project_terminal', 'long-command')] }
+        : { content: '已读取命令结果并完成复测。' };
+    },
+    runCalls: async (calls) => {
+      now += 11 * 60_000;
+      return calls.map((call) => ({ role: 'tool', tool_call_id: call.id, content: '真实退出码 0' }));
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.steps, 2);
+  assert.equal(modelCalls, 2);
 });
 
 test('模型一直要工具时，最多跑到 maxSteps 就停', async () => {
@@ -413,7 +435,23 @@ test('模型调用失败（返回 null）时当作没有工具调用，不抛异
 test('默认上限支持长链路并保留小于硬上限的退出', () => {
   assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_STEPS, 40);
   assert.equal(loop.TOOL_LOOP_DEFAULT_MAX_CALLS, 60);
-  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 600_000);
+  assert.equal(loop.TOOL_LOOP_DEFAULT_DEADLINE_MS, 7 * 24 * 60 * 60_000);
+});
+
+test('异步完成守卫会在有待处理任务时追加续轮，再允许最终答复', async () => {
+  const messages = [];
+  let modelCalls = 0;
+  const outcome = await loop.runToolLoop({
+    messages,
+    callModel: async () => ({ content: modelCalls++ === 0 ? '似乎完成了' : '已核验完成', tool_calls: [] }),
+    runCalls: recorder().runCalls,
+    continueOnText: async () => modelCalls === 1 ? '后台任务仍在运行，请继续等待。' : false,
+    maxSteps: 3,
+  });
+  assert.equal(outcome.text, '已核验完成');
+  assert.equal(modelCalls, 2);
+  assert.equal(messages[0].content, '后台任务仍在运行，请继续等待。');
+  assert.equal(outcome.trace[0].continued, true);
 });
 
 test('调用指纹：同 server + 同工具 + 同参数才算同一个，参数键序不影响', () => {

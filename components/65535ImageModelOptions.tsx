@@ -4,6 +4,7 @@ import SelectMenu from "@/components/SelectMenu";
 import type { ImageCreationSettings } from "@/lib/creation/settings";
 import type { ImageTask } from "@/packages/contracts/creative";
 import { BANANA3_SVG_MAX_DIMENSION } from "@/lib/65535-image-capabilities";
+import { update65535ImageTaskPrompt } from "@/lib/65535-image-task-prompt";
 
 type Props = {
   banana3: boolean;
@@ -12,6 +13,8 @@ type Props = {
   referenceCount: number;
   portalZIndex: number;
   settings: ImageCreationSettings;
+  prompt?: string;
+  onPromptChange?: (prompt: string) => void;
   onChange: (settings: ImageCreationSettings) => void;
   visibility?: 'all' | 'mode' | 'advanced';
 };
@@ -29,6 +32,8 @@ export default function ImageModel65535Options({
   referenceCount,
   portalZIndex,
   settings,
+  prompt = "",
+  onPromptChange,
   onChange,
   visibility = 'all',
 }: Props) {
@@ -57,13 +62,23 @@ export default function ImageModel65535Options({
                   aria-pressed={selected}
                   disabled={disabled}
                   title={disabled ? "分层模式最多接受一张参考图" : undefined}
-                  onClick={() => onChange({
-                    ...settings,
-                    imageTask: task.value === "ordinary" ? undefined : task.value,
-                    outputFormat: task.value === "SVG_LAYERING" ? "svg" : "png",
-                    ...(task.value === "SVG_LAYERING" ? { sizeMode: "system", resolution: "2K" } : {}),
-                    ...(task.value !== "ordinary" ? { count: 1 } : {}),
-                  })}
+                  onClick={() => {
+                    const imageTask = task.value === "ordinary" ? undefined : task.value;
+                    onChange({
+                      ...settings,
+                      imageTask,
+                      outputFormat: task.value === "SVG_LAYERING" ? "svg" : "png",
+                      ...(imageTask && settings.imageTask !== imageTask && !settings.thinkingLevel
+                        ? { thinkingLevel: "high" as const }
+                        : {}),
+                      ...(task.value === "RASTER_LAYERING" && settings.imageTask !== "RASTER_LAYERING"
+                        ? { sizeMode: "system" as const, resolution: "2K" }
+                        : {}),
+                      ...(task.value === "SVG_LAYERING" ? { sizeMode: "system", resolution: "2K" } : {}),
+                      ...(task.value !== "ordinary" ? { count: 1 } : {}),
+                    });
+                    onPromptChange?.(update65535ImageTaskPrompt(prompt, settings.imageTask, imageTask));
+                  }}
                 >
                   {task.label}
                 </button>
@@ -85,20 +100,36 @@ export default function ImageModel65535Options({
           <small>思考档位</small>
           <SelectMenu
             portalZIndex={portalZIndex}
-            value={settings.thinkingLevel || "default"}
+            value={settings.thinkingLevel || (settings.imageTask ? "high" : "default")}
             onChange={(value) => onChange({
               ...settings,
-              thinkingLevel: value === "default" ? undefined : value as "minimal" | "medium" | "high",
+              thinkingLevel: value === "default"
+                ? settings.imageTask ? "high" : undefined
+                : value as "minimal" | "medium" | "high",
             })}
             options={[
-              { value: "default", label: "模型默认" },
-              { value: "minimal", label: "低" },
-              { value: "medium", label: "中" },
-              { value: "high", label: "高" },
+              { value: "default", label: settings.imageTask ? "分层默认 · HIGH" : "模型默认" },
+              { value: "minimal", label: "minimal · 低" },
+              { value: "medium", label: "medium · 中" },
+              { value: "high", label: "high · 高" },
             ]}
             ariaLabel="思考档位"
           />
-          <em>控制 Gemini 图片生成时投入的推理量；档位越高通常等待越久。</em>
+          <em>Gemini 3 使用离散思考档位；摘要仅在服务渠道支持并返回时显示。</em>
+        </label>
+      )}
+
+      {visibility !== 'mode' && banana3 && (
+        <label className="creation-field">
+          <small>
+            <input
+              type="checkbox"
+              checked={settings.includeThoughts === true}
+              onChange={(event) => onChange({ ...settings, includeThoughts: event.target.checked })}
+            />
+            回传思考摘要
+          </small>
+          <em>返回的摘要会显示在生成图片详情中；是否支持取决于 65535 实际服务渠道。</em>
         </label>
       )}
 

@@ -131,6 +131,13 @@ function buildResult(
  * panels until a human or adapter supplies a confirmed purpose.
  */
 export function classifyAudioModelPurpose(input: AudioModelClassificationInput): AudioModelClassification {
+  const cangyuanModelId = String(input.modelId || '').split('/').pop()?.split(':').pop()?.toLowerCase() || '';
+  if (input.providerPlatform === 'cangyuan' && [
+    'minimax-audio-voice-clone', 'minimax-voice-clone',
+    'minimax-speech-2.8-hd-clone', 'minimax-speech-2.8-turbo-clone',
+  ].includes(cangyuanModelId)) {
+    return buildResult([], 'official', 'high', evidence('official', ['仅用于登记克隆音色，不是语音合成型号']));
+  }
   const catalogPurposes = input.providerPlatform === 'cangyuan' ? cangyuanCatalogPurposes(input.modelId) : [];
   const official = uniquePurposes([...(input.officialPurposes || []), ...catalogPurposes]);
   if (official.length) {
@@ -181,8 +188,9 @@ function cangyuanCatalogPurposes(modelId: string): AudioModelPurpose[] {
   const id = String(modelId || '').split('/').pop()?.split(':').pop()?.toLowerCase() || '';
   if (id === 'elevenlabs-voice-changer') return ['voice-conversion'];
   if (id === 'elevenlabs-audio-isolation') return ['audio-isolation'];
+  if (id === 'minimax-audio-voice-isolator') return ['audio-isolation'];
   if (getSpeechModelProfile(id, 'cangyuan')) return ['speech'];
-  if (id === 'muse-asr' || id === 'gemini-stt') return ['transcription'];
+  if (id === 'muse-asr' || id === 'gemini-stt' || id === 'gemini-3.5-transcribe') return ['transcription'];
   if (id === 'mu1-muse-audio') return ['conversation'];
   const musicProfile = getCangyuanMusicModelProfile(id);
   if (!musicProfile) return [];

@@ -7,6 +7,8 @@ import { createTsRequire } from './ts-require.mjs';
 const loader = createTsRequire(process.cwd(), {
   '@/components/ModelPicker': { __esModule: true, default: () => null },
   '@/components/SelectMenu': { __esModule: true, default: () => null },
+  '@/lib/cangyuan-provider': { isCangyuanProvider: (provider) => provider?.platform === 'cangyuan' },
+  '@/packages/contracts/audio-transcription': createTsRequire(process.cwd())('./packages/contracts/audio-transcription'),
   '@/components/audio/model-options': {
     supportedTranscriptionModels: (state) => state.models.filter((model) => model.capabilities.includes('transcription')),
   },
@@ -41,4 +43,19 @@ test('transcription history displays selectable text and verbose timestamp segme
   assert.match(markup, /00:02–00:04/);
   assert.match(markup, /复制文字/);
   assert.match(markup, /下载文字/);
+});
+
+test('models without a registered parameter contract hide optional controls', () => {
+  const state = {
+    providers: [{ id: 'cangyuan', platform: 'cangyuan' }],
+    settings: { defaultProviderId: 'cangyuan' },
+    models: [{
+      id: 'gemini-asr', providerId: 'cangyuan', rawId: 'gemini-3.5-transcribe',
+      displayName: 'Gemini 3.5 转写', capabilities: ['transcription'],
+    }],
+  };
+  const markup = renderToStaticMarkup(createElement(module.default, { state }));
+
+  assert.match(markup, /该型号当前没有单独登记参数，只提交模型名和音频文件/);
+  assert.doesNotMatch(markup, /录音语言|识别提示与更多设置|专有名词提示|识别稳定性/);
 });

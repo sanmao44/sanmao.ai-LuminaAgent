@@ -291,7 +291,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
                   >
                     <span className="canvas-project-dot"><WorkspaceIcon name="canvas" size={15} /></span>
                     <span className="canvas-project-row-copy">
-                      <b title={project.name}>{project.name}</b>
+                      <b>{project.name}</b>
                       <small>{new Date(project.updatedAt).toLocaleDateString("zh-CN")}</small>
                     </span>
                     {project.id === activeProjectId && <WorkspaceIcon name="check" size={15} />}

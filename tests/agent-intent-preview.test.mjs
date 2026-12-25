@@ -32,7 +32,30 @@ test('Agent intent preview exposes a readable summary and the final planning det
   assert.match(markup, /参考近期对话/);
   assert.match(markup, /判断置信度/);
   assert.match(markup, /判断依据/);
+  assert.match(markup, /<dl class="agent-intent-preview-details">/);
+  assert.match(markup, /<div class="agent-intent-preview-field"><dt>规划路径<\/dt><dd>图片<\/dd><\/div>/);
+  assert.match(markup, /<div class="agent-intent-preview-field is-reason"><dt>判断依据<\/dt><dd>用户明确要求生成一张产品海报<\/dd><\/div>/);
   assert.match(markup, /用户明确要求生成一张产品海报/);
+});
+
+test('Agent intent preview identifies software delivery separately from plain text', () => {
+  const markup = renderToStaticMarkup(createElement(AgentIntentPreview, {
+    preview: {
+      deliverable: 'TEXT',
+      workProduct: 'software',
+      mode: 'execute',
+      reason: '识别为软件/工具开发任务，将在已授权项目中实现并核验。',
+      confidence: 'high',
+      route: 'filesystem',
+      contextNeed: 'recent',
+      operation: 'execute',
+      tool: 'project-command',
+    },
+  }));
+
+  assert.match(markup, /<strong>软件\/工具成品<\/strong>/);
+  assert.match(markup, /本地文件/);
+  assert.match(markup, /项目命令/);
 });
 
 test('Agent intent preview renders classifier reasons as inert text', () => {

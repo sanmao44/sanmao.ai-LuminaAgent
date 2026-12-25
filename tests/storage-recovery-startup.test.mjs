@@ -39,20 +39,57 @@ test('interrupted restore is recovered before worker startup; the build phase do
     }],
   }));
   let started = 0;
+  let agentRunsStarted = 0;
   const load = createTsRequire(process.cwd(), {
+    './apps/api/agent-assistant-run-reconciler': { startAgentAssistantRunReconciler() {
+      agentRunsStarted += 1;
+      assert.deepEqual(readFileSync(current), original);
+    } },
     './apps/worker/task-reconciler': { startTaskReconciler() { started += 1; assert.deepEqual(readFileSync(current), original); } },
   });
   const { register } = load('./instrumentation.node');
   process.env.NEXT_PHASE = 'phase-production-build';
   await register();
   assert.equal(started, 0);
+  assert.equal(agentRunsStarted, 0);
   assert.equal(readFileSync(current, 'utf8'), 'incomplete install fixture');
   delete process.env.NEXT_PHASE;
   await register();
   assert.equal(started, 1);
+  assert.equal(agentRunsStarted, 1);
   await assert.rejects(stat(pending), { code: 'ENOENT' });
 });
 
+test('server instrumentation starts Node recovery in development and production, but not Edge', async (t) => {
+  const oldRuntime = process.env.NEXT_RUNTIME;
+  const oldEnvironment = process.env.NODE_ENV;
+  t.after(() => {
+    if (oldRuntime === undefined) delete process.env.NEXT_RUNTIME;
+    else process.env.NEXT_RUNTIME = oldRuntime;
+    if (oldEnvironment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnvironment;
+  });
+
+  let nodeStarts = 0;
+  const load = createTsRequire(process.cwd(), {
+    './instrumentation.node': { register() { nodeStarts += 1; } },
+  });
+  const { register } = load('./instrumentation');
+
+  process.env.NEXT_RUNTIME = 'nodejs';
+  process.env.NODE_ENV = 'development';
+  await register();
+  assert.equal(nodeStarts, 1, 'development server recovery must be active');
+
+  process.env.NEXT_RUNTIME = 'edge';
+  process.env.NODE_ENV = 'production';
+  await register();
+  assert.equal(nodeStarts, 1, 'Node recovery must not load in Edge');
+
+  process.env.NEXT_RUNTIME = 'nodejs';
+  await register();
+  assert.equal(nodeStarts, 2, 'production server recovery must remain active');
+});
 test('running task reconciliation is tracked and a drain prevents a new reconciliation pass', async (t) => {
   await profile(t);
   const began = Promise.withResolvers();

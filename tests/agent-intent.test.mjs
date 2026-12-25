@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
 import { createTsRequire } from './ts-require.mjs';
 
 const shared = createTsRequire(process.cwd());
@@ -9,13 +7,7 @@ const { isPromptOnlyRequest } = shared('./lib/agent-intent');
 const canvasIntent = shared('./lib/canvas/run-context');
 const { likelyImageGenerationRequest } = shared('./lib/agent-web');
 
-const sourceUrl = new URL('../lib/agent-intent.ts', import.meta.url);
-const source = await readFile(sourceUrl, 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  fileName: sourceUrl.pathname,
-}).outputText;
-const intent = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const intent = shared('./lib/agent-intent');
 
 test('routes explicit visual requests to an image deliverable', () => {
   assert.equal(intent.classifyAgentDeliverable('给我做一张带夏日特惠文字的新品海报').deliverable, 'IMAGE');
@@ -46,6 +38,25 @@ test('an explicit correction of an existing image remains an executable image ta
   const promptOnly = '给我一条拟人化牛羊对战的提示词';
   assert.equal(intent.classifyAgentDeliverable(promptOnly, { messages, hasReferences: true }).deliverable, 'TEXT');
   assert.equal(intent.imageTurnEvidence(promptOnly, true, { messages }).currentImageAction, false);
+});
+
+test('only visual inspection requests require image understanding from the attached pixels', () => {
+  for (const input of [
+    '请分析这张图片',
+    '描述下画面',
+    '图里的汽车是什么品牌？',
+    '我想要一份修改建议',
+    'What is in this picture?',
+  ]) assert.equal(intent.requestsImageUnderstanding(input), true, input);
+
+  for (const input of [
+    '把这张图的生图提示词改成电影感，背景换成深蓝',
+    '让人物更高挑一些',
+    '生成一张小米汽车广告图',
+    '请把示例“描述下画面”改成提示词',
+    '图片尺寸是多少？',
+  ]) assert.equal(intent.requestsImageUnderstanding(input), false, input);
+  assert.equal(intent.requestsImageUnderstanding(''), true, 'an image-only turn defaults to inspection');
 });
 
 test('routes a contextual image quantity change as an edit when an image is selected', () => {
@@ -207,6 +218,30 @@ test('understands prompt requests as text while preserving prompt-as-input gener
   const combined = '先给我一条生图提示词，然后按它生成图';
   assert.equal(intent.classifyAgentDeliverable(combined).deliverable, 'BOTH');
   assert.equal(intent.imageTurnEvidence(combined, false).currentImageAction, true);
+});
+
+test('keeps mixed image and copy requests as two deliverables', () => {
+  const decision = intent.classifyAgentDeliverable('生成一张图，再给我三条文案');
+  assert.equal(decision.mode, 'execute');
+  assert.equal(decision.deliverable, 'BOTH');
+});
+
+test('short confirmations inherit the latest user task instead of the assistant acknowledgement', () => {
+  const messages = [
+    { role: 'user', content: '生成一张猫图' },
+    { role: 'assistant', content: '好的，准备处理。' },
+  ];
+  for (const input of ['继续', '按刚才的方案来']) {
+    const decision = intent.classifyAgentDeliverable(input, { messages });
+    assert.equal(decision.mode, 'follow_up', input);
+    assert.equal(decision.deliverable, 'IMAGE', input);
+  }
+});
+
+test('image editing without a supplied reference asks for the missing target', () => {
+  const decision = intent.classifyAgentDeliverable('修改这张图片的背景');
+  assert.equal(decision.deliverable, 'CLARIFY');
+  assert.match(decision.reason, /参考图|选中|图片/);
 });
 
 test('keeps image description requests as text when a reference image is attached', () => {
@@ -393,4 +428,78 @@ test('long scripts and fenced examples are text material rather than queued imag
     assert.equal(intent.classifyAgentDeliverable(text).deliverable, 'IMAGE');
     assert.match(intent.agentInstructionText(undefined, text), /生成一张海报/);
   }
+});
+
+test('plan mode inspection is explicit and only allows the native project reader', () => {
+  const mode = shared('./packages/agent-core/interaction-mode');
+  assert.equal(mode.isAgentPlanModeProjectRequest('请检查当前项目代码并规划修复方案'), true);
+  assert.equal(mode.isAgentPlanModeProjectRequest('给我讲讲什么是 TypeScript'), false);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_files_read'), true);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_files_write'), false);
+  assert.equal(mode.isAgentPlanModeToolAllowed('project_terminal'), false);
+});
+
+test('interaction mode is applied by the shared intent classifier without changing automatic routing', () => {
+  const request = '请修复当前项目的构建错误';
+  assert.deepEqual(
+    intent.classifyAgentDeliverable(request, { interactionMode: 'auto' }),
+    intent.classifyAgentDeliverable(request),
+  );
+
+  const conversation = intent.classifyAgentDeliverable(request, {
+    interactionMode: 'conversation',
+    projectWritable: true,
+  });
+  assert.equal(conversation.mode, 'discuss');
+  assert.equal(conversation.deliverable, 'OTHER');
+
+  const writableIncident = intent.classifyAgentDeliverable('当前项目构建失败', {
+    interactionMode: 'work',
+    projectWritable: true,
+  });
+  assert.equal(writableIncident.mode, 'execute');
+  assert.ok(writableIncident.signals.includes('工作模式项目故障'));
+
+  const softwareIncident = intent.classifyAgentDeliverable('这个软件打不开了', {
+    interactionMode: 'work',
+    projectWritable: true,
+  });
+  assert.equal(softwareIncident.mode, 'execute');
+  assert.ok(softwareIncident.signals.includes('工作模式项目故障'));
+
+  const readOnlyIncident = intent.classifyAgentDeliverable('当前项目构建失败', {
+    interactionMode: 'work',
+    projectWritable: false,
+  });
+  assert.notEqual(readOnlyIncident.mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('这个软件打不开了', {
+    interactionMode: 'work',
+    projectWritable: false,
+  }).mode, 'execute');
+
+  for (const requestText of [
+    '修一下这个 bug',
+    '把这个 bug 修一下并跑测试',
+    '帮我看看这个 bug 怎么修',
+    '项目跑不起来，修复一下',
+    '把当前项目的上传问题修好并验证',
+    '修复上传失败并复跑测试',
+  ]) {
+    assert.equal(intent.classifyAgentDeliverable(requestText, { interactionMode: 'work', projectWritable: true }).mode, 'execute', requestText);
+  }
+  assert.notEqual(intent.classifyAgentDeliverable('修一下这个 bug', { interactionMode: 'work', projectWritable: false }).mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('不要修复这个 bug', { interactionMode: 'work', projectWritable: true }).mode, 'execute');
+  assert.notEqual(intent.classifyAgentDeliverable('请问如何修复这个 bug？', { interactionMode: 'work', projectWritable: true }).mode, 'execute');
+
+  for (const question of ['为什么当前项目构建失败？', '如何修复当前项目的构建错误？']) {
+    assert.notEqual(intent.classifyAgentDeliverable(question, {
+      interactionMode: 'work',
+      projectWritable: true,
+    }).mode, 'execute', question);
+  }
+
+  const explicitFile = intent.classifyAgentDeliverable('请生成一个 Excel 文件', {
+    interactionMode: 'conversation',
+  });
+  assert.equal(explicitFile.mode, 'execute');
 });

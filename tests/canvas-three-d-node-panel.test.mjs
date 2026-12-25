@@ -167,7 +167,7 @@ test('each multiview canvas picker preserves the requested view and arrow change
     references: sources, onPickFromCanvas: (slot) => picked.push(slot),
     onDraftChange: (_id, value) => changes.push(value),
   }));
-  elements.filter((element) => element.type === 'button' && element.props.className === 'canvasPick').forEach((button) => button.props.onClick());
+  elements.filter((element) => element.type === 'button' && element.props['aria-label']?.startsWith('从画布选择')).forEach((button) => button.props.onClick());
   assert.deepEqual(picked, ['front', 'back', 'left', 'right']);
   elements.find((element) => element.props?.['aria-label'] === '正面（必需）图片后移').props.onClick();
   const { canvasThreeDReferenceOptions } = createTsRequire(process.cwd())('./lib/canvas/three-d-references');

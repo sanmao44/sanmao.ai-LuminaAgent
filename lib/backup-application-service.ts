@@ -7,10 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createArchiveBudget, createBackupArchive, createBackupArchiveStream, describeBackupSource, extractBackupArchiveFile, extractBackupArchiveStreaming, sha256, type BackupArchiveEntry, type BackupArchiveFileEntry, type BackupArchiveSource } from '@/lib/backup-archive';
 import { decryptBackupFile, decryptBackupPayload, encryptBackupFile, encryptBackupPayload, isEncryptedBackup, isEncryptedBackupFile, validateBackupPassword } from '@/lib/backup-crypto';
-import { getStorageRoots } from '@/lib/image-storage';
 import { resolveMediaStoragePaths } from '@/lib/media-paths';
-import { getAudioStorageRoots } from '@/lib/audio-storage';
-import { getVideoStorageRoots } from '@/lib/video-storage';
 import { createLocalSnapshotUnderLock, SNAPSHOT_DURABLE_FILES } from '@/lib/local-snapshots';
 import { listInstalledSkillDirs, listSkillFilesForBackup, resolveSkillArchivePath, resolveSkillsDir, shouldSkipSkillPath } from '@/lib/skills';
 import { resolveLocalDataDir, resolveProviderConfigDir } from '@/lib/data-paths';
@@ -253,9 +250,9 @@ async function exportArchive(client: unknown, mode: BackupMode) {
   // Serving can search migration roots, but a portable backup only includes
   // the active roots. Otherwise an old checkout can silently enlarge the
   // backup and restore unrelated files.
-  await appendMediaDirectories(entries, getStorageRoots(mediaPaths.image), 'images', budget);
-  await appendMediaDirectories(entries, getVideoStorageRoots(mediaPaths.video), 'videos', budget);
-  await appendMediaDirectories(entries, getAudioStorageRoots(mediaPaths.audio), 'audio', budget);
+  await appendMediaDirectories(entries, [mediaPaths.image], 'images', budget);
+  await appendMediaDirectories(entries, [mediaPaths.video], 'videos', budget);
+  await appendMediaDirectories(entries, [mediaPaths.audio], 'audio', budget);
   for (const name of SNAPSHOT_DURABLE_FILES) {
     const data = await readDurableTaskForBackup(name);
     if (!data.length) continue;

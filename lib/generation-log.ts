@@ -5,11 +5,13 @@ import { resolveStoredFileWithFallback } from './image-storage';
 import type { MediaKind, ProviderPlatform, ReferenceImageRecord } from './types';
 import type { GenerationSource } from './generation-source';
 import { resolveLocalDataDir } from './data-paths';
+import { serverWorkspaceRepository } from './repositories/server-workspace-repository';
 import { projectResultStatus } from './task-result-projection';
 import { videoTaskOutputUrls, videoTaskWait } from './video-task-output';
 import { findVideoTasksByIds, type VideoTask } from './video-task-store';
 import type { UpscaleRetryDisposition } from './upscale-task-retry-policy';
 import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
+import type { ImageLayerSet } from '@/packages/contracts/creative';
 import type { VideoTaskWait } from '@/packages/contracts/video-generation';
 
 export type GenerationLog = {
@@ -50,9 +52,13 @@ export type GenerationLog = {
   imageSizeTier?: string;
   imageExpiresAt?: string;
   imageUrls?: string[];
+  /** Layer assets parallel to imageUrls; absent entries are ordinary images. */
+  imageLayerSets?: Array<ImageLayerSet | null>;
   /** Internal artifact evidence; chat responses should expose only actionable failures. */
   creativeReview?: CreativeReviewReport[];
   audioUrl?: string;
+  audioDurationSeconds?: number;
+  audioBillingMinutes?: number;
   /** Text returned by synchronous speech recognition. */
   textResult?: string;
   transcriptionSegments?: Array<{ start: number; end: number; text: string }>;
@@ -301,6 +307,42 @@ function storedFileFromUrl(url: string, storagePath?: string) {
   }
 }
 
+const STORED_IMAGE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}\.(?:png|jpe?g|webp|gif|bmp|svg)$/i;
+
+function addStoredImageName(value: string | null | undefined, names: Set<string>) {
+  if (value && STORED_IMAGE_NAME.test(value)) names.add(value);
+}
+
+/** Workspace fields can contain direct URLs, chat text, or asset-index storage keys. */
+function collectStoredImageNames(value: unknown, names: Set<string>, key = '') {
+  if (typeof value === 'string') {
+    if (key === 'storageKey') {
+      const match = value.replace(/\\/g, '/').match(/^images\/([^/]+)$/i);
+      if (match) addStoredImageName(match[1], names);
+    }
+    for (const match of value.matchAll(/\/api\/storage\/file\?[^\s"'`<>)}\]]+/g)) {
+      try { addStoredImageName(new URL(match[0].replace(/[.,!?;:]+$/, ''), 'http://sanmao.local').searchParams.get('name'), names); } catch {}
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectStoredImageNames(item, names);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+    collectStoredImageNames(childValue, names, childKey);
+  }
+}
+
+async function referencedImageNames(logs: readonly GenerationLog[]) {
+  const names = new Set<string>();
+  const workspace = await serverWorkspaceRepository.read();
+  if (workspace) collectStoredImageNames(workspace, names);
+  for (const log of logs) collectStoredImageNames(log, names);
+  return names;
+}
+
 export async function purgeExpiredMediaTrash() {
   for (const kind of TRASH_KINDS) {
     const dir = trashDirFor(kind);
@@ -316,6 +358,14 @@ export async function purgeExpiredMediaTrash() {
 
 /** 删除素材时先进回收站（默认保留 7 天）；视频/音频此前是直接删除，删了找不回。 */
 export async function moveMediaToTrash(file: string, kind: MediaTrashKind = 'images') {
+  if (kind === 'images') {
+    const names = await referencedImageNames(await readAllGenerationLogs());
+    if (names.has(path.basename(file))) return false;
+  }
+  return moveMediaFileToTrash(file, kind);
+}
+
+async function moveMediaFileToTrash(file: string, kind: MediaTrashKind) {
   const dir = trashDirFor(kind);
   await mkdir(dir, { recursive: true });
   const target = path.join(dir, `${Date.now()}-${randomUUID()}-${path.basename(file)}`);
@@ -324,6 +374,7 @@ export async function moveMediaToTrash(file: string, kind: MediaTrashKind = 'ima
     await copyFile(file, target);
     await rm(file, { force: true });
   }
+  return true;
 }
 
 export async function cleanupGenerationLogs(options: { before?: Date; deleteImages?: boolean; dryRun?: boolean } = {}) {
@@ -332,24 +383,28 @@ export async function cleanupGenerationLogs(options: { before?: Date; deleteImag
   const removedLogs = cutoff === undefined ? allLogs : allLogs.filter((log) => new Date(log.createdAt).getTime() < cutoff);
   const keptLogs = cutoff === undefined ? [] : allLogs.filter((log) => new Date(log.createdAt).getTime() >= cutoff);
   let deletedImages = 0;
+  let preservedImages = 0;
 
   if (options.deleteImages) {
+    const referencedNames = await referencedImageNames(keptLogs);
     const files = new Set<string>();
     for (const log of removedLogs) for (const url of log.imageUrls || []) {
       const file = storedFileFromUrl(url, log.storagePath);
       if (file) files.add(file);
     }
     for (const file of files) {
+      try { if (!(await stat(file)).isFile()) continue; } catch { continue; }
+      if (referencedNames.has(path.basename(file))) { preservedImages += 1; continue; }
       if (options.dryRun) { deletedImages += 1; continue; }
-      try { await moveMediaToTrash(file, 'images'); deletedImages += 1; } catch {}
+      try { if (await moveMediaFileToTrash(file, 'images')) deletedImages += 1; } catch {}
     }
   }
 
-  if (options.dryRun) return { removedLogs: removedLogs.length, deletedImages, dryRun: true };
+  if (options.dryRun) return { removedLogs: removedLogs.length, deletedImages, preservedImages, dryRun: true };
 
   await mkdir(dataDir, { recursive: true });
   for (const file of await logFiles()) if (file !== logPath) await rm(file, { force: true });
   await writeFile(logPath, keptLogs.length ? `${keptLogs.map((log) => JSON.stringify(log)).join('\n')}\n` : '', 'utf8');
   await purgeExpiredMediaTrash();
-  return { removedLogs: removedLogs.length, deletedImages, dryRun: false };
+  return { removedLogs: removedLogs.length, deletedImages, preservedImages, dryRun: false };
 }

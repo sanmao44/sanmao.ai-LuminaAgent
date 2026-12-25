@@ -3,6 +3,7 @@ import type { AgentInteractionMode } from '@/packages/contracts/planning';
 type Props = {
   mode: AgentInteractionMode;
   onChange: (mode: AgentInteractionMode) => void;
+  compact?: boolean;
 };
 
 const options: Array<{ value: AgentInteractionMode; label: string; title: string }> = [
@@ -12,11 +13,15 @@ const options: Array<{ value: AgentInteractionMode; label: string; title: string
 ];
 
 /** A per-turn preference. The server still enforces the active project grants. */
-export default function AgentInteractionModeControl({ mode, onChange }: Props) {
-  const active = options.find((option) => option.value === mode) || options[0];
+export default function AgentInteractionModeControl({ mode, onChange, compact = false }: Props) {
+  const visibleOptions = compact ? options.filter((option) => option.value !== 'auto') : options;
+  const active = options.find((option) => option.value === mode)
+    || (mode === 'plan'
+      ? { title: '计划模式从输入框的 + 菜单开启。' }
+      : options[0]);
   return (
     <div className="agent-interaction-mode-control" role="group" aria-label="Agent 工作模式" title={active.title}>
-      {options.map((option) => (
+      {visibleOptions.map((option) => (
         <button
           key={option.value}
           type="button"

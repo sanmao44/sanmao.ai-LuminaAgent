@@ -2406,7 +2406,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     "title": "happywan-TE",
     "summary": "happywan-TE 的接口、请求参数与调用示例。",
     "source": "models/happywan-TE.json",
-    "lastReviewed": "2026-12-08",
+    "lastReviewed": "2026-12-17",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
@@ -2417,7 +2417,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "supportedModes": [
         "async"
       ],
-      "intro": "按条。¥3.9 / 条（480P / 720P / 1080P 同价，不传清晰度按 1080P）。时长 3–45 秒，不传按 5 秒。画幅支持 21:9、16:9、4:3、1:1、3:4、9:16，不传按 16:9。支持多图、参考视频与参考音频，不支持首尾帧。",
+      "intro": "按条阶梯计费：480P ¥3.45 / 720P ¥6 / 1080P ¥10.65 每条（不传清晰度按 1080P）。时长 4–45 秒，不传按 5 秒。画幅支持 21:9、16:9、4:3、1:1、3:4、9:16，不传按 16:9。支持首尾帧与最多 50 张参考图、10 段参考音频。",
       "facePolicy": "480P，4-20s有货",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
@@ -2525,7 +2525,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-12-08"
+      "lastReviewed": "2026-12-17"
     }
   },
   {
@@ -2702,426 +2702,6 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-12-12"
-    }
-  },
-  {
-    "id": "model-kl1-kling-3.0",
-    "publicModel": "kl1-kling-3.0",
-    "title": "kl1-kling-3.0",
-    "summary": "kl1-kling-3.0 的接口、请求参数与调用示例。",
-    "source": "models/kl1-kling-3.0.json",
-    "lastReviewed": "2026-09-14",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl1-kling-3.0",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 kl1-kling-3.0。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "type": "number",
-          "minimum": 3,
-          "maximum": 15
-        },
-        {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：720p / 1080p；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "720p",
-            "1080p"
-          ],
-          "suggestedDefault": "720p"
-        },
-        {
-          "name": "seed",
-          "description": "seed。",
-          "type": "string"
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "尾帧必须同时给首帧。可只传首帧做图生。不支持参考图。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧必须同时给首帧。可只传首帧做图生。不支持参考图。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "kl1-kling-3.0",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
-            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
-    }
-  },
-  {
-    "id": "model-kl2-kling-3.0",
-    "publicModel": "kl2-kling-3.0",
-    "title": "kl2-kling-3.0",
-    "summary": "kl2-kling-3.0 的接口、请求参数与调用示例。",
-    "source": "models/kl2-kling-3.0.json",
-    "lastReviewed": "2026-09-15",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl2-kling-3.0",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 kl2-kling-3.0。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 1:1 / 9:16；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "1:1",
-            "9:16"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "type": "number",
-          "minimum": 3,
-          "maximum": 15
-        },
-        {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
-          "name": "resolution",
-          "role": "resolution",
-          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "720p"
-          ],
-          "suggestedDefault": "720p"
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "仅首尾帧。有尾帧必须有首帧。可只传首帧。不支持普通参考图、参考视频或参考音频。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "仅首尾帧。有尾帧必须有首帧。可只传首帧。不支持普通参考图、参考视频或参考音频。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "kl2-kling-3.0",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
-            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
-    }
-  },
-  {
-    "id": "model-kl3-kling-2.1",
-    "publicModel": "kl3-kling-2.1",
-    "title": "kl3-kling-2.1",
-    "summary": "kl3-kling-2.1 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-2.1.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-2.1",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 2.1，按条生成 720p 视频，需要一张首帧。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
-    }
-  },
-  {
-    "id": "model-kl3-kling-2.6",
-    "publicModel": "kl3-kling-2.6",
-    "title": "kl3-kling-2.6",
-    "summary": "kl3-kling-2.6 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-2.6.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-2.6",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 2.6，按条生成 720p 视频，首帧可以不传。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
-    }
-  },
-  {
-    "id": "model-kl3-kling-2.6-motion",
-    "publicModel": "kl3-kling-2.6-motion",
-    "title": "kl3-kling-2.6-motion",
-    "summary": "kl3-kling-2.6-motion 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-2.6-motion.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-2.6-motion",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 2.6 动作控制，用一张角色图和一个参考视频按条生成。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
-    }
-  },
-  {
-    "id": "model-kl3-kling-3.0",
-    "publicModel": "kl3-kling-3.0",
-    "title": "kl3-kling-3.0",
-    "summary": "kl3-kling-3.0 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-3.0.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-3.0",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 3.0 按条档，固定时长的 720p 视频，首尾帧可以不传。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
-    }
-  },
-  {
-    "id": "model-kl3-kling-4.0",
-    "publicModel": "kl3-kling-4.0",
-    "title": "kl3-kling-4.0",
-    "summary": "kl3-kling-4.0 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-4.0.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-4.0",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 4.0，按条生成 720p 视频。首尾帧和多图参考只能选一种。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
-    }
-  },
-  {
-    "id": "model-kl3-kling-4.0-flash",
-    "publicModel": "kl3-kling-4.0-flash",
-    "title": "kl3-kling-4.0-flash",
-    "summary": "kl3-kling-4.0-flash 的接口、请求参数与调用示例。",
-    "source": "models/kl3-kling-4.0-flash.json",
-    "lastReviewed": "2026-11-16",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kl3-kling-4.0-flash",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [],
-      "intro": "可灵 4.0 Flash，按条生成 720p 视频。首帧和多图参考只能选一种。",
-      "facePolicy": "open",
-      "warnings": [
-        "该模型的参数说明待补齐，请选择其他模型。"
-      ],
-      "params": [],
-      "endpoints": [],
-      "examples": [],
-      "status": "pending",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-16"
     }
   },
   {
@@ -3389,22 +2969,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
-    "id": "model-kling-3.0",
-    "publicModel": "kling-3.0",
-    "title": "kling-3.0",
-    "summary": "kling-3.0 的接口、请求参数与调用示例。",
-    "source": "models/kling-3.0.json",
-    "lastReviewed": "2026-09-07",
+    "id": "model-kling-4.0",
+    "publicModel": "kling-4.0",
+    "title": "kling-4.0",
+    "summary": "Kling 4.0 新路由按条一口价（720p），支持文生/首尾帧（5秒）或 1–10 张参考图（6秒）。",
+    "source": "models/kling-4.0.json",
+    "lastReviewed": "2026-12-17",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
-      "publicModel": "kling-3.0",
+      "publicModel": "kling-4.0",
       "capabilityRefs": [
         "video"
       ],
       "supportedModes": [
         "async"
       ],
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
@@ -3413,130 +2994,35 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "params": [
         {
           "name": "model",
-          "description": "固定传 kling-3.0。",
+          "description": "固定传 kling-4.0。",
           "required": true,
           "type": "string"
         },
         {
           "name": "prompt",
-          "description": "生成内容的描述。",
+          "description": "生成内容的描述。最多 45000 字符。",
           "required": true,
-          "type": "string"
+          "type": "string",
+          "maxLength": 45000
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
+          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
-            "1:1",
-            "9:16"
+            "9:16",
+            "1:1"
           ]
         },
         {
           "name": "duration",
           "role": "duration",
           "description": "duration。",
-          "type": "number",
-          "minimum": 3,
-          "maximum": 15
-        },
-        {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 1 个。上传文件最多 10485760 字节（10 MiB）。",
-          "type": "array",
-          "maxItems": 1
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "kling-3.0",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
-    }
-  },
-  {
-    "id": "model-kling-3.0-omni",
-    "publicModel": "kling-3.0-omni",
-    "title": "kling-3.0-omni",
-    "summary": "kling-3.0-omni 的接口、请求参数与调用示例。",
-    "source": "models/kling-3.0-omni.json",
-    "lastReviewed": "2026-09-02",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kling-3.0-omni",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 kling-3.0-omni。",
           "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "1:1",
-            "9:16"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
           "type": "number",
           "minimum": 5,
-          "maximum": 15
+          "maximum": 6
         },
         {
           "name": "generate_audio",
@@ -3546,28 +3032,30 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：720p / 1080p；推荐值不代表完整允许集合。",
+          "description": "resolution。推荐值：720p；推荐值不代表完整允许集合。",
+          "required": true,
           "type": "string",
           "suggestions": [
-            "720p",
-            "1080p"
+            "720p"
           ]
         },
         {
-          "name": "seed",
-          "description": "seed。",
-          "type": "string"
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 10 个。图、视频、音频合计最多 10 个。",
+          "type": "array",
+          "maxItems": 10
         },
         {
           "name": "first_image_url",
           "role": "firstFrame",
-          "description": "仅支持成对首尾帧。上传文件最多 31457280 字节（30 MiB）。",
+          "description": "参考图和首尾帧不能同时使用。尾帧必须连着首帧。",
           "type": "string"
         },
         {
           "name": "last_image_url",
           "role": "lastFrame",
-          "description": "仅支持成对首尾帧。上传文件最多 31457280 字节（30 MiB）。",
+          "description": "参考图和首尾帧不能同时使用。尾帧必须连着首帧。",
           "type": "string"
         }
       ],
@@ -3592,8 +3080,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "title": "最小请求",
           "request": {
-            "model": "kling-3.0-omni",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
+            "duration": 5,
+            "model": "kling-4.0",
+            "prompt": "温暖的午后，阳光洒在窗台上。",
+            "resolution": "720p"
           }
         }
       ],
@@ -3609,104 +3099,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
-    }
-  },
-  {
-    "id": "model-kling-3.0-pro",
-    "publicModel": "kling-3.0-pro",
-    "title": "kling-3.0-pro",
-    "summary": "kling-3.0-pro 的接口、请求参数与调用示例。",
-    "source": "models/kling-3.0-pro.json",
-    "lastReviewed": "2026-09-07",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "kling-3.0-pro",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 kling-3.0-pro。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "生成内容的描述。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：横屏（16:9） / 方形（1:1） / 竖屏（9:16）；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "1:1",
-            "9:16"
-          ]
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "duration。",
-          "type": "number",
-          "minimum": 3,
-          "maximum": 15
-        },
-        {
-          "name": "generate_audio",
-          "description": "generate_audio。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。上传文件最多 10485760 字节（10 MiB）。",
-          "type": "array",
-          "maxItems": 4
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "kling-3.0-pro",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-09-15"
+      "lastReviewed": "2026-12-17"
     }
   },
   {
@@ -3822,22 +3215,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
-    "id": "model-kling-o3",
-    "publicModel": "kling-o3",
-    "title": "kling-o3",
-    "summary": "kling-o3 的接口、请求参数与调用示例。",
-    "source": "models/kling-o3.json",
-    "lastReviewed": "2026-10-22",
+    "id": "model-kling-4.5",
+    "publicModel": "kling-4.5",
+    "title": "kling-4.5",
+    "summary": "Kling 4.5 统一公共名：4–45 秒长视频，新路由支持特惠按秒（480p/1080p）与特价速刷（480p 按条）。",
+    "source": "models/kling-4.5.json",
+    "lastReviewed": "2026-12-17",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
-      "publicModel": "kling-o3",
+      "publicModel": "kling-4.5",
       "capabilityRefs": [
         "video"
       ],
       "supportedModes": [
         "async"
       ],
+      "facePolicy": "open",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",
@@ -3846,51 +3240,68 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "params": [
         {
           "name": "model",
-          "description": "固定传 kling-o3。",
+          "description": "固定传 kling-4.5。",
           "required": true,
           "type": "string"
         },
         {
           "name": "prompt",
-          "description": "生成内容的描述。最多 2500 字符。",
+          "description": "生成内容的描述。",
           "required": true,
-          "type": "string",
-          "maxLength": 2500
+          "type": "string"
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1）；推荐值不代表完整允许集合。",
+          "description": "默认 16:9；常用 16:9 / 9:16 / 1:1，按秒线路同时支持 4:3 / 3:4 / 21:9。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
-            "1:1"
-          ]
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
         },
         {
           "name": "duration",
           "role": "duration",
-          "description": "duration。",
+          "description": "4–45 秒，不传默认 5 秒。",
           "type": "number",
           "minimum": 4,
-          "maximum": 15
+          "maximum": 45,
+          "suggestedDefault": 5
         },
         {
           "name": "resolution",
           "role": "resolution",
-          "description": "resolution。推荐值：720p / 1080p；推荐值不代表完整允许集合。",
+          "description": "不传默认 480p；特惠按秒支持 480p / 1080p，特价速刷与老路由按条当前仅开放 480p。推荐值：480p / 1080p；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
-            "720p",
+            "480p",
             "1080p"
-          ]
+          ],
+          "suggestedDefault": "480p"
         },
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 3 个。",
+          "description": "参考图 HTTPS URL 数组，最多 6 个。",
           "type": "array",
-          "maxItems": 3
+          "maxItems": 6
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "支持文生与首尾帧（first_image_url / last_image_url）。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "支持文生与首尾帧（first_image_url / last_image_url）。",
+          "type": "string"
         }
       ],
       "endpoints": [
@@ -3914,7 +3325,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "title": "最小请求",
           "request": {
-            "model": "kling-o3",
+            "model": "kling-4.5",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
@@ -3924,13 +3335,145 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "title": "参数组合与素材要求",
           "variant": "list",
           "items": [
-            "resolution 不支持 4k。"
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
           ]
         }
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-10-22"
+      "lastReviewed": "2026-12-17"
+    }
+  },
+  {
+    "id": "model-kling-4.5-s",
+    "publicModel": "kling-4.5-s",
+    "title": "kling-4.5-s",
+    "summary": "Kling 4.5 老路由按秒计费公共名：4–45 秒，480p/1080p，支持文生与首尾帧。",
+    "source": "models/kling-4.5-s.json",
+    "lastReviewed": "2026-12-17",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "kling-4.5-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 kling-4.5-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "支持 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9，不传默认 16:9。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–45 秒，不传默认 5 秒。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 45,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "支持 480p（¥0.22/秒）与 1080p（¥0.65/秒），不传默认 480p，不支持 720p。推荐值：480p / 1080p；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "1080p"
+          ],
+          "suggestedDefault": "480p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 2 个。",
+          "type": "array",
+          "maxItems": 2
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "支持首尾帧（first_image_url / last_image_url），与参考图合计不超过 2 张。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "支持首尾帧（first_image_url / last_image_url），与参考图合计不超过 2 张。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "kling-4.5-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "首尾帧须成对提供。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-17"
     }
   },
   {
@@ -4053,7 +3596,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-30"
+      "lastReviewed": "2026-12-18"
     }
   },
   {
@@ -4261,10 +3804,10 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "4–12 秒，不传按 5。",
+          "description": "5–28 秒，不传按 5。",
           "type": "number",
-          "minimum": 4,
-          "maximum": 12,
+          "minimum": 5,
+          "maximum": 28,
           "suggestedDefault": 5
         },
         {
@@ -4327,7 +3870,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-12-04"
+      "lastReviewed": "2026-12-18"
     }
   },
   {
@@ -5290,23 +4833,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
     }
   },
   {
-    "id": "model-mu1-muse-director",
-    "publicModel": "mu1-muse-director",
-    "title": "mu1-muse-director",
-    "summary": "按剧本分镜后拼成有声视频。角色图最多 6 张。",
-    "source": "models/mu1-muse-director.json",
-    "lastReviewed": "2026-11-06",
+    "id": "model-muse-video-2.0",
+    "publicModel": "muse-video-2.0",
+    "title": "muse-video-2.0",
+    "summary": "4 到 30 秒单段有声视频，支持 21:9、四模态参考与前序视频续写。",
+    "source": "models/muse-video-2.0.json",
+    "lastReviewed": "2026-12-17",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
-      "publicModel": "mu1-muse-director",
+      "publicModel": "muse-video-2.0",
       "capabilityRefs": [
         "video"
       ],
       "supportedModes": [
         "async"
       ],
-      "intro": "按剧本分镜后拼成有声视频。剧本用 script 或 script_url，角色图最多 6 张。",
+      "intro": "4 到 30 秒单段连续有声视频，新增 21:9 超宽画幅，支持最多 20 张参考图、5 段参考视频、5 段参考音频与前序视频续写。",
       "facePolicy": "open",
       "nativePolicy": "native",
       "warnings": [
@@ -5317,300 +4860,27 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "params": [
         {
           "name": "model",
-          "description": "固定传 mu1-muse-director。",
+          "description": "固定传 muse-video-2.0。",
           "required": true,
           "type": "string"
         },
         {
           "name": "prompt",
-          "description": "生成内容的描述。",
+          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。带多模态参考时可用 @Image1、@Video1、@Audio1 绑定对应素材。",
           "required": true,
           "type": "string"
         },
         {
           "name": "aspect_ratio",
-          "description": "aspect_ratio。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
+          "description": "成片画幅。支持 16:9、9:16、1:1、4:3、3:4 与 21:9 超宽画幅（原生 720p、每秒 24 帧、有声直出）。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
           "type": "string",
           "suggestions": [
             "16:9",
             "9:16",
             "1:1",
             "4:3",
-            "3:4"
-          ]
-        },
-        {
-          "name": "camera_movement",
-          "description": "运镜。例如 pan_left、zoom_in、orbit、tracking_shot、static。",
-          "type": "string"
-        },
-        {
-          "name": "character_bible",
-          "description": "人设说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_skill",
-          "description": "在运镜技能之外再补的调度说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_style",
-          "description": "在画风预设之外再补的风格说明。",
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "希望的成片秒数，整数。实际成片按分镜决定，可以和这个数不一样。",
-          "type": "number",
-          "minimum": 1
-        },
-        {
-          "name": "mute_voice",
-          "description": "人物是否静音。不传是 false，人物正常配音。true 时人物不出声，环境音、拟音和背景音乐还在。",
-          "type": "string"
-        },
-        {
-          "name": "negative_prompt",
-          "description": "不希望出现的内容。",
-          "type": "string"
-        },
-        {
-          "name": "script",
-          "description": "剧本文本。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "script_url",
-          "description": "远程剧本链接。和 script 二选一或一起传。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "seed",
-          "description": "seed。",
-          "type": "string"
-        },
-        {
-          "name": "skill_preset",
-          "description": "电影学运镜技能。可以逗号叠多个，例如 occlusion_wipe,micro_drama_hook。none 表示不注入。",
-          "type": "string"
-        },
-        {
-          "name": "storyboard",
-          "description": "分镜表文本。",
-          "type": "string"
-        },
-        {
-          "name": "style",
-          "description": "画面风格。也可以传 style_preset：cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入内置画风。",
-          "type": "string"
-        },
-        {
-          "name": "style_preset",
-          "description": "画风预设。cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入。别名也可以，例如 anime、realistic。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 6 个。",
-          "type": "array",
-          "maxItems": 6
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首帧图片 HTTPS URL。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧图片 HTTPS URL。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-director",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-06"
-    }
-  },
-  {
-    "id": "model-mu1-muse-podcast",
-    "publicModel": "mu1-muse-podcast",
-    "title": "mu1-muse-podcast",
-    "summary": "多人对话播客。时长用秒，音频地址在成片字段里。",
-    "source": "models/mu1-muse-podcast.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-podcast",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "根据提示词生成一期多人对话播客。时长用秒。音频地址在成片字段里。",
-      "facePolicy": "open",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-podcast。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "这一期要聊的主题。写清场合、人物关系和要讨论的问题。系统按主题撰稿，再合成多人对话。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "成片时长，单位秒，传数字。最短 30 秒，最长 1800 秒，也就是 30 分钟。不传则用默认时长。不要另传分钟数。",
-          "type": "number",
-          "minimum": 30,
-          "maximum": 1800
-        },
-        {
-          "name": "language",
-          "description": "对谈语言。例如 zh 中文、en 英文。不传则按提示词判断。",
-          "type": "string"
-        },
-        {
-          "name": "speakers",
-          "description": "说话人名字。传字符串数组，或用英文逗号分隔。顺序和人数必须与 voices 一致。",
-          "type": "string"
-        },
-        {
-          "name": "voices",
-          "description": "每个说话人的音色，顺序与 speakers 相同。alloy、aria、coral 是清亮女声，nova、shimmer、sage 是温暖女声，echo、helio、onyx 是沉稳男声，fable 是叙事男声。同一组任选一个。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-podcast",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
-    }
-  },
-  {
-    "id": "model-mu1-muse-video",
-    "publicModel": "mu1-muse-video",
-    "title": "mu1-muse-video",
-    "summary": "有声短视频，可指定画幅、时长和运镜。",
-    "source": "models/mu1-muse-video.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-video",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "有声短视频。可指定画幅、时长、运镜、风格，以及首帧、尾帧和参考图。",
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-video。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "成片画幅。16:9 是横屏，9:16 是竖屏，也可以用 1:1、4:3、3:4。成片是原生 720p、每秒 24 帧、有声音，不会再放大。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4"
+            "3:4",
+            "21:9"
           ]
         },
         {
@@ -5631,10 +4901,11 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "成片秒数，传数字，范围 1 到 10。不要传字符串。要更长，或从已有视频末尾续写，换 20 秒到 60 秒档。",
+          "description": "成片秒数，传整数，范围 4 到 30。不传默认 4 秒，按秒计费，单段连续原生直出。",
           "type": "number",
-          "minimum": 1,
-          "maximum": 10
+          "minimum": 4,
+          "maximum": 30,
+          "suggestedDefault": 4
         },
         {
           "name": "mute_voice",
@@ -5647,8 +4918,8 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "type": "string"
         },
         {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
+          "name": "previous_video",
+          "description": "视频续写输入，传 1 段前序源视频的公网 HTTPS 地址，在现有镜头基础上无缝续写。",
           "type": "string"
         },
         {
@@ -5674,184 +4945,23 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "reference_image_urls",
           "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。",
+          "description": "参考图 HTTPS URL 数组，最多 20 个。",
           "type": "array",
-          "maxItems": 4
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首帧图片 HTTPS URL。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧图片 HTTPS URL。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-video",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
-    }
-  },
-  {
-    "id": "model-mu1-muse-video-20s",
-    "publicModel": "mu1-muse-video-20s",
-    "title": "mu1-muse-video-20s",
-    "summary": "成片总长不超过 20 秒，可从较短视频末尾续写。",
-    "source": "models/mu1-muse-video-20s.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-video-20s",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "成片总长不超过 20 秒。可以从较短视频末尾续写。",
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-video-20s。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "成片画幅。16:9 是横屏，9:16 是竖屏，也可以用 1:1、4:3、3:4。成片是原生 720p、每秒 24 帧、有声音，不会再放大。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4"
-          ]
-        },
-        {
-          "name": "camera_movement",
-          "description": "运镜，自由文本，不是封闭列表。例如 pan_left 向左摇、zoom_in 推进、orbit 环绕、tracking_shot 跟拍、static 固定机位。也可以直接写一句镜头怎么动。不传则按提示词决定。",
-          "type": "string"
-        },
-        {
-          "name": "custom_skill",
-          "description": "在运镜技能之外再补的调度说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_style",
-          "description": "在画风预设之外再补的风格说明。",
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "成片总秒数，传数字，范围 1 到 20。续写时这是成片总时长，也就是源视频加上续写，不是只续写的秒数。不传则补到 20 秒。传入的数必须比源视频至少长 1 秒。",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 20
-        },
-        {
-          "name": "mute_voice",
-          "description": "人物是否静音。不传是 false，人物正常配音。true 时人物不出声，环境音、拟音和背景音乐还在。",
-          "type": "string"
-        },
-        {
-          "name": "negative_prompt",
-          "description": "不要出现的瑕疵或元素，和 prompt 分开写。例如 blurry, watermark, text。",
-          "type": "string"
-        },
-        {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "seed",
-          "description": "整数。相同提示词、画幅和种子更容易复现构图。不传则每次重新随机。",
-          "type": "string"
-        },
-        {
-          "name": "skill_preset",
-          "description": "电影学运镜技能。可以逗号叠多个，例如 occlusion_wipe,micro_drama_hook。none 表示不注入。",
-          "type": "string"
-        },
-        {
-          "name": "style",
-          "description": "画面风格。也可以传 style_preset：cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入内置画风。",
-          "type": "string"
-        },
-        {
-          "name": "style_preset",
-          "description": "画风预设。cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入。别名也可以，例如 anime、realistic。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。",
-          "type": "array",
-          "maxItems": 4
+          "maxItems": 20
         },
         {
           "name": "reference_videos",
           "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 1 个。",
+          "description": "参考视频 HTTPS URL 数组，最多 5 个。",
           "type": "array",
-          "maxItems": 1
+          "maxItems": 5
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
         },
         {
           "name": "first_image_url",
@@ -5887,7 +4997,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "title": "最小请求",
           "request": {
-            "model": "mu1-muse-video-20s",
+            "model": "muse-video-2.0",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
@@ -5903,27 +5013,27 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
+      "lastReviewed": "2026-12-17"
     }
   },
   {
-    "id": "model-mu1-muse-video-30s",
-    "publicModel": "mu1-muse-video-30s",
-    "title": "mu1-muse-video-30s",
-    "summary": "成片总长不超过 30 秒，可从较短视频末尾续写。",
-    "source": "models/mu1-muse-video-30s.json",
-    "lastReviewed": "2026-11-01",
+    "id": "model-muse-video-60s",
+    "publicModel": "muse-video-60s",
+    "title": "muse-video-60s",
+    "summary": "成片总长不超过 60 秒的超长有声视频与末帧续写。",
+    "source": "models/muse-video-60s.json",
+    "lastReviewed": "2026-12-17",
     "status": "current",
     "spec": {
       "schemaVersion": 1,
-      "publicModel": "mu1-muse-video-30s",
+      "publicModel": "muse-video-60s",
       "capabilityRefs": [
         "video"
       ],
       "supportedModes": [
         "async"
       ],
-      "intro": "成片总长不超过 30 秒。可以从较短视频末尾续写。",
+      "intro": "60 秒超长有声视频与末帧续写，适合超过 30 秒的长视频需求。",
       "facePolicy": "open",
       "nativePolicy": "native",
       "warnings": [
@@ -5934,7 +5044,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "params": [
         {
           "name": "model",
-          "description": "固定传 mu1-muse-video-30s。",
+          "description": "固定传 muse-video-60s。",
           "required": true,
           "type": "string"
         },
@@ -5974,532 +5084,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "name": "duration",
           "role": "duration",
-          "description": "成片总秒数，传数字，范围 1 到 30。续写时这是成片总时长，也就是源视频加上续写，不是只续写的秒数。不传则补到 30 秒。传入的数必须比源视频至少长 1 秒。",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 30
-        },
-        {
-          "name": "mute_voice",
-          "description": "人物是否静音。不传是 false，人物正常配音。true 时人物不出声，环境音、拟音和背景音乐还在。",
-          "type": "string"
-        },
-        {
-          "name": "negative_prompt",
-          "description": "不要出现的瑕疵或元素，和 prompt 分开写。例如 blurry, watermark, text。",
-          "type": "string"
-        },
-        {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "seed",
-          "description": "整数。相同提示词、画幅和种子更容易复现构图。不传则每次重新随机。",
-          "type": "string"
-        },
-        {
-          "name": "skill_preset",
-          "description": "电影学运镜技能。可以逗号叠多个，例如 occlusion_wipe,micro_drama_hook。none 表示不注入。",
-          "type": "string"
-        },
-        {
-          "name": "style",
-          "description": "画面风格。也可以传 style_preset：cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入内置画风。",
-          "type": "string"
-        },
-        {
-          "name": "style_preset",
-          "description": "画风预设。cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入。别名也可以，例如 anime、realistic。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。",
-          "type": "array",
-          "maxItems": 4
-        },
-        {
-          "name": "reference_videos",
-          "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 1 个。",
-          "type": "array",
-          "maxItems": 1
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首帧图片 HTTPS URL。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧图片 HTTPS URL。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-video-30s",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
-    }
-  },
-  {
-    "id": "model-mu1-muse-video-40s",
-    "publicModel": "mu1-muse-video-40s",
-    "title": "mu1-muse-video-40s",
-    "summary": "成片总长不超过 40 秒，可从较短视频末尾续写。",
-    "source": "models/mu1-muse-video-40s.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-video-40s",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "成片总长不超过 40 秒。可以从较短视频末尾续写。",
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-video-40s。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "成片画幅。16:9 是横屏，9:16 是竖屏，也可以用 1:1、4:3、3:4。成片是原生 720p、每秒 24 帧、有声音，不会再放大。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4"
-          ]
-        },
-        {
-          "name": "camera_movement",
-          "description": "运镜，自由文本，不是封闭列表。例如 pan_left 向左摇、zoom_in 推进、orbit 环绕、tracking_shot 跟拍、static 固定机位。也可以直接写一句镜头怎么动。不传则按提示词决定。",
-          "type": "string"
-        },
-        {
-          "name": "custom_skill",
-          "description": "在运镜技能之外再补的调度说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_style",
-          "description": "在画风预设之外再补的风格说明。",
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "成片总秒数，传数字，范围 1 到 40。续写时这是成片总时长，也就是源视频加上续写，不是只续写的秒数。不传则补到 40 秒。传入的数必须比源视频至少长 1 秒。",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 40
-        },
-        {
-          "name": "mute_voice",
-          "description": "人物是否静音。不传是 false，人物正常配音。true 时人物不出声，环境音、拟音和背景音乐还在。",
-          "type": "string"
-        },
-        {
-          "name": "negative_prompt",
-          "description": "不要出现的瑕疵或元素，和 prompt 分开写。例如 blurry, watermark, text。",
-          "type": "string"
-        },
-        {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "seed",
-          "description": "整数。相同提示词、画幅和种子更容易复现构图。不传则每次重新随机。",
-          "type": "string"
-        },
-        {
-          "name": "skill_preset",
-          "description": "电影学运镜技能。可以逗号叠多个，例如 occlusion_wipe,micro_drama_hook。none 表示不注入。",
-          "type": "string"
-        },
-        {
-          "name": "style",
-          "description": "画面风格。也可以传 style_preset：cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入内置画风。",
-          "type": "string"
-        },
-        {
-          "name": "style_preset",
-          "description": "画风预设。cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入。别名也可以，例如 anime、realistic。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。",
-          "type": "array",
-          "maxItems": 4
-        },
-        {
-          "name": "reference_videos",
-          "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 1 个。",
-          "type": "array",
-          "maxItems": 1
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首帧图片 HTTPS URL。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧图片 HTTPS URL。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-video-40s",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
-    }
-  },
-  {
-    "id": "model-mu1-muse-video-50s",
-    "publicModel": "mu1-muse-video-50s",
-    "title": "mu1-muse-video-50s",
-    "summary": "成片总长不超过 50 秒，可从较短视频末尾续写。",
-    "source": "models/mu1-muse-video-50s.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-video-50s",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "成片总长不超过 50 秒。可以从较短视频末尾续写。",
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-video-50s。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "成片画幅。16:9 是横屏，9:16 是竖屏，也可以用 1:1、4:3、3:4。成片是原生 720p、每秒 24 帧、有声音，不会再放大。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4"
-          ]
-        },
-        {
-          "name": "camera_movement",
-          "description": "运镜，自由文本，不是封闭列表。例如 pan_left 向左摇、zoom_in 推进、orbit 环绕、tracking_shot 跟拍、static 固定机位。也可以直接写一句镜头怎么动。不传则按提示词决定。",
-          "type": "string"
-        },
-        {
-          "name": "custom_skill",
-          "description": "在运镜技能之外再补的调度说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_style",
-          "description": "在画风预设之外再补的风格说明。",
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "成片总秒数，传数字，范围 1 到 50。续写时这是成片总时长，也就是源视频加上续写，不是只续写的秒数。不传则补到 50 秒。传入的数必须比源视频至少长 1 秒。",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 50
-        },
-        {
-          "name": "mute_voice",
-          "description": "人物是否静音。不传是 false，人物正常配音。true 时人物不出声，环境音、拟音和背景音乐还在。",
-          "type": "string"
-        },
-        {
-          "name": "negative_prompt",
-          "description": "不要出现的瑕疵或元素，和 prompt 分开写。例如 blurry, watermark, text。",
-          "type": "string"
-        },
-        {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
-          "type": "string"
-        },
-        {
-          "name": "seed",
-          "description": "整数。相同提示词、画幅和种子更容易复现构图。不传则每次重新随机。",
-          "type": "string"
-        },
-        {
-          "name": "skill_preset",
-          "description": "电影学运镜技能。可以逗号叠多个，例如 occlusion_wipe,micro_drama_hook。none 表示不注入。",
-          "type": "string"
-        },
-        {
-          "name": "style",
-          "description": "画面风格。也可以传 style_preset：cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入内置画风。",
-          "type": "string"
-        },
-        {
-          "name": "style_preset",
-          "description": "画风预设。cinematic_realistic、2d_anime、3d_xianxia、american_comic、cyberpunk_neon、cyberpunk_noir、dark_ink_wuxia、ecommerce_ugc。none 表示不注入。别名也可以，例如 anime、realistic。",
-          "type": "string"
-        },
-        {
-          "name": "reference_image_urls",
-          "role": "referenceImage",
-          "description": "参考图 HTTPS URL 数组，最多 4 个。",
-          "type": "array",
-          "maxItems": 4
-        },
-        {
-          "name": "reference_videos",
-          "role": "referenceVideo",
-          "description": "参考视频 HTTPS URL 数组，最多 1 个。",
-          "type": "array",
-          "maxItems": 1
-        },
-        {
-          "name": "first_image_url",
-          "role": "firstFrame",
-          "description": "首帧图片 HTTPS URL。",
-          "type": "string"
-        },
-        {
-          "name": "last_image_url",
-          "role": "lastFrame",
-          "description": "尾帧图片 HTTPS URL。",
-          "type": "string"
-        }
-      ],
-      "endpoints": [
-        {
-          "method": "POST",
-          "path": "/v1/videos",
-          "description": "创建视频任务（返回兼容 video 回执）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/{task_id}",
-          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        },
-        {
-          "method": "GET",
-          "path": "/v1/videos/tasks/{task_id}",
-          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
-        }
-      ],
-      "examples": [
-        {
-          "title": "最小请求",
-          "request": {
-            "model": "mu1-muse-video-50s",
-            "prompt": "温暖的午后，阳光洒在窗台上。"
-          }
-        }
-      ],
-      "sections": [
-        {
-          "title": "参数组合与素材要求",
-          "variant": "list",
-          "items": [
-            "可以只提供首帧；提供尾帧时必须同时提供首帧。"
-          ]
-        }
-      ],
-      "status": "current",
-      "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
-    }
-  },
-  {
-    "id": "model-mu1-muse-video-60s",
-    "publicModel": "mu1-muse-video-60s",
-    "title": "mu1-muse-video-60s",
-    "summary": "成片总长不超过 60 秒，可从较短视频末尾续写。",
-    "source": "models/mu1-muse-video-60s.json",
-    "lastReviewed": "2026-11-01",
-    "status": "current",
-    "spec": {
-      "schemaVersion": 1,
-      "publicModel": "mu1-muse-video-60s",
-      "capabilityRefs": [
-        "video"
-      ],
-      "supportedModes": [
-        "async"
-      ],
-      "intro": "成片总长不超过 60 秒。可以从较短视频末尾续写。",
-      "facePolicy": "open",
-      "nativePolicy": "native",
-      "warnings": [
-        "本页公共名就是请求里要传的名字。",
-        "未列出的字段不要发送。",
-        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
-      ],
-      "params": [
-        {
-          "name": "model",
-          "description": "固定传 mu1-muse-video-60s。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "prompt",
-          "description": "镜头里要发生什么。写清主体、动作、光线和镜头感觉，中英文都可以。",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "name": "aspect_ratio",
-          "description": "成片画幅。16:9 是横屏，9:16 是竖屏，也可以用 1:1、4:3、3:4。成片是原生 720p、每秒 24 帧、有声音，不会再放大。推荐值：16:9 / 9:16 / 1:1 / 4:3 / 3:4；推荐值不代表完整允许集合。",
-          "type": "string",
-          "suggestions": [
-            "16:9",
-            "9:16",
-            "1:1",
-            "4:3",
-            "3:4"
-          ]
-        },
-        {
-          "name": "camera_movement",
-          "description": "运镜，自由文本，不是封闭列表。例如 pan_left 向左摇、zoom_in 推进、orbit 环绕、tracking_shot 跟拍、static 固定机位。也可以直接写一句镜头怎么动。不传则按提示词决定。",
-          "type": "string"
-        },
-        {
-          "name": "custom_skill",
-          "description": "在运镜技能之外再补的调度说明。",
-          "type": "string"
-        },
-        {
-          "name": "custom_style",
-          "description": "在画风预设之外再补的风格说明。",
-          "type": "string"
-        },
-        {
-          "name": "duration",
-          "role": "duration",
-          "description": "成片总秒数，传数字，范围 1 到 60。续写时这是成片总时长，也就是源视频加上续写，不是只续写的秒数。不传则补到 60 秒。传入的数必须比源视频至少长 1 秒。",
+          "description": "成片总秒数，传数字，范围 1 到 60。续写时这是成片总时长（源视频加续写），不传则补到 60 秒，且必须比源视频至少长 1 秒。30 秒以内建议直接使用 muse-video-2.0。",
           "type": "number",
           "minimum": 1,
           "maximum": 60
@@ -6515,11 +5100,6 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
           "type": "string"
         },
         {
-          "name": "script",
-          "description": "剧本文本。漫剧向任务使用。不要传 script_file。",
-          "type": "string"
-        },
-        {
           "name": "seed",
           "description": "整数。相同提示词、画幅和种子更容易复现构图。不传则每次重新随机。",
           "type": "string"
@@ -6587,7 +5167,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         {
           "title": "最小请求",
           "request": {
-            "model": "mu1-muse-video-60s",
+            "model": "muse-video-60s",
             "prompt": "温暖的午后，阳光洒在窗台上。"
           }
         }
@@ -6603,7 +5183,7 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       ],
       "status": "current",
       "source": "capabilities/video",
-      "lastReviewed": "2026-11-01"
+      "lastReviewed": "2026-12-17"
     }
   },
   {
@@ -7202,6 +5782,290 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
       "status": "current",
       "source": "capabilities/video",
       "lastReviewed": "2026-09-15"
+    }
+  },
+  {
+    "id": "model-pixverse-v7",
+    "publicModel": "pixverse-v7",
+    "title": "pixverse-v7",
+    "summary": "PixVerse V7 统一公共名：4–60 秒长视频，新路由「特惠按秒」分组按秒阶梯计费（480p/720p/1080p/2K）。",
+    "source": "models/pixverse-v7.json",
+    "lastReviewed": "2026-12-17",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "pixverse-v7",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "PixVerse V7 统一公共名（新路由「特惠按秒」分组）。按秒阶梯计费：480p ¥0.162 / 720p ¥0.234 / 1080p ¥0.396 / 2K ¥0.684 每秒。时长 4–60 秒（默认 5 秒），默认 720p、16:9。支持文生、首帧、最多 30 张参考图与 5 段参考音频（可仅用音频），暂不支持尾帧与参考视频。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 pixverse-v7。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 10000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 10000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "支持 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9，不传默认 16:9。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–60 秒整数，不传默认 5 秒。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 60,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "支持 480p / 720p / 1080p / 2K，不传默认 720p。推荐值：480p / 720p / 1080p / 2K（2k）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p",
+            "2k"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "支持首帧（first_image_url），不支持尾帧，且首帧与参考图/参考音频互斥。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "支持首帧（first_image_url），不支持尾帧，且首帧与参考图/参考音频互斥。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "pixverse-v7",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-17"
+    }
+  },
+  {
+    "id": "model-pixverse-v7-TE-s",
+    "publicModel": "pixverse-v7-TE-s",
+    "title": "pixverse-v7-TE-s",
+    "summary": "PixVerse V7 老路由按秒公共名：4–60 秒长视频，480p/720p/1080p/2K 按秒阶梯计费。",
+    "source": "models/pixverse-v7-TE-s.json",
+    "lastReviewed": "2026-12-17",
+    "status": "current",
+    "spec": {
+      "schemaVersion": 1,
+      "publicModel": "pixverse-v7-TE-s",
+      "capabilityRefs": [
+        "video"
+      ],
+      "supportedModes": [
+        "async"
+      ],
+      "intro": "PixVerse V7 老路由按秒公共名。按秒阶梯计费：480p ¥0.162 / 720p ¥0.234 / 1080p ¥0.396 / 2K ¥0.684 每秒。时长 4–60 秒（默认 5 秒），默认 720p、16:9。支持文生、首帧、最多 30 张参考图与 5 段参考音频（可仅用音频），暂不支持尾帧与参考视频。",
+      "facePolicy": "open",
+      "warnings": [
+        "本页公共名就是请求里要传的名字。",
+        "未列出的字段不要发送。",
+        "视频走 POST /v1/videos，再轮询 GET /v1/videos/{task_id} 或 GET /v1/videos/tasks/{task_id}。"
+      ],
+      "params": [
+        {
+          "name": "model",
+          "description": "固定传 pixverse-v7-TE-s。",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "prompt",
+          "description": "生成内容的描述。最多 10000 字符。",
+          "required": true,
+          "type": "string",
+          "maxLength": 10000
+        },
+        {
+          "name": "aspect_ratio",
+          "description": "支持 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9，不传默认 16:9。推荐值：横屏（16:9） / 竖屏（9:16） / 方形（1:1） / 4:3 / 3:4 / 21:9；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "21:9"
+          ],
+          "suggestedDefault": "16:9"
+        },
+        {
+          "name": "duration",
+          "role": "duration",
+          "description": "4–60 秒整数，不传默认 5 秒。",
+          "type": "number",
+          "minimum": 4,
+          "maximum": 60,
+          "suggestedDefault": 5
+        },
+        {
+          "name": "resolution",
+          "role": "resolution",
+          "description": "支持 480p / 720p / 1080p / 2K，不传默认 720p。推荐值：480p / 720p / 1080p / 2K（2k）；推荐值不代表完整允许集合。",
+          "type": "string",
+          "suggestions": [
+            "480p",
+            "720p",
+            "1080p",
+            "2k"
+          ],
+          "suggestedDefault": "720p"
+        },
+        {
+          "name": "reference_image_urls",
+          "role": "referenceImage",
+          "description": "参考图 HTTPS URL 数组，最多 30 个。",
+          "type": "array",
+          "maxItems": 30
+        },
+        {
+          "name": "reference_audios",
+          "role": "referenceAudio",
+          "description": "参考音频 HTTPS URL 数组，最多 5 个。",
+          "type": "array",
+          "maxItems": 5
+        },
+        {
+          "name": "first_image_url",
+          "role": "firstFrame",
+          "description": "支持首帧（first_image_url），不支持尾帧，且首帧与参考图/参考音频互斥。",
+          "type": "string"
+        },
+        {
+          "name": "last_image_url",
+          "role": "lastFrame",
+          "description": "支持首帧（first_image_url），不支持尾帧，且首帧与参考图/参考音频互斥。",
+          "type": "string"
+        }
+      ],
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "description": "创建视频任务（返回兼容 video 回执）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/{task_id}",
+          "description": "查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/tasks/{task_id}",
+          "description": "统一查询视频任务状态与结果（兼容 video JSON，含 video_url 与 data）。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "最小请求",
+          "request": {
+            "model": "pixverse-v7-TE-s",
+            "prompt": "温暖的午后，阳光洒在窗台上。"
+          }
+        }
+      ],
+      "sections": [
+        {
+          "title": "参数组合与素材要求",
+          "variant": "list",
+          "items": [
+            "可以只提供首帧；提供尾帧时必须同时提供首帧。",
+            "首尾帧不能与参考图、参考视频或参考音频同时使用。"
+          ]
+        }
+      ],
+      "status": "current",
+      "source": "capabilities/video",
+      "lastReviewed": "2026-12-17"
     }
   },
   {
@@ -21677,8 +20541,8 @@ export const CANGYUAN_VIDEO_MODEL_CATALOG = [
         "async"
       ],
       "intro": "按条。不传清晰度按 720P，¥3.8。480P ¥3，1080P ¥14.8，4K ¥19.8。5–30 秒，不传按 5 秒。图最多 30，视频和音频各 10。不要首尾帧。480P、720P、1080P 画幅含 21:9、16:9、4:3、1:1、3:4、9:16、adaptive。4K 只接受 1:1、16:9、9:16。",
-      "facePolicy": "掺flash",
-      "nativePolicy": "推荐1080P/4K",
+      "facePolicy": "open",
+      "nativePolicy": "native",
       "warnings": [
         "本页公共名就是请求里要传的名字。",
         "未列出的字段不要发送。",

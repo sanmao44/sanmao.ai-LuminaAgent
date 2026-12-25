@@ -65,17 +65,17 @@ if (-not $DryRun) {
   Get-ChildItem -LiteralPath (Join-Path $dataDir 'logs') -Filter 'free-relay-watch-*.log' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-function Stop-SanmaoLanLauncherProcesses {
+function Stop-SanmaoDesktopLauncherProcesses {
   $rootPattern = [regex]::Escape($root)
   $launchers = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object {
       $_.ProcessId -ne $PID -and
       $_.CommandLine -and
-      $_.CommandLine -match '(?i)lan-launcher\.ps1' -and
+      $_.CommandLine -match '(?i)desktop-launcher\.ps1' -and
       $_.CommandLine -match $rootPattern
     })
   foreach ($launcher in $launchers) {
-    Write-SanmaoLauncherLog "停止局域网图形启动器 PID $($launcher.ProcessId)。" 'INFO'
+    Write-SanmaoLauncherLog "停止桌面启动界面 PID $($launcher.ProcessId)。" 'INFO'
     try { & taskkill.exe /PID ([int]$launcher.ProcessId) /T /F 2>$null | Out-Null } catch {}
   }
   return $launchers.Count
@@ -84,7 +84,7 @@ function Stop-SanmaoLanLauncherProcesses {
 $targets = @(Get-SanmaoOwnedServerProcesses -Ports @($legacyPortRange + $portRange))
 
 if (-not $targets) {
-  if (-not $DryRun) { Stop-SanmaoLanLauncherProcesses | Out-Null }
+  if (-not $DryRun) { Stop-SanmaoDesktopLauncherProcesses | Out-Null }
   Remove-Item -LiteralPath $legacyMarkerPath -Force -ErrorAction SilentlyContinue
   Write-Host 'SANMAO.AI local service is not running.' -ForegroundColor Yellow
   Write-SanmaoLauncherLog '没有发现正在运行的 SANMAO.AI 本地服务。' 'INFO'
@@ -102,7 +102,7 @@ foreach ($target in $targets) {
   Stop-SanmaoOwnedProcess -Process $target | Out-Null
 }
 
-if (-not $DryRun) { Stop-SanmaoLanLauncherProcesses | Out-Null }
+if (-not $DryRun) { Stop-SanmaoDesktopLauncherProcesses | Out-Null }
 
 $portsToVerify = @($targets | Select-Object -ExpandProperty Port -Unique)
 if ($DryRun) {

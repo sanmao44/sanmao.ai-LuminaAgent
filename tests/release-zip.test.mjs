@@ -48,7 +48,10 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
     await writeFile(join(cwd, 'relay/default-config.json'), JSON.stringify({ defaultMediaRelayUrl: '' }));
     await writeFile(join(cwd, 'package.json'), JSON.stringify({ version: '1.0.0' }));
     await writeFile(join(cwd, 'update.json'), '{}');
-    await execFileAsync('git', ['add', '--force', 'relay/default-config.json', 'package.json', 'update.json'], { cwd });
+    await mkdir(join(cwd, 'nested-workspace'));
+    await writeFile(join(cwd, '.gitattributes'), 'nested-workspace/** export-ignore\n');
+    await writeFile(join(cwd, 'nested-workspace/private-preview.png'), 'excluded fixture');
+    await execFileAsync('git', ['add', '--force', '.gitattributes', 'nested-workspace/private-preview.png', 'relay/default-config.json', 'package.json', 'update.json'], { cwd });
     const { stdout } = await execFileAsync('git', ['write-tree'], { cwd });
     await execFileAsync(process.execPath, [
       resolve('scripts/build-release-zip.mjs'), '--ref', stdout.trim(), '--output', output,
@@ -58,6 +61,7 @@ test('发布 ZIP 允许无共享 Worker 并保留空地址配置', async () => {
     const relayConfig = JSON.parse(new TextDecoder().decode(entries['relay/default-config.json']));
     assert.equal(relayConfig.defaultMediaRelayUrl, '');
     assert.ok(entries['package.json'], 'the archive contains the application version');
+    assert.equal(entries['nested-workspace/private-preview.png'], undefined, 'export-ignore files stay out of the release archive');
     assert.equal(entries['update.json'], undefined, 'the archive cannot embed its own SHA-256');
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });

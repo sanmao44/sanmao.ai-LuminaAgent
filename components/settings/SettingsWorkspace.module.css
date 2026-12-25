@@ -1,11 +1,14 @@
-.pageHeader { margin-bottom: 26px; }
+.pageHeader { flex: 0 0 auto; margin-bottom: 26px; }
 .pageHeader h1 { margin: 0; font-size: 25px; font-weight: 750; color: var(--text); letter-spacing: -.02em; }
 
 .workspace {
+  flex: 1 1 0;
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  align-items: start;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
   gap: 28px;
+  min-height: 0;
   min-width: 0;
   max-width: 100%;
   color: var(--text);
@@ -18,13 +21,17 @@
 }
 
 .navigation {
-  position: sticky;
-  top: calc(var(--shell-header-height, 64px) + 18px);
+  min-height: 0;
   display: grid;
   align-content: start;
   gap: 6px;
   min-width: 0;
   padding: 4px 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .navigationButton {
@@ -93,6 +100,14 @@
 .group,
 .contents {
   min-width: 0;
+}
+
+.contentArea {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .group {
@@ -290,6 +305,7 @@
 @media (max-width: 780px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     gap: 20px;
   }
 
@@ -299,6 +315,7 @@
     gap: 6px;
     padding: 4px;
     overflow-x: auto;
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;

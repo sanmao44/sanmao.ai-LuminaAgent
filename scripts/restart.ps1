@@ -23,6 +23,7 @@ function Write-RestartStatus([string]$State, [string]$Error = '', [bool]$RolledB
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
     $payload = [ordered]@{
       operationId = $OperationId
+      helperPid = $PID
       state = $State
       updatedAt = (Get-Date).ToUniversalTime().ToString('o')
       rolledBack = $RolledBack
@@ -107,11 +108,16 @@ try {
   if (Test-Path -LiteralPath $buildDir) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backupDir) | Out-Null
     Move-Item -LiteralPath $buildDir -Destination $backupDir
+    $buildCache = Join-Path $backupDir 'cache'
+    if (Test-Path -LiteralPath $buildCache -PathType Container) {
+      New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+      Move-Item -LiteralPath $buildCache -Destination (Join-Path $buildDir 'cache')
+    }
   }
 
   Write-RestartStatus 'building'
   $startScript = Join-Path $PSScriptRoot 'start.ps1'
-  $startArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-ForceBuild', '-OperationToken', $OperationToken)
+  $startArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-ForceBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
   if ((Invoke-SanmaoScript $startScript $startArguments) -ne 0) { throw '新版本构建或启动失败' }
 
   if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
@@ -129,7 +135,7 @@ try {
       Move-Item -LiteralPath $backupDir -Destination $buildDir
       Write-RestartStatus 'rolling-back' $message $true
       $startScript = Join-Path $PSScriptRoot 'start.ps1'
-      $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken)
+      $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
       $rollbackSucceeded = (Invoke-SanmaoScript $startScript $rollbackArguments) -eq 0
     } catch {}
   }

@@ -16,12 +16,16 @@ const MODULES = [
   'packages/contracts/mcp',
   'packages/contracts/agent-execution-step',
   'packages/contracts/agent-plan',
+  'packages/contracts/agent-plan-update',
   'packages/contracts/agent-parallel-review',
   'packages/contracts/agent-context-compaction',
   'packages/contracts/mcp-runtime',
   'packages/contracts/project-command',
   'packages/contracts/project-terminal',
+  'packages/contracts/project-worktree',
+  'packages/contracts/project-filesystem',
   'packages/contracts/sanmao-docs',
+  'packages/contracts/ps2ae',
   'packages/contracts/plugin',
   'packages/contracts/agent',
   'packages/contracts/video-download',
@@ -29,6 +33,8 @@ const MODULES = [
   'lib/agent-intent',
   'packages/agent-core/local-device-request',
   'packages/agent-core/web-intent',
+  'packages/agent-core/execution-recovery-intent',
+  'packages/agent-core/interaction-mode',
   'lib/agent-web',
   'lib/agent/context-budget',
   'lib/agent/browser-metrics',
@@ -36,10 +42,12 @@ const MODULES = [
   'packages/tool-runtime/tool-loop',
   'packages/tool-runtime/runtime',
   'packages/tool-runtime/mcp-executor',
+  'packages/tool-runtime/agent-plan-update-capability',
   'lib/agent/progress',
   'lib/repositories/task-repository',
   'lib/repositories/mcp-config-repository',
   'lib/agent/command-step-history',
+  'lib/agent/filesystem-write-receipt',
   'lib/agent-client',
   'lib/task-store',
   'lib/agent/approval',
@@ -47,6 +55,10 @@ const MODULES = [
   'lib/tools/artifacts',
   'lib/tools/file',
   'lib/tools/terminal',
+  'lib/tools/project-worktree',
+  'lib/tools/terminal-jobs',
+  'lib/tools/project-filesystem',
+  'lib/tools/plan',
   'lib/tools/image',
   'lib/tools/skills',
   'lib/tools/tabbit',
@@ -84,6 +96,7 @@ const MODULES = [
   'lib/mcp/client',
   'lib/mcp/public-remote',
   'lib/mcp/stdio',
+  'lib/mcp/linux-desktop-dependencies',
   'lib/mcp/catalog-runtime',
   'lib/mcp/tools',
   'lib/mcp/audit',
@@ -208,6 +221,10 @@ export async function buildToolRuntimeModule() {
 
 export async function buildMcpExecutorModule() {
   return load('packages/tool-runtime/mcp-executor.mjs');
+}
+
+export async function buildAgentPlanUpdateCapabilityModule() {
+  return load('packages/tool-runtime/agent-plan-update-capability.mjs');
 }
 
 export async function buildContextBudgetModule() {

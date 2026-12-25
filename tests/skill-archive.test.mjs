@@ -12,10 +12,14 @@ function toDataUrl(source) {
 }
 
 const dataPathsUrl = toDataUrl(await readFile(new URL('../lib/data-paths.ts', import.meta.url), 'utf8'));
+const photoshopUrl = toDataUrl(await readFile(new URL('../packages/contracts/photoshop.ts', import.meta.url), 'utf8'));
+const ps2aeContractUrl = toDataUrl((await readFile(new URL('../packages/contracts/ps2ae.ts', import.meta.url), 'utf8'))
+  .replace("from './photoshop'", `from '${photoshopUrl}'`));
 const docsContractUrl = toDataUrl(await readFile(new URL('../packages/contracts/sanmao-docs.ts', import.meta.url), 'utf8'));
 const pluginContractUrl = toDataUrl(await readFile(new URL('../packages/contracts/plugin.ts', import.meta.url), 'utf8'));
 const skillsUrl = toDataUrl((await readFile(new URL('../lib/skills.ts', import.meta.url), 'utf8'))
   .replace("from './data-paths'", `from '${dataPathsUrl}'`)
+  .replace("from '@/packages/contracts/ps2ae'", `from '${ps2aeContractUrl}'`)
   .replace("from '@/packages/contracts/sanmao-docs'", `from '${docsContractUrl}'`)
   .replace("from '@/packages/contracts/plugin'", `from '${pluginContractUrl}'`));
 const fflateUrl = new URL('../node_modules/fflate/esm/index.mjs', import.meta.url).href;

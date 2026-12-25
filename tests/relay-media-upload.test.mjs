@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { File } from 'node:buffer';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const MP4_HEADER = Uint8Array.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
 
 test('self-hosted relay publishes a valid video and rejects malformed or oversized input', async () => {
   const previousMode = process.env.SANMAO_RELAY_MODE;
@@ -85,4 +89,71 @@ test('self-hosted signed media read route serves only supported media MIME types
   mime = 'video/x-msvideo';
   const unsupported = await route.GET(new Request('https://relay.example/api/relay/media/token'), { params: Promise.resolve({ token: 'token' }) });
   assert.equal(unsupported.status, 404);
+});
+
+test('ordinary shared relay throttles do not bypass limits, while explicit capacity exhaustion can use the tunnel', async () => {
+  const environmentKeys = [
+    'SANMAO_RELAY_MODE', 'SANMAO_RELAY_FAILOVER_ENABLED', 'SANMAO_DEFAULT_MEDIA_RELAY_URL',
+    'SANMAO_MEDIA_RELAY_UPLOAD_TOKEN', 'SANMAO_DATA_DIR', 'SANMAO_PUBLIC_BASE_URL', 'SANMAO_RELAY_PUBLIC_BASE_URL',
+  ];
+  const previousEnvironment = new Map(environmentKeys.map((key) => [key, process.env[key]]));
+  const previousFetch = globalThis.fetch;
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-relay-upload-'));
+  const sharedRelay = 'https://shared-relay.example';
+  const backupRelay = 'https://backup-relay.trycloudflare.com';
+  const requests = [];
+  let sharedError = '上传过于频繁，请稍后重试';
+  try {
+    mkdirSync(path.join(dataDir, 'free-relay'), { recursive: true });
+    writeFileSync(path.join(dataDir, 'free-relay', 'public-url.txt'), backupRelay + '\n');
+    process.env.SANMAO_RELAY_MODE = '1';
+    delete process.env.SANMAO_RELAY_FAILOVER_ENABLED;
+    process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = sharedRelay;
+    process.env.SANMAO_MEDIA_RELAY_UPLOAD_TOKEN = 'fixture-token';
+    process.env.SANMAO_DATA_DIR = dataDir;
+    delete process.env.SANMAO_PUBLIC_BASE_URL;
+    delete process.env.SANMAO_RELAY_PUBLIC_BASE_URL;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      requests.push({ url, init });
+      if (url === sharedRelay + '/api/relay/media') {
+        return new Response(JSON.stringify({ error: sharedError }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '60' },
+        });
+      }
+      if (url === backupRelay + '/api/relay/media') {
+        return new Response(JSON.stringify({
+          url: backupRelay + '/api/relay/media/signed-token',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error('unexpected relay URL: ' + url);
+    };
+
+    const { getInlineImageFallbackDataUrl, preparePublicMediaUrl } = createTsRequire(process.cwd())('./lib/signed-media');
+    const input = 'data:image/png;base64,' + PNG;
+
+    await assert.rejects(() => preparePublicMediaUrl(input, 'image'), /上传过于频繁/u);
+    assert.deepEqual(requests.map((request) => request.url), [sharedRelay + '/api/relay/media']);
+
+    requests.length = 0;
+    sharedError = '共享免费中转容量已用完，请稍后重试';
+    const uploaded = await preparePublicMediaUrl(input, 'image');
+
+    assert.equal(uploaded, backupRelay + '/api/relay/media/signed-token');
+    assert.deepEqual(requests.map((request) => request.url), [
+      sharedRelay + '/api/relay/media',
+      backupRelay + '/api/relay/media',
+    ]);
+    assert.equal(requests[1].init.headers['x-sanmao-relay-token'], 'fixture-token');
+    assert.equal(await getInlineImageFallbackDataUrl(input), input);
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const [key, value] of previousEnvironment) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });

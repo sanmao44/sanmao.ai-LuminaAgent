@@ -152,8 +152,23 @@
 }
 
 .replanned {
-  margin: 0;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  border-radius: 0 7px 7px 0;
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
   color: color-mix(in srgb, var(--accent) 78%, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.replanned strong {
+  font-size: 10px;
+}
+
+.replanned span {
+  color: var(--text-2);
 }
 
 .verification {

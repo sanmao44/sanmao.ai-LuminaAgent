@@ -38,9 +38,42 @@ export function shouldCanvasPanWithWheel(
 }
 
 function isDiscreteMouseWheelEvent(deltaY: number, wheelDeltaY: number) {
+  const pixelMagnitude = Math.abs(deltaY);
   const tickMagnitude = Math.abs(wheelDeltaY);
-  if (!isDiscreteMouseWheelStep(tickMagnitude, 120)) return false;
-  return Math.abs(deltaY) === 120 || Math.abs(tickMagnitude - Math.abs(deltaY)) > 1;
+  if (isDiscreteMouseWheelStep(tickMagnitude, 120)) return true;
+  // Windows can scale a single mouse-wheel step into a 5:6 pixel-to-legacy
+  // delta pair (observed: deltaY 90.9, wheelDeltaY 109). Keep that discrete
+  // step separate from precise trackpad scrolls whose deltas track each other.
+  const scaledWheelDelta = pixelMagnitude * 1.2;
+  if (
+    tickMagnitude >= 80
+    && tickMagnitude <= 140
+    && pixelMagnitude >= 60
+    && pixelMagnitude <= 120
+    && Math.abs(scaledWheelDelta - tickMagnitude) <= Math.max(4, tickMagnitude * 0.05)
+  ) return true;
+  // Some Windows browser/driver combinations report classic mouse input as a
+  // large pixel delta plus a smaller legacy wheel tick (observed: 743 / 109).
+  // Precise trackpad scrolling reports matching pixel and legacy deltas.
+  return tickMagnitude >= 80
+    && tickMagnitude <= 140
+    && pixelMagnitude >= 100
+    && pixelMagnitude > tickMagnitude * 1.5;
+}
+
+export function isCanvasMouseWheelZoom(event: Pick<CanvasTrackpadWheelEvent, 'deltaMode' | 'deltaX' | 'deltaY' | 'wheelDeltaY'>) {
+  return event.deltaMode === 0
+    && event.deltaX === 0
+    && event.deltaY !== 0
+    && event.wheelDeltaY !== undefined
+    && event.wheelDeltaY !== 0
+    && isDiscreteMouseWheelEvent(event.deltaY, event.wheelDeltaY);
+}
+
+export function canvasMouseWheelZoomFactor(wheelDeltaY: number) {
+  // wheelDeltaY uses the opposite sign from deltaY and preserves one wheel
+  // step even when Windows scales its pixel delta substantially.
+  return Math.exp(wheelDeltaY * 0.0014);
 }
 
 function isDiscreteMouseWheelStep(value: number, step: number) {
@@ -61,6 +94,8 @@ type CanvasTrackpadWheelEvent = {
   deltaX: number;
   deltaY: number;
   wheelDeltaY?: number;
+  clientX: number;
+  clientY: number;
   preventDefault: () => void;
   stopPropagation: () => void;
 };
@@ -68,7 +103,14 @@ type CanvasTrackpadWheelEvent = {
 export function handleCanvasTrackpadPanWheel(
   event: CanvasTrackpadWheelEvent,
   pan: (deltaX: number, deltaY: number) => void,
+  zoom: (clientX: number, clientY: number, factor: number) => void,
 ) {
+  if (isCanvasMouseWheelZoom(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    zoom(event.clientX, event.clientY, canvasMouseWheelZoomFactor(event.wheelDeltaY ?? 0));
+    return true;
+  }
   if (!shouldCanvasPanWithWheel(
     event.deltaMode,
     event.deltaX,

@@ -75,6 +75,7 @@ export function imageModelParametersFromSettings(settings: ImageCreationSettings
     layerMaxCount: settings.layerMaxCount,
     imageTask: settings.imageTask,
     thinkingLevel: settings.thinkingLevel,
+    includeThoughts: settings.includeThoughts,
     task: settings.task,
     upscaleFactor: settings.upscaleFactor,
     optimizePrompt: settings.optimizePrompt,
@@ -388,9 +389,11 @@ export function normalizeImageCreationSettings(
   const cangyuanProfile = isCangyuan && model
     ? getCangyuanImageModelProfile(model.rawId)
     : null;
-  const imageCountLimit = isCangyuan
-    ? cangyuanProfile?.fixedOutputCount ?? Math.min(10, Math.max(1, cangyuanProfile?.nMax ?? 1))
-    : 8;
+  const imageCountLimit = banana3
+    ? 4
+    : isCangyuan
+      ? cangyuanProfile?.fixedOutputCount ?? Math.min(10, Math.max(1, cangyuanProfile?.nMax ?? 1))
+      : 8;
   const aspectCandidate = String(raw.aspect || raw.ratio || fallback.aspect);
   const hasResolutionInput = typeof raw.resolution === "string" || typeof raw.sizeTier === "string";
   const resolutionCandidate = String(
@@ -467,6 +470,7 @@ export function normalizeImageCreationSettings(
     && (raw.thinkingLevel === "minimal" || raw.thinkingLevel === "medium" || raw.thinkingLevel === "high")
     ? raw.thinkingLevel
     : undefined;
+  const includeThoughts = banana3 && typeof raw.includeThoughts === "boolean" ? raw.includeThoughts : undefined;
   const task = cangyuanProfile?.supportsUpscaleTask && raw.task === "UPSCALE" ? "UPSCALE" : undefined;
   const upscaleFactorCandidate = raw.upscaleFactor;
   const upscaleFactor = cangyuanProfile?.cangyuanImageTask === "topaz-precision"
@@ -622,6 +626,7 @@ export function normalizeImageCreationSettings(
     ...(layerMaxCount !== undefined ? { layerMaxCount } : {}),
     ...(imageTask ? { imageTask } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(includeThoughts !== undefined ? { includeThoughts } : {}),
     ...(task ? { task } : {}),
     ...(upscaleFactor !== undefined ? { upscaleFactor } : {}),
     ...(optimizePrompt !== undefined ? { optimizePrompt } : {}),

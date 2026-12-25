@@ -1,6 +1,6 @@
 import { useMemo, useState, type ChangeEvent, type ComponentType, type KeyboardEvent } from 'react';
 import type { AgentInteractionMode } from '@/packages/contracts/planning';
-import { filterChatHistoryByMode, latestChatInteractionMode, type SidebarChatHistoryModeFilter } from './sidebar-chat-history-model';
+import { filterChatHistoryByMode, formatChatExecutionSummary, latestChatExecutionSummary, latestChatInteractionMode, type ChatHistoryModeMessage, type SidebarChatHistoryModeFilter } from './sidebar-chat-history-model';
 
 type IconProps = { name: string; size?: number };
 
@@ -8,7 +8,7 @@ export type ChatHistorySession = {
   id: string;
   title: string;
   updatedAt: number;
-  messages: Array<{ content: string; role?: 'user' | 'assistant'; interactionMode?: AgentInteractionMode }>;
+  messages: Array<{ content: string } & ChatHistoryModeMessage>;
   persona?: string;
 };
 
@@ -87,11 +87,11 @@ export default function SidebarChatHistory({
   const modeLabels: Record<AgentInteractionMode, string> = {
     auto: '自动',
     conversation: '对话',
+    plan: '计划',
     work: '工作',
   };
   const modeOptions: Array<{ value: SidebarChatHistoryModeFilter; label: string }> = [
     { value: 'all', label: `全部 ${filteredSessions.length}` },
-    { value: 'auto', label: `自动 ${filterChatHistoryByMode(filteredSessions, 'auto').length}` },
     { value: 'conversation', label: `对话 ${filterChatHistoryByMode(filteredSessions, 'conversation').length}` },
     { value: 'work', label: `工作 ${filterChatHistoryByMode(filteredSessions, 'work').length}` },
   ];
@@ -99,11 +99,15 @@ export default function SidebarChatHistory({
     ? '工作任务'
     : modeFilter === 'conversation'
       ? '对话'
+      : modeFilter === 'plan'
+        ? '计划'
       : modeFilter === 'auto' ? '自动会话' : '最近会话';
   const searchPlaceholder = modeFilter === 'work'
     ? '搜索工作任务'
     : modeFilter === 'conversation'
       ? '搜索对话'
+      : modeFilter === 'plan'
+        ? '搜索计划会话'
       : modeFilter === 'auto' ? '搜索自动会话' : '搜索所有会话';
   const selectableVisibleIds = modeFilteredSessions.filter((session) => !busyChatIds.includes(session.id)).map((session) => session.id);
   const selectedVisibleIds = selectableVisibleIds.filter((id) => selectedIds.has(id));
@@ -114,7 +118,7 @@ export default function SidebarChatHistory({
       <div className="chat-history-head">
         <span>{historyTitle}</span>
         <div>
-          {personaChatCount > 0 && (
+          {(personaChatCount > 0 || personaOnly) && (
             <button
               type="button"
               className={`chat-history-persona-filter ${personaOnly ? 'active' : ''}`}
@@ -152,12 +156,14 @@ export default function SidebarChatHistory({
           <div className="chat-history-active-list">
             {activeSessions.map((session) => {
               const sessionMode = latestChatInteractionMode(session.messages);
+              const executionSummary = latestChatExecutionSummary(session.messages);
               return (
                 <button key={session.id} type="button" className={`chat-history-active-item ${activeChatId === session.id ? 'active' : ''}`} title="打开正在处理的会话" onClick={() => onOpenSession(session, sessionMode)}>
                   <span>{session.title}</span>
                   <small>
                     <em className={`chat-history-mode-badge mode-${sessionMode}`}>{modeLabels[sessionMode]}</em>
-                    {sessionMode === 'work' ? '工作进行中…' : sessionMode === 'auto' ? '自动处理中…' : '正在回答…'}
+                    {executionSummary ? formatChatExecutionSummary(executionSummary, true)
+                      : sessionMode === 'work' ? '工作进行中…' : sessionMode === 'auto' ? '自动处理中…' : '正在回答…'}
                   </small>
                 </button>
               );
@@ -186,6 +192,7 @@ export default function SidebarChatHistory({
           const previousHistoryGroup = index > 0 ? historyGroupLabel(historySessions[index - 1].updatedAt) : '';
           const personaLabel = personaBadgeLabel(session.persona);
           const sessionMode = latestChatInteractionMode(session.messages);
+          const executionSummary = latestChatExecutionSummary(session.messages);
           return (
             <div key={session.id}>
               {historyGroup !== previousHistoryGroup && <div className="chat-history-group">{historyGroup}</div>}
@@ -214,7 +221,7 @@ export default function SidebarChatHistory({
                 ) : (
                   <button
                     className="chat-history-open"
-                    title={personaLabel ? `角色设定：${personaLabel}（单击打开会话，双击重命名）` : '单击打开会话，双击重命名'}
+                    title={executionSummary ? '打开会话查看执行步骤、实际输出和文件差异' : personaLabel ? `角色设定：${personaLabel}（单击打开会话，双击重命名）` : '单击打开会话，双击重命名'}
                     onClick={() => selectionMode ? onToggleSessionSelection(session.id) : onOpenSession(session, sessionMode)}
                     onDoubleClick={(event) => {
                       event.preventDefault();
@@ -227,6 +234,9 @@ export default function SidebarChatHistory({
                       <em className={`chat-history-mode-badge mode-${sessionMode}`} title={`最近一轮：${modeLabels[sessionMode]}模式`}>{modeLabels[sessionMode]}</em>
                       {busy ? sessionMode === 'work' ? '工作进行中…' : sessionMode === 'auto' ? '自动处理中…' : '正在回答…' : formatTime(session.updatedAt)}
                     </small>
+                    {executionSummary ? <span className="chat-history-execution-summary" data-status={executionSummary.status}>
+                      {formatChatExecutionSummary(executionSummary, busy)}
+                    </span> : null}
                   </button>
                 )}
                 {selectionMode && (

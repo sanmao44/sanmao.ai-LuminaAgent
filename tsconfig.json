@@ -10,6 +10,7 @@
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -42,7 +43,13 @@
     ".next-agent-execution-check-20261211/types/**/*.ts",
     ".next-agent-execution-check-20261211/dev/types/**/*.ts",
     ".next-agent-performance-20261213-qa/types/**/*.ts",
-    ".next-agent-performance-20261213-qa/dev/types/**/*.ts"
+    ".next-agent-performance-20261213-qa/dev/types/**/*.ts",
+    ".next-codex-sidebar-check-20261218/types/**/*.ts",
+    ".next-codex-sidebar-check-20261218/dev/types/**/*.ts",
+    ".next-banana3-recovery-20261220-01/types/**/*.ts",
+    ".next-banana3-recovery-20261220-01/dev/types/**/*.ts",
+    ".next-codex-reference-20261220-01a291aa/types/**/*.ts",
+    ".next-codex-reference-20261220-01a291aa/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

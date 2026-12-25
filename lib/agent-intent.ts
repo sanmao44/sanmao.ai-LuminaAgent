@@ -2,7 +2,10 @@ export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import type { AgentRequestRoute } from '@/packages/contracts/planning';
+import type { AgentInteractionMode } from '@/packages/contracts/planning';
 import type { AgentBudgetProfile, AgentDecisionCapability, AgentDecisionOperation, AgentExecutionTarget, AgentStructuredDecision } from '@/packages/contracts/agent-decision';
+import { hasExplicitProjectRecoveryRequest, hasExplicitSearchRecoveryRequest } from '../packages/agent-core/execution-recovery-intent';
+import { applyAgentInteractionMode } from '../packages/agent-core/interaction-mode';
 
 export type AgentIntentMessage = {
   role?: 'user' | 'assistant' | string;
@@ -14,6 +17,8 @@ export type AgentIntentContext = {
   messages?: AgentIntentMessage[];
   hasReferences?: boolean;
   hasFiles?: boolean;
+  interactionMode?: AgentInteractionMode;
+  projectWritable?: boolean;
 };
 
 export type AgentIntentDecision = {
@@ -73,6 +78,8 @@ const visualTextArtifactPattern = /(?:图片|图像|海报|封面|插画|插图|
 const writeForVisualPattern = /(?:给|为|帮).{0,10}(?:图片|图像|海报|封面|插画|宣传图|广告图)[^，。！？!?；;]{0,12}(?:写|生成|优化|提供|输出|整理).{0,12}(?:文案|标题|描述|说明|提示词|prompt|配文)/i;
 const questionOrAnalysisPattern = /(?:为什么|怎么做|如何做|教程|步骤|方法|技巧|解释|分析|比较|建议|了解|是什么|是否|能不能|可以吗|吗[？?]?$|[？?]$)/i;
 const imageMetadataQuestionPattern = /(?:这张|这幅|该图|这张图|这幅图|图片|图像|结果|刚才|上一张).{0,36}(?:用什么|哪个|哪种|什么模型|模型名称|模型型号|服务商|供应商|参数|尺寸|比例|来源|生成记录|生成时间|生成信息)/i;
+const visualInspectionPattern = /(?:描述|介绍|分析|识别|辨认|观察|审视|点评|评价|看看|看一看).{0,18}(?:这张|这幅|图片|图像|照片|图中|图里|画面|主体|内容|场景|物体|人物|角色|车型|车辆|image|picture|photo|frame|scene)|(?:这张图|这幅图|图中|图里|图片|图像|照片|画面).{0,28}(?:是什么|有什么|有哪些|是谁|哪款|哪个品牌|什么品牌|什么车型|描述|分析|识别|辨认)|(?:这是什么|这是什么东西|这是什么车|这是谁|是什么品牌|哪款车|what(?:'s| is) (?:in|this)|describe (?:the|this) (?:image|picture|photo|frame)|analy[sz]e (?:the|this) (?:image|picture|photo|frame)|identify (?:the|this) (?:image|picture|photo|object)|(?:review|suggestions?) (?:for|about) (?:the|this) (?:image|picture|photo|design))/iu;
+const visualAdvicePattern = /(?:修改|调整|优化|改进|设计).{0,12}建议|(?:这张|图片|画面|图像|照片|图中).{0,20}(?:建议|点评|评价)/iu;
 const vagueCreativePattern = /(?:帮我|给我|请|我要|我想要|麻烦|来|做|搞|弄|生成|制作|创建|设计).{0,16}(?:宣传|推广|营销|广告|活动|新品|内容|方案|套|东西)(?:吧|呢|呀|啊)?$/i;
 const vagueFollowUpPattern = /^(?:继续|再来一个|再来一版|再来几版|这个再|这张再|按刚才|按照刚才|基于这个|基于这张|把它|它再|再短一点|再详细一点|更高级一点|更年轻一点|更简洁一点|优化一下|改一下|换一下|调整一下)/i;
 const directImageDeliveryCommandPattern = /^(?:(?:请|现在|直接|赶紧|快点|马上|立刻|尽快)\s*)?(?:(?:你)?给我|我(?:(?:(?:都)?说了|叫你(?:直接)?给我)\s*[，,]?\s*)?(?:我)?(?:就)?要|我想要|我叫你(?:直接)?给我|帮我)\s*(?:(?:赶紧|快点|马上|立刻|尽快|现在)\s*)?(?:生图|出图|生成(?:一张)?(?:图片?|图像|图)|画(?:图|一张图)|(?:一张)?(?:图片|图像|图))\s*(?:吧|啊|呀|呢)?[!！。.\s]*$/iu;
@@ -89,6 +96,7 @@ const imageCorrectionFeedbackPattern = /(?:不是|不对|不符合|不满意|没
 const capabilityQuestionPattern = /^(?:(?:你|您)?\s*(?:能否|能不能|能|可以|支持|会不会|会).{0,96}(?:吗|么|呢)|.*(?:能做什么|可以做什么|支持什么|有哪些能力|有什么能力|干啥|干什么|做啥|做什么|干哪些|做哪些|会什么|懂什么|能提供什么|能帮我做什么|能帮我干什么)|(?:(?:你|您|助手|系统)\s*)?(?:目前|当前|现在|现阶段)?\s*(?:(?:能否|能不能|能|可以|支持|会不会|会)\s*)?(?:生成|制作|创建|做|创作)?\s*(?:pptx?|幻灯片|演示文稿|word|excel|表格|文档|文件|图片|生图|改图|浏览器|mcp|技能|画布|模型|视频|音频|代码|zip|压缩包).{0,40}(?:能力|创作能力|支持|可用|能生成|吗|么|呢|如何|怎么样|怎样))(?:[？?。!！]*)$/i;
 const taskLeadPattern = /^(?:请(?!问)|麻烦(?!问)|帮我|给我|给我们|替我|为我|我想(?:要|让你|生成|制作|创建|写|改写|润色|总结|翻译|分析|描述|搜索|打开|执行)|我(?:要|需要)(?!了解|知道|确认|咨询|问|弄清楚)|需要你|直接|开始|继续|再来|按照刚才|基于这个|把它|将其)/i;
 const taskVerbPattern = /(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|部署|打包|压缩|渲染|绘制|安装|接入|连接|导入|生图|出图)/i;
+const projectImplementationRequestPattern = /(?:^|[。！？!?；;\n])\s*(?:(?:我希望|我想|我需要|请|麻烦|直接|帮我|替我|给我|需要你)\s*)?(?:(?:把|将)\s*)?(?:我的|当前|这个|本)?\s*(?:Agent|智能体|编程)?\s*(?:平台|系统|项目|代码库|仓库|软件|程序|应用|工具|网站)\s*.{0,40}?(?:打造|改造|升级|增强|完善|优化|修复|重构|补齐|落地|实现|开发)/iu;
 const localInspectionTargetPattern = /(?:本地文件|文件夹|目录|项目(?:文件|目录|里|中|首页)|(?:(?:本地|当前|这个|本|选中(?:的)?)项目)(?:的|中|里)?(?:代码|仓库|构建|测试|脚本|依赖|报错|错误|源码)|代码库|本地代码|文件系统|工作区|workspace|filesystem|file system|[a-z]:[\\/]|\S\.(?:json|csv|xml|yaml|yml|html|css|scss|js|jsx|ts|tsx|mjs|cjs|ps1|sh|md|txt))/i;
 const localInspectionActionPattern = /(?:读取|查看|列出|分析|搜索|找到|找出|定位|追踪|给出|说明|检查|调用链|行号|原文)/i;
 const questionShapePattern = /^(?:为什么|怎么(?:做|办)|如何|什么是|是什么|能否|能不能|是否|可以吗|支持吗|请问|告诉我|解释一下|分析一下|比较一下|建议一下|你觉得).*[？?]?$|[？?]$/i;
@@ -119,7 +127,7 @@ export function isCapabilityQuestion(input: string) {
  * such as “我的默认生图模型已经设置” contains the capability noun but has
  * no request frame, so it cannot authorize a side effect.
  */
-const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|调用|部署|打包|压缩|渲染|绘制|优化|改|换|去掉|安装|接入|连接|导入|生图|出图|做|出(?:个|一张|张)?|来(?:个|一张|张)?|画)(?=\s|[一二三四五六七八九十百千万\d个只条张幅份位篇猫狗鱼鸟图画字构背景文字\u4e00-\u9fff])/i;
+const directTaskLeadPattern = /^(?:生成|制作|创建|写|撰写|改写|润色|总结|翻译|分析|解释|描述|列出|整理|提取|搜索|查询|打开|访问|点击|填写|提交|下载|导出|保存|读取|修改|删除|运行|调用|部署|打包|压缩|渲染|绘制|优化|改|换|去掉|安装|接入|连接|导入|生图|出图|做|出(?:个|一张|张)?|来(?:个|一张|张)?|画(?!面|布|板|框|纸|册|廊))(?=\s|[一二三四五六七八九十百千万\d个只条张幅份位篇猫狗鱼鸟图画字构背景文字\u4e00-\u9fff])/i;
 // Keep English browser commands structural and sentence-initial. A broad
 // English verb search would turn questions such as "Can you open this?" into
 // side-effect requests because the legacy task-verb matcher is intentionally
@@ -152,6 +160,7 @@ const unwantedActionReportPattern = /^(?:我(?:没有|没|并未|并没有)[^！
 
 /** Discussion of an action never authorizes replaying the action. */
 export function isAgentFeedback(text: string) {
+  if (hasExplicitSearchRecoveryRequest(text) || hasExplicitProjectRecoveryRequest(text)) return false;
   const action = /(?:联网|连网|上网|搜|查资料|去查|连什么网|连啥网|调用工具|打开浏览器)/u;
   const aboutAction = /^(?:请问|我想知道)?(?:你|您|助手|系统|它|他)?(?:刚才|刚刚|现在|目前|当前|这次|上一轮)?(?:到底|又|还)?(?:谁让|谁叫|怎么|为什么|为何|干嘛|凭什么|为啥|是不是|还要|非得|需要|非要|老是|总是|一直|擅自|自动|在干什么|连什么网)/u;
   const objection = /(?:我|用户).{0,6}(?:没|没有|从没|并未|未曾)(?:要求|让|叫|要|说|请|指示|授权)/u;
@@ -175,6 +184,9 @@ function hasExplicitExecutionFrame(text: string) {
     || contextualTaskPattern.test(text)
     || isExplicitMcpUse(text)
     || isMcpServiceManagementInstruction(text)
+    || hasExplicitSearchRecoveryRequest(text)
+    || hasExplicitProjectRecoveryRequest(text)
+    || projectImplementationRequestPattern.test(text)
     || delegatedTaskPattern.test(text)
     || taskVerbPattern.test(text)
     || (localInspectionTargetPattern.test(text) && localInspectionActionPattern.test(text));
@@ -325,6 +337,18 @@ export function isPromptOnlyRequest(input: string) {
   return true;
 }
 
+/** True when attached pixels are needed to answer the user's visual question. */
+export function requestsImageUnderstanding(input: string) {
+  if (!clean(input)) return true; // An image-only turn asks the Agent to inspect the attachment by default.
+  const text = imageTurnEvidence(input, true).instruction;
+  if (!text || isPromptOnlyRequest(text) || containsDirectImageDeliveryCommand(text)
+    || imageMetadataQuestionPattern.test(text)) return false;
+  if (visualAdvicePattern.test(text)) return true;
+  if (isImageEditRequest(text)) return false;
+  return visualInspectionPattern.test(text)
+    || /^(?:分析|描述|介绍|识别|辨认|看看|看一看|评价|点评)(?:一下|下)?[。！？?]*$/iu.test(text.trim());
+}
+
 /**
  * Detect an explicit request to inspect an authorized local asset directory.
  * This is deliberately stricter than the image classifier: mentioning
@@ -430,25 +454,30 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   const asksForPromptAndImage = asksForPrompt && hasIndependentPromptAndImageRequest(text);
   const asksForVisualText = visualTextArtifactPattern.test(text) || writeForVisualPattern.test(text);
   const promptIsImageInput = isPromptInputForImage(text);
-  const asksForText = !promptIsImageInput && !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
-  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || /(?:出图|生图|生成图(?!表|片|像))/i.test(text));
+  const asksForSeparateCopy = separateCopyPattern.test(text) || /(?:图片|海报|封面|宣传图).{0,30}(?:另外|再|同时|并且|以及).{0,30}(?:文案|标题|配文)/i.test(text);
+  const asksForText = !promptIsImageInput && !imageTextRemovalPattern.test(text) && (textActionPattern.test(text) || asksForVisualText || asksForSeparateCopy || ((textArtifactPattern.test(text) || documentDeliverablePattern.test(text)) && !imageActionPattern.test(text)));
+  const independentImageClause = text.split(/[，,。！？!?；;]/u).some((clause) => /(?:生成|制作|创建|画|绘制|出图|生图|做|来).{0,20}(?:一张|一幅|一只|一个|个|张|幅)?\s*(?:图|图片|图像|海报|封面|插画|配图)/i.test(clause.trim()));
+  const asksForImage = !asksForVisualText && (imageActionPattern.test(text) || imageBatchPattern.test(text) || independentImageClause || /(?:做|生成|制作|创建|设计|来).{0,12}(?:一张|一幅|一个|个|张|幅|海报|封面|宣传图|图片|插画)/i.test(text)) && (imageTargetPattern.test(text) || imageBatchPattern.test(text) || independentImageClause || /(?:出图|生图|生成图(?!表|片|像))/i.test(text));
   // 口语里经常省略“一”（例如“画只猫”“画条鱼”）。这类请求虽然没有
   // “图片 / 海报”等目标名词，仍然是在明确索要视觉产物。
   const asksForImageWithoutTarget = !asksForVisualText && (/(?:画(?:个|一?只|一个|一张|一幅|一?条|一?头|一?匹|一?朵|一?辆|一?艘|一?座|一?棵|一?位)|画出|出图|生图|生成一张|生成一个|生成图(?!表)|做一张|来一张).{1,80}/i.test(text) || imageBatchPattern.test(text)) && !documentDeliverablePattern.test(text) && (!textArtifactPattern.test(text) || embeddedTextPattern.test(text) || promptIsImageInput);
   const asksHowToCreateImage = /(?:怎么|如何|教我|教程|步骤|方法|技巧).{0,24}(?:画|绘制|生成图片|做图)/i.test(text);
-  const asksForSeparateCopy = separateCopyPattern.test(text) || /(?:图片|海报|封面|宣传图).{0,30}(?:另外|再|同时|并且|以及).{0,30}(?:文案|标题|配文)/i.test(text);
   const textInsideImage = embeddedTextPattern.test(text) && (asksForImage || asksForImageWithoutTarget);
   const asksToEditReference = hasReferences
     && isImageEditRequest(text)
     && !asksForText
     && !questionOrAnalysisPattern.test(text)
     && !/(?:描述|分析|解释|总结|提取|识别|比较|建议)/i.test(text);
+  const editNeedsReference = !hasReferences && isImageEditRequest(text) && imageTargetPattern.test(text) && !asksForText && !questionOrAnalysisPattern.test(text);
 
   if (asksForPromptAndImage && !asksForSeparateCopy) {
     return result('BOTH', '用户同时要可复制的提示词和实际图片，按两个交付物处理。', 'high', ['提示词交付', '图片交付']);
   }
   if (isPromptOnlyRequest(text) && !asksForSeparateCopy) {
     return result('TEXT', '你要的是可复制的提示词，图片只是提示词描述的对象。', 'high', ['提示词交付']);
+  }
+  if (editNeedsReference) {
+    return result('CLARIFY', '你要修改现有图片，但本轮没有可用参考图；请附上或选中目标图片后再执行。', 'high', ['图片编辑', '缺少参考图']);
   }
   if (correctsPreviousImage && !asksForText) {
     return result('IMAGE', '用户在纠正上一张已生成图片，按新的视觉要求继续生成。', 'high', ['上一轮图片', '明确修正']);
@@ -474,6 +503,24 @@ function classifyAgentDeliverableCore(input: string, context: AgentIntentContext
   }
   if ((asksForImage || asksForImageWithoutTarget) && !asksHowToCreateImage) {
     return result('IMAGE', textInsideImage ? '文字属于图片内部设计，最终交付物仍然是图片。' : hasReferences && isImageEditRequest(text) ? '检测到参考图和编辑动作，会优先沿用当前视觉上下文。' : '检测到明确的视觉创作动作和目标。', 'high', [textInsideImage ? '图内文字' : '图片动作', hasReferences ? '参考图' : '']);
+  }
+  // Short continuations inherit the immediately preceding user goal, never the
+  // assistant's acknowledgement. This keeps “继续” and “按刚才的方案来”
+  // attached to the actual image/file request instead of turning into text.
+  if (requestMode === 'follow_up' && vagueFollowUpPattern.test(text)) {
+    const previousUser = [...messages].reverse().find((message) => message?.role === 'user' && String(message.content || '').trim());
+    if (previousUser) {
+      const previousDecision = classifyAgentDeliverableCore(String(previousUser.content || ''), {
+        hasReferences: Array.isArray(previousUser.images) && previousUser.images.length > 0,
+        messages: messages.slice(0, Math.max(0, messages.lastIndexOf(previousUser))),
+      });
+      if (previousDecision.deliverable === 'IMAGE' || previousDecision.deliverable === 'BOTH') {
+        return result(previousDecision.deliverable, '本轮是对最近一项图片任务的明确承接，沿用用户上一轮的视觉目标。', 'high', ['上一轮图片任务', '短确认承接'], 'follow_up');
+      }
+      if (previousDecision.deliverable === 'TEXT') {
+        return result('TEXT', '本轮是对最近一项文字任务的明确承接，沿用用户上一轮的文字目标。', 'high', ['上一轮文字任务', '短确认承接'], 'follow_up');
+      }
+    }
   }
   if (asksForText) {
     return result('TEXT', '检测到文字创作或文字处理动作，不会因为出现“图片/海报”就切换到生图。', 'high', ['文字动作']);
@@ -516,7 +563,14 @@ export function classifyAgentDeliverable(input: string, context: AgentIntentCont
       && decision.deliverable !== 'OTHER'
       ? 'execute'
       : mode;
-  return effectiveMode === decision.mode ? decision : { ...decision, mode: effectiveMode };
+  const normalized = effectiveMode === decision.mode ? decision : { ...decision, mode: effectiveMode };
+  if (!context.interactionMode || context.interactionMode === 'auto') return normalized;
+  return applyAgentInteractionMode({
+    mode: context.interactionMode,
+    instruction,
+    projectWritable: context.projectWritable === true,
+    intent: normalized,
+  });
 }
 
 /**
@@ -528,6 +582,7 @@ export function resolveCreativeRoute(
   input: string,
   context: AgentIntentContext & { task?: string } = {},
   supplied?: AgentIntentDecision,
+  semanticOperation?: AgentDecisionOperation,
 ): CreativeRoute {
   const text = agentInstructionText(undefined, input);
   const decision = supplied || classifyAgentDeliverable(input, context);
@@ -541,11 +596,20 @@ export function resolveCreativeRoute(
     return { lane: 'clarify', operation: 'none', execution: 'none', confidence: decision.confidence, reason: decision.reason, requiresReference: false };
   }
   if (decision.deliverable === 'IMAGE' || decision.deliverable === 'BOTH') {
-    const operation = editRequest || followUpEdit
+    const locallyResolvedOperation = editRequest || followUpEdit
       ? 'edit'
       : hasReference
         ? 'reference-generate'
         : 'generate';
+    // The configured decision model may distinguish editing the supplied
+    // image from creating a new image from references. It can refine that
+    // choice only after the current turn already passed image execution
+    // policy; editing also requires an actual image reference.
+    const operation = semanticOperation === 'edit' && hasReference
+      ? 'edit'
+      : semanticOperation === 'generate'
+        ? hasReference ? 'reference-generate' : 'generate'
+        : locallyResolvedOperation;
     return {
       lane: 'image',
       operation,
@@ -638,7 +702,7 @@ export type AgentSemanticDecisionContext = {
 };
 
 const decisionOperations = new Set<AgentDecisionOperation>(['answer', 'inspect', 'search', 'generate', 'edit', 'execute', 'export', 'clarify', 'none']);
-const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
+const decisionCapabilities = new Set<AgentDecisionCapability>(['image-generation', 'image-edit', 'artifact-generation', 'filesystem-read', 'filesystem-write', 'project-filesystem', 'project-command', 'browser', 'web-search', 'mcp', 'canvas']);
 const decisionTargets = new Set<AgentExecutionTarget>(['conversation', 'creative-project', 'canvas', 'local-workspace', 'external-service']);
 const budgetProfiles = new Set<AgentBudgetProfile>(['minimal', 'balanced', 'quality']);
 

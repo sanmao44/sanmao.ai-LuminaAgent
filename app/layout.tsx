@@ -38,6 +38,7 @@ import './canvas-viewport-overlay.css';
 import './canvas-selection.css';
 import './canvas-connection.css';
 import './canvas-compose.css';
+import './image-layer-workbench.css';
 import './runtime-service.css';
 import './shadow-tuning.css';
 import './cursor.css';
@@ -45,8 +46,12 @@ import './modern-ui.css';
 import './agent-creative-flow.css';
 import './workspace-icons.css';
 import './desktop-workspaces.css';
+import './global-hover-tooltips.css';
 import LocalLifecycle from '@/components/LocalLifecycle';
+import GlobalHoverTooltips from '@/components/GlobalHoverTooltips';
 import MotionPreference from '@/components/MotionPreference';
+import AdminAccessGate from '@/components/AdminAccessGate';
+import LanPresenceTracker from '@/components/LanPresenceTracker';
 
 export const viewport: Viewport = {
   colorScheme: 'light dark',
@@ -99,7 +104,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <script dangerouslySetInnerHTML={{ __html: reloadCleanupScript }} />
       </head>
-      <body><MotionPreference /><LocalLifecycle />{children}</body>
+      <body><GlobalHoverTooltips /><MotionPreference /><LocalLifecycle /><AdminAccessGate initialRequired={true}><LanPresenceTracker />{children}</AdminAccessGate></body>
     </html>
   );
 }

@@ -87,7 +87,12 @@ export default function AgentExecutionPlanCard({ plan, verificationSummary, veri
             </li>
           ))}
         </ol>
-        {plan.replannedFromRevision ? <p className={styles.replanned}>计划已从第 {plan.replannedFromRevision} 版调整。</p> : null}
+        {plan.replannedFromRevision ? (
+          <section className={styles.replanned} aria-label="计划调整依据">
+            <strong>计划调整</strong>
+            <span>已从第 {plan.replannedFromRevision} 版更新{plan.replanReason ? `：${plan.replanReason}` : '。'}</span>
+          </section>
+        ) : null}
         <section className={styles.verification}>
           <span className={styles.sectionLabel}>{verificationHistorical || planEvidenceIsHistorical ? "上一计划/检查点的验收结果" : "验收结果"}</span>
           <VerificationEvidence summary={displayedVerification} />

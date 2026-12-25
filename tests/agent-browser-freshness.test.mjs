@@ -55,6 +55,6 @@ test('only current page observations clear the mutation gap', () => {
     { name: 'tabbit_browser', ok: false, args: { action: 'nodejs', readOnly: false } },
   ]), true, 'an earlier Tabbit read cannot verify a later write');
   assert.equal(browserMutationObservationGap([
-    { name: 'tabbit_browser', ok: true, args: { action: 'tabs', readOnly: true } },
+    { name: 'tabbit_browser', ok: true, args: { action: 'diagnose', readOnly: true } },
   ]), false, 'Tabbit session management is not a page mutation');
 });

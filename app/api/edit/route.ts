@@ -159,15 +159,20 @@ export async function POST(request: Request) {
     if (runtimeProviderId && (upstreamStatus === 401 || upstreamStatus === 403)) await markProviderCredentialFailure(runtimeProviderId).catch(() => undefined);
     if (!localMaskSubmitted && providerImages.some((image) => Boolean(String(image.url || '').trim()))) {
       const postProcessError = error instanceof Error ? error.message : '图片后处理失败';
-      const providerResult = await persistGenerationResult({
-        images: providerImages,
-        storagePath,
-        startedAt,
-        providerFinishedAt: providerFinishedAt || Date.now(),
-        logId,
-        downloadAuth: downloadAuthForResult,
-      }).catch(() => ({ images: providerImages, path: storagePath, remoteFallbacks: [] }));
-      return Response.json({ ok: true, images: providerResult.images, storagePath: providerResult.path, warning: `图片已生成，但本地后处理未完成：${postProcessError}` });
+      let providerResult: Awaited<ReturnType<typeof persistGenerationResult>> | undefined;
+      try {
+        providerResult = await persistGenerationResult({
+          images: providerImages,
+          storagePath,
+          startedAt,
+          providerFinishedAt: providerFinishedAt || Date.now(),
+          logId,
+          downloadAuth: downloadAuthForResult,
+        });
+      } catch (persistenceError) { error = persistenceError; }
+      if (providerResult) {
+        return Response.json({ ok: true, images: providerResult.images, storagePath: providerResult.path, warning: '图片已生成，但本地后处理未完成：' + postProcessError });
+      }
     }
     const cancelled = requestController.signal.aborted || (error instanceof Error && error.message === 'GENERATION_CANCELLED');
     const errorMessage = error instanceof Error ? error.message : '修改图片失败。';

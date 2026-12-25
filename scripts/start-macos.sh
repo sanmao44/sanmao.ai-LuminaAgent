@@ -122,7 +122,7 @@ case "${SANMAO_MEDIA_RELAY_URL:-}" in
   https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
 esac
 FREE_RELAY_REQUESTED=0
-if free_relay_should_start "$MEDIA_RELAY_REQUIRED" "${SANMAO_MEDIA_RELAY_URL:-}"; then FREE_RELAY_REQUESTED=1; fi
+if free_relay_should_start "$MEDIA_RELAY_REQUIRED" "${SANMAO_MEDIA_RELAY_URL:-}" "$SHARED_MEDIA_RELAY_CONFIGURED"; then FREE_RELAY_REQUESTED=1; fi
 BUILD_ID="$ROOT_DIR/.next/BUILD_ID"
 RUNNING_BUILD_MARKER="$ROOT_DIR/.next/.sanmao-running-build-id"
 BUILT_SOURCE_MARKER="$ROOT_DIR/.next/.sanmao-source-fingerprint"
@@ -208,7 +208,11 @@ server_media_relay_mode() {
   rm -f "$BODY"
   STATUS=$(curl --noproxy '*' -sS -o "$BODY" -w '%{http_code}' --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$PORT_TO_CHECK/api/relay/status" 2>/dev/null || true)
   if [ "$STATUS" = 200 ]; then
-    if grep -Eq '"mode"[[:space:]]*:[[:space:]]*"relay"' "$BODY" 2>/dev/null; then printf '%s' relay; rm -f "$BODY"; return 0; fi
+    if grep -Eq '"mode"[[:space:]]*:[[:space:]]*"relay"' "$BODY" 2>/dev/null; then
+      if grep -Eq '"automaticMediaRelayFailoverEnabled"[[:space:]]*:[[:space:]]*true' "$BODY" 2>/dev/null; then printf '%s' relay-auto; else printf '%s' relay; fi
+      rm -f "$BODY"
+      return 0
+    fi
     if grep -Eq '"mode"[[:space:]]*:[[:space:]]*"self-hosted"' "$BODY" 2>/dev/null; then printf '%s' self-hosted; rm -f "$BODY"; return 0; fi
     if grep -Eq '"mode"[[:space:]]*:[[:space:]]*"unavailable"' "$BODY" 2>/dev/null; then printf '%s' unavailable; rm -f "$BODY"; return 0; fi
   fi
@@ -285,8 +289,11 @@ if [ "$EXISTING_PORT" -gt 0 ] 2>/dev/null && ! server_lifecycle_enabled "$EXISTI
 fi
 if [ "$EXISTING_PORT" -gt 0 ] 2>/dev/null && server_lifecycle_enabled "$EXISTING_PORT"; then
   EXISTING_RELAY_MODE=`server_media_relay_mode "$EXISTING_PORT"`
-  if [ "$FREE_RELAY_REQUESTED" -eq 1 ] && [ "$EXISTING_RELAY_MODE" = relay ] && ! free_relay_is_running "$ROOT_DIR"; then
+  if [ "$FREE_RELAY_REQUESTED" -eq 1 ] && [ "$EXISTING_RELAY_MODE" = relay-auto ] && ! free_relay_is_running "$ROOT_DIR"; then
     sanmao_log "检测到免费临时通道已退出，正在重启端口 $EXISTING_PORT" WARN
+    sanmao_clear_stale "$EXISTING_PORT" "$EXISTING_PORT"
+  elif [ "$FREE_RELAY_REQUESTED" -eq 0 ] && [ "$EXISTING_RELAY_MODE" = relay-auto ]; then
+    sanmao_log "检测到共享媒体中转已配置，正在关闭临时通道回退并重启端口 $EXISTING_PORT" INFO
     sanmao_clear_stale "$EXISTING_PORT" "$EXISTING_PORT"
   elif [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && { [ "$EXISTING_RELAY_MODE" = unavailable ] || [ "$EXISTING_RELAY_MODE" = unknown ]; }; then
     sanmao_log "检测到旧服务没有媒体中转通道，正在重启端口 $EXISTING_PORT" WARN
@@ -632,7 +639,9 @@ else
     https://*.trycloudflare.com|https://*.trycloudflare.com/) unset SANMAO_MEDIA_RELAY_URL ;;
   esac
   free_relay_stop "$ROOT_DIR"
-  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 1 ] && [ -n "${SANMAO_MEDIA_RELAY_URL:-}" ]; then
+  if [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ "$SHARED_MEDIA_RELAY_CONFIGURED" -eq 1 ]; then
+    sanmao_log '已配置共享媒体中转，跳过本机临时通道。' INFO
+  elif [ "$MEDIA_RELAY_REQUIRED" -eq 1 ] && [ -n "${SANMAO_MEDIA_RELAY_URL:-}" ]; then
     sanmao_log '已配置自定义媒体中转地址，跳过本机临时通道。' INFO
   fi
 fi

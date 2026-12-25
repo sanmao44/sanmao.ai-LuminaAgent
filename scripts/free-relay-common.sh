@@ -11,6 +11,7 @@ free_relay_ensure_upload_token() {
 }
 
 free_relay_should_start() {
+  # The shared relay remains first; this tunnel is only a standby unless a custom relay is configured.
   [ "${1:-0}" -eq 1 ] && [ -z "${2:-}" ]
 }
 

@@ -33,11 +33,27 @@ type BackgroundPersistenceOptions = {
   downloadAuth?: ImageDownloadAuth;
 };
 
+function assertImagesAreDurable(images: GeneratedImage[]) {
+  if (!images.length) throw new Error('本地图片保存失败：没有返回已归档的图片');
+  for (const image of images) {
+    const references = [image.url, ...(image.layerSet?.layers.map((layer) => layer.url) || [])];
+    for (const reference of references) {
+      try {
+        const url = new URL(reference, 'http://sanmao.local');
+        if (url.pathname !== '/api/storage/file' || !url.searchParams.get('name')) throw new Error();
+      } catch {
+        throw new Error('本地图片保存失败：存储适配器返回了未归档的服务商地址');
+      }
+    }
+  }
+}
+
 /** Persist the local copy and finalize the log before returning the image response. */
 export async function persistGenerationResult(options: BackgroundPersistenceOptions) {
   const storageStartedAt = Date.now();
   try {
-    const stored = await persistGeneratedImages(options.images, options.storagePath, options.downloadAuth, { preserveRemoteImages: true });
+    const stored = await persistGeneratedImages(options.images, options.storagePath, options.downloadAuth);
+    assertImagesAreDurable(stored.images);
     const patch = {
       status: 'success' as const,
       durationMs: Date.now() - options.startedAt,
@@ -45,10 +61,10 @@ export async function persistGenerationResult(options: BackgroundPersistenceOpti
       storageDurationMs: Date.now() - storageStartedAt,
       imageCount: stored.images.length,
       imageUrls: stored.images.map((image) => image.url),
+      ...(stored.images.some((image) => image.layerSet)
+        ? { imageLayerSets: stored.images.map((image) => image.layerSet || null) }
+        : {}),
       storagePath: stored.path,
-      ...(stored.remoteFallbacks?.length ? {
-        storageError: `本地归档失败，已保留服务商图片地址：${stored.remoteFallbacks.map((item) => `第 ${item.index + 1} 张（${item.error}）`).join('；')}`,
-      } : {}),
     };
     try {
       if (options.logId) await finishGenerationLog(options.logId, patch);
@@ -57,31 +73,9 @@ export async function persistGenerationResult(options: BackgroundPersistenceOpti
     return stored;
   } catch (error) {
     const storageError = error instanceof Error ? error.message : '本地图片保存失败';
-    const remoteImages = options.images.filter((image) => Boolean(String(image.url || '').trim()));
-    if (remoteImages.length) {
-      const patch = {
-        status: 'success' as const,
-        durationMs: Date.now() - options.startedAt,
-        providerDurationMs: options.providerFinishedAt - options.startedAt,
-        storageDurationMs: Date.now() - storageStartedAt,
-        imageCount: remoteImages.length,
-        imageUrls: remoteImages.map((image) => image.url),
-        storagePath: options.storagePath,
-        storageError,
-      };
-      try {
-        if (options.logId) await finishGenerationLog(options.logId, patch);
-        else if (options.log) await appendGenerationLog({ ...options.log, ...patch });
-      } catch { /* Logging failures should not mask a provider result. */ }
-      return {
-        images: remoteImages,
-        path: options.storagePath || '',
-        remoteFallbacks: remoteImages.map((image, index) => ({ index, url: image.url, error: storageError })),
-      };
-    }
     const patch = {
       status: 'error' as const,
-      durationMs: options.providerFinishedAt - options.startedAt,
+      durationMs: Date.now() - options.startedAt,
       providerDurationMs: options.providerFinishedAt - options.startedAt,
       storageDurationMs: Date.now() - storageStartedAt,
       imageCount: options.images.length,

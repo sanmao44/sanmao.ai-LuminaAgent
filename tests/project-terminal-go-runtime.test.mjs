@@ -46,8 +46,8 @@ test('Go runtime downloads, verifies, installs, probes and reuses a per-user too
     throw new Error(`Unexpected URL: ${url}`);
   };
   const runCalls = [];
-  const runProcess = async (command, args) => {
-    runCalls.push({ command, args });
+  const runProcess = async (command, args, _signal, timeoutMs) => {
+    runCalls.push({ command, args, timeoutMs });
     if (command === 'tar') {
       const destination = args[args.indexOf('-C') + 1];
       const bin = path.join(destination, 'go', 'bin');
@@ -67,7 +67,7 @@ test('Go runtime downloads, verifies, installs, probes and reuses a per-user too
   assert.equal(await readFile(installed.executable, 'utf8'), 'fixture-go-binary');
   assert.deepEqual(fetchCalls, ['https://go.dev/dl/?mode=json', 'https://go.dev/dl/go1.27.5.linux-amd64.tar.gz']);
   assert.deepEqual(progress.map((item) => item.stage), ['downloading', 'extracting', 'verifying']);
-  assert.ok(runCalls.some((call) => call.command === 'tar'));
+  assert.equal(runCalls.find((call) => call.command === 'tar')?.timeoutMs, 2 * 60 * 60_000, 'Go archive extraction gets a two-hour stage budget');
 
   const reused = await ensureGoToolchain({ ...options, fetchImpl: async () => { throw new Error('cached Go must not download again'); } });
   assert.deepEqual(reused, installed);

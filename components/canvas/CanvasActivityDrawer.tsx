@@ -492,6 +492,9 @@ export default function CanvasActivityDrawer({
               const currentVariantState = exactTaskNode?.type === "generator"
                 ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
                 : undefined;
+              const hasFailedCanvasNode = exactTaskNode?.type === "generator"
+                ? currentVariantState?.status === "failed"
+                : exactTaskNode?.data.status === "failed" && !exactTaskNode.data.url;
               const attachedTask = attachedTaskIds.has(taskId);
               const pendingWithoutActiveOwner = displayStatus === "pending" && !activeOnCanvas;
               const detachedPending = pendingWithoutActiveOwner && !attachedTask;
@@ -519,7 +522,9 @@ export default function CanvasActivityDrawer({
                 errorCode: log.errorCode,
                 needsAttention: stale,
                 hasExactTaskNode: taskIsCurrent,
+                hasFailedCanvasNode,
                 hasActiveOwner: activeOnCanvas,
+                hasSavedResult: urls.length > 0,
               });
               const canPreserveAudio = canPreserveCanvasAudioDraft(log);
               const activityTask = activityTaskFromGenerationLog(log);

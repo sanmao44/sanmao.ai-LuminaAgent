@@ -113,7 +113,7 @@ test('Linux 桌面依赖按已识别发行版选择固定包，并通过 pkexec 
 test('Linux 桌面依赖缺少图形会话或无法匹配发行版时不猜包、不执行安装', async () => {
   let commands = 0;
   await assert.rejects(() => mcp.ensureLinuxDesktopDependencies({}, {
-    platform: 'linux', env: { PATH: '/usr/bin' }, inspect: async () => ['xdotool'],
+    platform: 'linux', env: { PATH: '/usr/bin' }, uid: null, inspect: async () => ['xdotool'],
   }), /没有找到 DISPLAY/);
   await assert.rejects(() => mcp.ensureLinuxDesktopDependencies({}, {
     platform: 'linux', env: { DISPLAY: ':0', PATH: '/usr/bin' }, osRelease: 'ID=unknown',

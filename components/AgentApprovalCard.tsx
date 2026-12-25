@@ -135,7 +135,7 @@ export default function AgentApprovalCard({ approval, onResolved }: Props) {
                 <small className="agent-approval-args"><code>{call.operation.command}</code>工作目录：{call.operation.directory}</small>
               ) : null}
               {call.operation?.type === "install-package" ? (
-                <small className="agent-approval-args">来源为 WinGet 默认社区源<br />软件包 <code>{call.operation.packageId}</code> · 版本 {call.operation.version}<br />安装会更改本机，可能出现系统授权或许可提示。安装后将再次检查版本。</small>
+                <small className="agent-approval-args">来源为 WinGet 默认社区源<br />{call.operation.displayName ? <>软件 {call.operation.displayName} · </> : null}软件包 <code>{call.operation.packageId}</code> · 版本 {call.operation.version}<br />安装会更改本机，可能出现系统授权或许可提示。安装后将再次检查版本。</small>
               ) : null}
               {call.operation?.type === "hyperframes-render" ? (
                 <small className="agent-approval-args">新建项目 {call.operation.project} · 输出 {call.operation.output}</small>

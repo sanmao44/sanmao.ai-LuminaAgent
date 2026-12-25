@@ -3,11 +3,10 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { GeneratedVideo } from './types';
-import { knownMediaRoots, mediaDirectory } from './media-paths';
+import { dataProfileMediaDirectory, knownMediaRoots, legacyCheckoutMediaDirectories, legacyDefaultMediaDirectory, mediaDirectory } from './media-paths';
 import { resolveLocalDataDir } from './data-paths';
+import { writeDurableMediaFile } from './media-file-storage';
 import { normalizeVideoAspect } from './video-aspect-normalizer';
-
-const dataDir = resolveLocalDataDir();
 const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 const MAX_DATA_URI_BYTES = 64 * 1024 * 1024;
 const VIDEO_DOWNLOAD_MAX_ATTEMPTS = 3;
@@ -24,9 +23,9 @@ class VideoDownloadHttpError extends Error {
   }
 }
 
-function configuredRoot() {
-  // 默认固定到用户级媒体库，换运行目录不再换掉素材。
-  return path.resolve(process.env.SANMAO_VIDEO_STORAGE_PATH || mediaDirectory('video'));
+function configuredRoot(cwd = process.cwd()) {
+  // 默认采用跨版本稳定的用户级媒体库；SANMAO_VIDEO_STORAGE_PATH 仍可显式覆盖。
+  return path.resolve(cwd, process.env.SANMAO_VIDEO_STORAGE_PATH || mediaDirectory('video', cwd));
 }
 
 export function getDefaultVideoStoragePath() { return configuredRoot(); }
@@ -121,11 +120,19 @@ async function waitBeforeVideoDownloadRetry(delayMs: number, startedAt: number) 
 }
 
 export async function persistGeneratedVideos(videos: GeneratedVideo[], configuredPath?: string, options: { aspectRatio?: string } = {}) {
-  const root = path.resolve(configuredPath?.trim() || configuredRoot());
-  await mkdir(root, { recursive: true });
+  const requestedRoot = path.resolve(configuredPath?.trim() || configuredRoot());
+  const defaultRoot = path.resolve(configuredRoot());
+  let root = requestedRoot;
+  try { await mkdir(root, { recursive: true }); }
+  catch (error) {
+    if (requestedRoot === defaultRoot) throw error;
+    root = defaultRoot;
+    await mkdir(root, { recursive: true });
+  }
   const writtenFiles: string[] = [];
   const temporaryFiles: string[] = [];
   const failures: string[] = [];
+  let storageWriteFailed = false;
   const saved = await Promise.all(videos.map(async (video, index): Promise<PersistedVideo | null> => {
     try {
       const loaded = await loadVideo(video.url);
@@ -134,8 +141,13 @@ export async function persistGeneratedVideos(videos: GeneratedVideo[], configure
       const file = path.join(root, name);
       const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
       temporaryFiles.push(temporary);
-      await writeFile(temporary, normalized.buffer, { flag: 'wx' });
-      await rename(temporary, file);
+      try {
+        await writeDurableMediaFile(temporary, normalized.buffer);
+        await rename(temporary, file);
+      } catch (error) {
+        storageWriteFailed = true;
+        throw error;
+      }
       writtenFiles.push(file);
       return { ...video, url: `/api/storage/video?name=${encodeURIComponent(name)}`, localPath: file };
     } catch (error) {
@@ -146,6 +158,7 @@ export async function persistGeneratedVideos(videos: GeneratedVideo[], configure
   await Promise.all(temporaryFiles.map((file) => rm(file, { force: true }).catch(() => undefined)));
   if (failures.length) {
     await Promise.all(writtenFiles.map((file) => rm(file, { force: true }).catch(() => undefined)));
+    if (storageWriteFailed && root !== defaultRoot) return persistGeneratedVideos(videos, defaultRoot, options);
   }
   return {
     videos: failures.length ? [] : saved.filter((video): video is PersistedVideo => video !== null),
@@ -158,30 +171,43 @@ export async function persistGeneratedVideos(videos: GeneratedVideo[], configure
 export async function persistVideoBuffer(buffer: Buffer, contentType = 'video/mp4', configuredPath?: string) {
   if (!Buffer.isBuffer(buffer) || buffer.byteLength <= 0) throw new Error('视频合成没有产生有效文件');
   if (buffer.byteLength > MAX_VIDEO_BYTES) throw new Error('合成视频超过 1 GiB，无法保存');
-  const root = path.resolve(configuredPath?.trim() || configuredRoot());
-  await mkdir(root, { recursive: true });
+  const requestedRoot = path.resolve(configuredPath?.trim() || configuredRoot());
+  const roots = [...new Set([requestedRoot, path.resolve(configuredRoot())])];
   const ext = extensionFromContentType(contentType);
-  const name = `${Date.now()}-${randomUUID()}.${ext}`;
-  const file = path.join(root, name);
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, buffer, { flag: 'wx' });
-    await rename(temporary, file);
-  } finally {
-    await rm(temporary, { force: true }).catch(() => undefined);
+  let lastError: unknown;
+  for (const root of roots) {
+    const name = `${Date.now()}-${randomUUID()}.${ext}`;
+    const file = path.join(root, name);
+    const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await mkdir(root, { recursive: true });
+      await writeDurableMediaFile(temporary, buffer);
+      await rename(temporary, file);
+      return { url: `/api/storage/video?name=${encodeURIComponent(name)}`, path: root, name, bytes: buffer.byteLength, contentType: contentType.split(';', 1)[0].trim() || 'video/mp4' };
+    } catch (error) { lastError = error; }
+    finally { await rm(temporary, { force: true }).catch(() => undefined); }
   }
-  return { url: `/api/storage/video?name=${encodeURIComponent(name)}`, path: root, name, bytes: buffer.byteLength, contentType: contentType.split(';', 1)[0].trim() || 'video/mp4' };
+  throw new Error('本地视频保存失败：' + (lastError instanceof Error ? lastError.message : '未知错误'), { cause: lastError });
 }
 
-export function getLegacyVideoStoragePath() {
-  return path.resolve(path.join(process.cwd(), '..', 'video_generation_records'));
+export function getLegacyVideoStoragePath(cwd = process.cwd()) {
+  return path.resolve(cwd, '..', 'video_generation_records');
 }
 
 /** 主目录优先，其后是历史运行目录与注册表目录，用于继续读取迁移前生成的视频。 */
-export function getVideoStorageRoots(configuredPath?: string) {
-  const primary = path.resolve(configuredPath?.trim() || configuredRoot());
+export function getVideoStorageRoots(configuredPath?: string, cwd = process.cwd()) {
+  const primary = path.resolve(cwd, configuredPath?.trim() || configuredRoot(cwd));
   const roots = [primary];
-  const candidates = [getLegacyVideoStoragePath(), path.join(dataDir, 'videos'), ...knownMediaRoots('video')];
+  const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('video', cwd)];
+  const localData = resolveLocalDataDir(cwd);
+  const candidates = [
+    ...legacySharedRoot,
+    ...legacyCheckoutMediaDirectories('video', cwd),
+    dataProfileMediaDirectory('video', cwd),
+    getLegacyVideoStoragePath(cwd),
+    path.join(localData, 'videos'),
+    ...knownMediaRoots('video', cwd),
+  ];
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
     if (!roots.includes(resolved)) roots.push(resolved);
@@ -197,8 +223,8 @@ export function resolveStoredVideoFile(root: string, name: string) {
 }
 
 /** 主目录找不到时回退到历史目录，命中即返回真实文件；都没有则返回主目录候选。 */
-export function resolveStoredVideoFileWithFallback(root: string, name: string) {
-  const candidates = getVideoStorageRoots(root)
+export function resolveStoredVideoFileWithFallback(root: string, name: string, cwd = process.cwd()) {
+  const candidates = getVideoStorageRoots(root, cwd)
     .map((candidate) => resolveStoredVideoFile(candidate, name))
     .filter(Boolean) as string[];
   for (const candidate of candidates) if (existsSync(candidate)) return candidate;

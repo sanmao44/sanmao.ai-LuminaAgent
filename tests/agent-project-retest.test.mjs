@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
+import { expireAgentRunLease } from './agent-run-restart-fixture.mjs';
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'sanmao-project-retest-')));
 const previous = process.env.SANMAO_DATA_DIR;
@@ -84,6 +85,7 @@ for (const mode of ['success', 'changed', 'changed-script', 'revoked', 'drift-du
       if (mode === 'steered') assert.ok((await original.steerAgentAssistantRun(owner, runId, 'new', 'more work')).ok);
       if (mode === 'later-read') await checkpoint('read', 'after_tool', 'completed', 'read_file');
       if (mode === 'unfinished') await checkpoint('new', 'before_tool', 'unknown');
+      await expireAgentRunLease(join(root, 'data'), runId);
       const interrupted = await restored.readAgentAssistantRun(owner, runId);
       assert.equal(interrupted.run.state, 'interrupted');
       assert.doesNotMatch(JSON.stringify(interrupted), /projectSha256|scriptSha256|repairOutputDigest|repairCallId|"projectRetest"/);

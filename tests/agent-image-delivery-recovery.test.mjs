@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
+import { expireAgentRunLease } from './agent-run-restart-fixture.mjs';
 
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-image-recovery-'));
 process.env.SANMAO_DATA_DIR = dataDir;
@@ -52,6 +53,8 @@ async function until(read, runId, predicate) {
 async function withSavedInterruptedRun(runId, verify) {
   let unblock;
   const blocked = new Promise((resolve) => { unblock = resolve; });
+  let markInvocationFinished;
+  const invocationFinished = new Promise((resolve) => { markInvocationFinished = resolve; });
   let submissions = 0;
   let captured;
   await primary.startAgentAssistantRun(request(true), runId, owner, async (_input, control) => {
@@ -80,11 +83,16 @@ async function withSavedInterruptedRun(runId, verify) {
       completedToolCall: true, savedImageDelivery: captured,
       checkpoint: { ...checkpoint, phase: 'after_tool', outcome: 'completed', replay: 'safe', outputDigest: captured.sha256 },
     });
-    await blocked;
-    return { kind: 'json', body: { ok: false, message: 'stale old execution must not overwrite the resumed result' } };
+    try {
+      await blocked;
+      return { kind: 'json', body: { ok: false, message: 'stale old execution must not overwrite the resumed result' } };
+    } finally {
+      markInvocationFinished();
+    }
   });
   try {
     await until(primary.readAgentAssistantRun, runId, (state) => state?.run.checkpoint?.phase === 'after_tool');
+    await expireAgentRunLease(dataDir, runId);
     const restarted = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
     const interrupted = await restarted.readAgentAssistantRun(owner, runId);
     assert.equal(interrupted.run.state, 'interrupted');
@@ -99,7 +107,10 @@ async function withSavedInterruptedRun(runId, verify) {
     await verify(restarted, captured);
     assert.equal(submissions, 1);
   } finally {
+    await primary.controlAgentAssistantRun(owner, runId, 'cancel');
     unblock();
+    await invocationFinished;
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 
@@ -154,24 +165,34 @@ test('uncertain submission and safe-looking image checkpoint with no receipt bot
     const runId = `saved-image-no-receipt-${phase}-${outputDigest || 'missing'}`;
     let unblock;
     const blocked = new Promise((resolve) => { unblock = resolve; });
+    let markInvocationFinished;
+    const invocationFinished = new Promise((resolve) => { markInvocationFinished = resolve; });
     const after = phase === 'after_tool';
     await primary.startAgentAssistantRun(request(), runId, owner, async (_input, control) => {
-      await control.checkpoint({ completedToolCall: after, checkpoint: {
-        toolName: 'image_generate', phase, outcome: after ? 'completed' : 'unknown', replay: after ? 'safe' : 'manual',
-        ...(outputDigest ? { outputDigest } : {}),
-      } });
-      await blocked;
-      return { kind: 'json', body: { ok: false } };
+      try {
+        await control.checkpoint({ completedToolCall: after, checkpoint: {
+          toolName: 'image_generate', phase, outcome: after ? 'completed' : 'unknown', replay: after ? 'safe' : 'manual',
+          ...(outputDigest ? { outputDigest } : {}),
+        } });
+        await blocked;
+        return { kind: 'json', body: { ok: false } };
+      } finally {
+        markInvocationFinished();
+      }
     });
     try {
       await until(primary.readAgentAssistantRun, runId, (state) => state?.run.checkpoint?.phase === phase);
+      await expireAgentRunLease(dataDir, runId);
       const runs = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
       const interrupted = await runs.readAgentAssistantRun(owner, runId);
       assert.equal(interrupted.run.recovery, 'needs_review');
       assert.equal(canControlAssistantRun(interrupted.run, 'resume_interrupted'), false);
       assert.equal((await runs.resumeInterruptedAgentAssistantRun(owner, runId, noModel, noModel)).status, 409);
     } finally {
+      await primary.controlAgentAssistantRun(owner, runId, 'cancel');
       unblock();
+      await invocationFinished;
+      await new Promise((resolve) => setImmediate(resolve));
     }
   }
 });

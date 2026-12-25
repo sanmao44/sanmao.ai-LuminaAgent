@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,10 +9,12 @@ const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-run
 const previousDataDir = process.env.SANMAO_DATA_DIR;
 process.env.SANMAO_DATA_DIR = dataDir;
 const requireTs = createTsRequire(process.cwd());
-const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun } = requireTs('./apps/api/agent-assistant-runs');
+const { startAgentAssistantRun, readAgentAssistantRun, controlAgentAssistantRun, submitAgentAssistantRunGuidance, steerAgentAssistantRun,
+  resumeInterruptedAgentAssistantRun, reconcileInterruptedAgentAssistantRuns } = requireTs('./apps/api/agent-assistant-runs');
 const { runAgentOfficePdfExport } = requireTs('./apps/api/agent-office-pdf');
 const { applicationJson, publicModelInputError } = requireTs('./apps/api/agent-application-contract');
 const { createAgentStream } = requireTs('./apps/api/agent-stream');
+const { SAFE_TRANSIENT_MODEL_REJECTION } = requireTs('./packages/contracts/model');
 const { beginAgentRun, reportAgentProgress } = requireTs('./lib/agent/progress');
 const owner = 'local-desktop-session';
 
@@ -34,10 +36,28 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function createRestartedRunStore() {
+async function createRestartedRunStore({ expireLease = true, runIds } = {}) {
   const restartDataDir = await mkdtemp(path.join(os.tmpdir(), 'sanmao-agent-assistant-restart-'));
   try {
-    await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), path.join(restartDataDir, 'agent-assistant-runs.json'));
+    const restartedStorePath = path.join(restartDataDir, 'agent-assistant-runs.json');
+    if (runIds) {
+      const sourceRecords = JSON.parse(await readFile(path.join(dataDir, 'agent-assistant-runs.json'), 'utf8'));
+      const selectedRecords = sourceRecords.filter((record) => runIds.includes(record.runId));
+      assert.equal(selectedRecords.length, runIds.length, 'expected every requested run to exist in the source store');
+      await writeFile(restartedStorePath, `${JSON.stringify(selectedRecords, null, 2)}\n`);
+    } else {
+      await copyFile(path.join(dataDir, 'agent-assistant-runs.json'), restartedStorePath);
+    }
+    if (expireLease) {
+      const records = JSON.parse(await readFile(restartedStorePath, 'utf8'));
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      for (const record of records) {
+        if (['running', 'pausing', 'paused', 'waiting_for_input', 'cancelling'].includes(record.state)) {
+          record.leaseExpiresAt = expiredAt;
+        }
+      }
+      await writeFile(restartedStorePath, `${JSON.stringify(records, null, 2)}\n`);
+    }
     const previous = process.env.SANMAO_DATA_DIR;
     process.env.SANMAO_DATA_DIR = restartDataDir;
     let isolated;
@@ -52,6 +72,16 @@ async function createRestartedRunStore() {
     throw error;
   }
 }
+
+async function expirePersistedRunLease(runId) {
+  const storePath = path.join(dataDir, 'agent-assistant-runs.json');
+  const records = JSON.parse(await readFile(storePath, 'utf8'));
+  const record = records.find((item) => item.runId === runId);
+  assert.ok(record, `expected persisted run ${runId}`);
+  record.leaseExpiresAt = new Date(Date.now() - 60_000).toISOString();
+  await writeFile(storePath, `${JSON.stringify(records, null, 2)}\n`);
+}
+
 async function removeTestDataDirAfterLateWrites() {
   let quietAbsenceChecks = 0;
   for (let attempt = 0; attempt < 20 && quietAbsenceChecks < 4; attempt += 1) {
@@ -150,6 +180,49 @@ test('managed chat keeps recorded execution steps with the terminal reply', asyn
   ]);
   assert.deepEqual((await createTsRequire(process.cwd())('./apps/api/agent-assistant-runs').readAgentAssistantRun(owner, runId)).result, settled.result);
   assert.doesNotMatch(JSON.stringify(settled), /private provider body/);
+});
+
+test('managed run exposes its bounded saved plan during execution and after restart', async () => {
+  const runId = 'managed-plan-projection';
+  const ready = deferred();
+  const hold = deferred();
+  const { createAgentExecutionPlan } = requireTs('./packages/agent-core/execution-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '修复项目并运行测试',
+    acceptanceCriteria: ['测试通过'],
+    route: 'filesystem',
+    deliverable: 'TEXT',
+    mode: 'execute',
+  });
+  plan.steps[0] = { ...plan.steps[0], lastFailure: 'private error body', lastToolName: 'internal_tool_name' };
+  plan.budget.maxCostUsd = 50;
+
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ executionContext: { plan } });
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: 'Done' });
+  });
+  await ready.promise;
+  try {
+    const active = await readAgentAssistantRun(owner, runId);
+    assert.equal(active.run.executionPlan.objective, plan.objective);
+    assert.equal(active.run.executionPlan.steps[0].label, plan.steps[0].label);
+    assert.equal('budget' in active.run.executionPlan, false);
+    assert.doesNotMatch(JSON.stringify(active.run.executionPlan), /private error body|internal_tool_name/u);
+
+    const restarted = await createRestartedRunStore();
+    try {
+      const recovered = await restarted.isolated.readAgentAssistantRun(owner, runId);
+      assert.equal(recovered.run.executionPlan.revision, plan.revision);
+      assert.equal(recovered.run.executionPlan.acceptanceCriteria[0], '测试通过');
+    } finally {
+      await restarted.cleanup();
+    }
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+  }
 });
 
 test('steering joins the original run once at its next model call, with owner and terminal guards', async () => {
@@ -381,6 +454,7 @@ test('managed assistant run persists a redacted tool checkpoint and exposes reco
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.equal(checkpointed, true, 'after_tool checkpoint was not durably observed before restart simulation');
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
@@ -437,6 +511,69 @@ test('waiting-for-input guidance continues the same run once and rejects stale o
   const foreign = await submitAgentAssistantRunGuidance('other-session', runId, questionId, '越权');
   assert.equal(foreign.ok, false);
   assert.equal(foreign.status, 404);
+});
+
+test('managed clarification settles its visible progress as waiting for user input', async () => {
+  const runId = 'assistant-waiting-progress-17';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '检查项目' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      await beginAgentRun(runId);
+      await reportAgentProgress(runId, { stage: 'tool', message: '正在读取项目文件…' });
+      return applicationJson({ ok: true, needsInput: true, message: '请提供项目目录。' });
+    },
+  );
+
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  assert.deepEqual(waiting.result.progressSteps.slice(-1), [
+    { stage: 'tool', message: '正在读取项目文件…', status: 'waiting' },
+  ]);
+});
+
+test('plan clarification keeps its saved proposal and explicit confirmation continues in work mode', async () => {
+  const receivedBodies = [];
+  const runId = 'assistant-plan-confirm-10';
+  const clarification = { version: 1, state: 'clarifying', revision: 1, objective: '修复上传失败并验证', summary: '先确认验收范围。', assumptions: [],
+    questions: [{ id: 'checks', prompt: '是否需要运行项目检查？', recommendedOptionId: 'yes', options: [
+      { id: 'yes', label: '修复并运行检查', details: '完成后核对结果', recommended: true },
+      { id: 'edit-only', label: '只修改文件', details: '不运行验证', recommended: false },
+    ] }], steps: [], acceptanceCriteria: [], risks: [] };
+  const ready = { version: 1, state: 'ready', revision: 2, objective: '修复上传失败并运行项目检查', summary: '按确认范围修复并验证。', assumptions: [],
+    questions: [], steps: [{ id: 'inspect', title: '定位上传失败原因', details: '检查上传路径和真实错误', outputs: ['根因'] },
+      { id: 'repair', title: '修复并验证', details: '完成修改后运行项目检查', outputs: ['通过的检查结果'] }], acceptanceCriteria: ['上传路径成功', '项目检查通过'], risks: [] };
+  let invocations = 0;
+  await startAgentAssistantRun(
+    { body: { interactionMode: 'plan', interactionModeProvenance: 'composer', intentText: '修复上传失败', messages: [{ role: 'user', content: '修复上传失败' }] }, signal: new AbortController().signal },
+    runId, owner, async (input) => {
+      invocations += 1;
+      receivedBodies.push(input.body);
+      if (invocations === 1) return { kind: 'json', body: { ok: true, needsInput: true, message: '请确认验收范围。', inputRequest: { prompt: '是否需要运行项目检查？', planProposal: clarification } } };
+      if (invocations === 2) return { kind: 'json', body: { ok: true, needsInput: true, message: '计划已整理。', inputRequest: { prompt: '计划已整理。', planProposal: ready } } };
+      return { kind: 'json', body: { ok: true, message: '已按确认计划完成并验证。', deliverable: 'TEXT' } };
+    },
+  );
+  const firstWait = await waitForRun(runId, 'waiting_for_input');
+  const firstQuestion = firstWait.run.inputRequest.questionId;
+  assert.equal(firstWait.run.inputRequest.kind, 'plan_clarification');
+  assert.equal(firstWait.run.inputRequest.planProposal.objective, clarification.objective);
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, firstQuestion, '选择方案：修复并运行检查')).ok, true);
+  const readyWait = await waitForRun(runId, 'waiting_for_input');
+  assert.equal(readyWait.run.inputRequest.kind, 'plan_confirmation');
+  assert.equal(receivedBodies[1].interactionMode, 'plan');
+  assert.match(receivedBodies[1].messages.at(-2).content, /计划讨论中的当前版本（服务端保存）/u);
+  assert.ok(receivedBodies[1].messages.at(-2).content.includes(clarification.objective));
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, readyWait.run.inputRequest.questionId, '确认计划并开始执行')).ok, true);
+  await waitForRun(runId, 'succeeded');
+  assert.equal(invocations, 3);
+  assert.equal(receivedBodies[2].interactionMode, 'work');
+  assert.equal(receivedBodies[2].interactionModeProvenance, 'plan-confirmed');
+  assert.match(receivedBodies[2].intentText, /用户已确认按以下服务端保存的计划执行（revision 2）/u);
+  assert.ok(receivedBodies[2].intentText.includes(JSON.stringify(ready)));
+  assert.ok(receivedBodies[2].messages.at(-2).content.includes(ready.objective));
+  assert.ok(receivedBodies[2].messages.at(-2).content.includes('定位上传失败原因'));
+  assert.equal(receivedBodies[2].messages.at(-1).content, '确认计划并开始执行');
 });
 
 test('guidance keeps the original intent and attachments while rotating question IDs', async () => {
@@ -601,10 +738,12 @@ test('a non-live process marks active runs interrupted and removes pending quest
   );
   const waiting = await waitForRun(runId, 'waiting_for_input');
   assert.equal(typeof waiting.run.inputRequest?.questionId, 'string');
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
-  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  assert.equal(interrupted.run.state, 'interrupted');
-  assert.equal('inputRequest' in interrupted.run, false);
+  const { isolated, cleanup } = await createRestartedRunStore();
+  try {
+    const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal('inputRequest' in interrupted.run, false);
+  } finally { await cleanup(); }
 });
 
 test('a waiting text-only run accepts its answer after a process restart without replaying a tool', async () => {
@@ -626,49 +765,51 @@ test('a waiting text-only run accepts its answer after a process restart without
 
   const waiting = await waitForRun(runId, 'waiting_for_input');
   const questionId = waiting.run.inputRequest.questionId;
-  const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
-  const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  assert.equal(interrupted.run.state, 'interrupted');
-  assert.equal(interrupted.run.recovery, 'safe_to_continue');
-  assert.equal(interrupted.run.resumeCapability, 'text_only');
-  assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
-  assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
-  assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
-  assert.equal(interrupted.run.checkpoint?.replay, 'safe');
-  assert.equal('inputRequest' in interrupted.run, false);
+  const { isolated: isolatedRuns, cleanup } = await createRestartedRunStore();
+  try {
+    const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal(interrupted.run.recovery, 'safe_to_continue');
+    assert.equal(interrupted.run.resumeCapability, 'text_only');
+    assert.equal('contextCompaction' in interrupted, false, 'private summary is not exposed in the public run reply');
+    assert.equal(interrupted.run.checkpoint?.phase, 'waiting');
+    assert.equal(interrupted.run.checkpoint?.outcome, 'deferred');
+    assert.equal(interrupted.run.checkpoint?.replay, 'safe');
+    assert.equal('inputRequest' in interrupted.run, false);
 
-  const auto = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, () => assert.fail('automatic text replay'),
-    undefined, undefined, () => assert.fail('no job'), 'auto_job_only');
-  assert.equal(auto.status, 409);
-  const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
-    owner,
-    runId,
-    questionId,
-    '目录是 C:/projects/sanmao',
-    async (input, execution) => {
-      invocations += 1;
-      resumedInput = input.body;
-      return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
-    },
-  );
-  assert.equal(accepted.ok, true, JSON.stringify(accepted));
-  assert.equal(accepted.reply.run.state, 'running');
+    const auto = await isolatedRuns.resumeInterruptedAgentAssistantRun(owner, runId, () => assert.fail('automatic text replay'),
+      undefined, undefined, () => assert.fail('no job'), 'auto_job_only');
+    assert.equal(auto.status, 409);
+    const accepted = await isolatedRuns.submitAgentAssistantRunGuidance(
+      owner,
+      runId,
+      questionId,
+      '目录是 C:/projects/sanmao',
+      async (input) => {
+        invocations += 1;
+        resumedInput = input.body;
+        return { kind: 'json', body: { ok: true, message: '已检查目录。' } };
+      },
+    );
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    assert.equal(accepted.reply.run.state, 'running');
 
-  const deadline = Date.now() + 3_000;
-  let completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  while (completed?.run?.state !== 'succeeded' && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
-  }
-  assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
-  assert.equal(invocations, 2);
-  assert.deepEqual(resumedInput.messages.slice(-2), [
-    { role: 'assistant', content: '请补充要检查的目录。' },
-    { role: 'user', content: '目录是 C:/projects/sanmao' },
-  ]);
-  assert.equal(resumedInput.agentRecovery.resumed, true);
-  assert.equal(resumedInput.agentRecovery.checkpoint.phase, 'waiting');
-  assert.match(resumedInput.agentRecovery.instruction, /最后一条用户消息/);
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolatedRuns.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
+    assert.equal(invocations, 2);
+    assert.deepEqual(resumedInput.messages.slice(-2), [
+      { role: 'assistant', content: '请补充要检查的目录。' },
+      { role: 'user', content: '目录是 C:/projects/sanmao' },
+    ]);
+    assert.equal(resumedInput.agentRecovery.resumed, true);
+    assert.equal(resumedInput.agentRecovery.checkpoint.phase, 'waiting');
+    assert.match(resumedInput.agentRecovery.instruction, /最后一条用户消息/);
+  } finally { await cleanup(); }
 });
 
 test('a text-only interrupted run can be explicitly resumed once from its redacted snapshot', async () => {
@@ -700,6 +841,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
   );
   await checkpointed.promise;
 
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.state, 'interrupted');
@@ -755,6 +897,7 @@ test('a text-only interrupted run can be explicitly resumed once from its redact
 });
 
 test('an interrupted run with attachments is classified as non-resumable', async () => {
+  const checkpointed = deferred();
   const hold = deferred();
   const runId = 'assistant-interrupted-attachment-17';
   await startAgentAssistantRun(
@@ -766,10 +909,13 @@ test('an interrupted run with attachments is classified as non-resumable', async
         phase: 'after_tool', toolCallId: 'image-1', toolName: 'image_edit',
         outcome: 'completed', replay: 'safe',
       }, completedToolCall: true });
+      checkpointed.resolve();
       await hold.promise;
       return { kind: 'json', body: { ok: true } };
     },
   );
+  await checkpointed.promise;
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.recovery, 'cannot_resume');
@@ -799,6 +945,7 @@ test('an interrupted checkpoint with an unknown replay outcome requires review',
     },
   );
   await checkpointed.promise;
+  await expirePersistedRunLease(runId);
   const isolatedRuns = createTsRequire(process.cwd())('./apps/api/agent-assistant-runs');
   const interrupted = await isolatedRuns.readAgentAssistantRun(owner, runId);
   assert.equal(interrupted.run.recovery, 'needs_review');
@@ -926,6 +1073,19 @@ test('managed stream input guidance is resolved from its known code without copy
   assert.doesNotMatch(JSON.stringify(failed), /private diagnostic/);
 });
 
+test('managed stream reports the known public image-relay failure without exposing adapter details', async () => {
+  const runId = 'assistant-stream-media-relay-unavailable';
+  const errorEvent = { type: 'error', errorCode: 'media_input_unavailable', message: 'private relay diagnostic' };
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => ({
+    kind: 'stream',
+    body: new Response(`data: ${JSON.stringify(errorEvent)}\n\n`).body,
+  }));
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.run.error, '本地图片尚未发送给模型：当前没有可用的公网图片中转。请稍后重试，或在高级设置中配置公网媒体地址。');
+  assert.equal(failed.result.errorCode, 'media_input_unavailable');
+  assert.doesNotMatch(JSON.stringify(failed), /private relay diagnostic/);
+});
+
 test('unknown model stream failures remain generic in managed run history', async () => {
   const runId = 'assistant-stream-unknown-input';
   await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => ({
@@ -941,6 +1101,68 @@ test('unknown model stream failures remain generic in managed run history', asyn
   const failed = await waitForRun(runId, 'failed');
   assert.equal(failed.run.error, '助手执行失败，请检查模型或工具连接后重试。');
   assert.doesNotMatch(JSON.stringify(failed), /private unknown stream diagnostic|unrecognized_input/);
+});
+
+test('managed runs preserve safe transient recovery through JSON and SSE and do not replay completed work', async () => {
+  for (const transport of ['json', 'sse']) {
+    const runId = `assistant-safe-transient-${transport}`;
+    const safeFailure = Object.assign(new Error('provider temporarily rejected the follow-up request'), {
+      providerFailureKind: 'http',
+      providerStatus: 429,
+      providerPossiblyAccepted: false,
+      providerRetryAfterMs: 60_000,
+    });
+    let invocations = 0;
+    await startAgentAssistantRun({
+      body: {
+        interactionMode: 'work',
+        projectDirectory: '/workspace/recovery-fixture',
+        messages: [{ role: 'user', content: '读取文件，整理结果并验证。' }],
+      },
+      signal: new AbortController().signal,
+    }, runId, owner, async (_input, execution) => {
+      invocations += 1;
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: `${runId}:read`,
+        toolName: 'project_files_read',
+        inputDigest: 'a'.repeat(64),
+        outputDigest: 'b'.repeat(64),
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      if (transport === 'json') return {
+        kind: 'json',
+        status: 502,
+        body: {
+          error: '模型续轮遇到临时故障。',
+          errorCode: SAFE_TRANSIENT_MODEL_REJECTION,
+          retryable: true,
+          retryAfterMs: 60_000,
+        },
+      };
+      return {
+        kind: 'stream',
+        body: createAgentStream(async () => { throw safeFailure; }, {
+          images: [], files: [], generations: [], model: 'fixture', deliverable: 'TEXT',
+        }, execution.signal),
+      };
+    });
+
+    try {
+      const interrupted = await waitForRun(runId, 'interrupted');
+      assert.equal(interrupted.run.recovery, 'safe_to_continue', transport);
+      assert.equal(interrupted.run.automaticRecoveryPending, true, transport);
+      assert.equal('continuationRecovery' in interrupted.run, false, 'private retry scheduling details stay server-side');
+      assert.match(interrupted.run.error, /已确认的临时故障/u, transport);
+      assert.equal(interrupted.run.completedToolCalls, 1, transport);
+      assert.equal(invocations, 1, `${transport} must not replay the completed tool call`);
+    } finally {
+      const latest = await readAgentAssistantRun(owner, runId);
+      if (latest?.run?.state === 'interrupted') await controlAgentAssistantRun(owner, runId, 'cancel');
+    }
+    assert.equal((await readAgentAssistantRun(owner, runId)).run.state, 'cancelled', transport);
+  }
 });
 
 test('managed command receipts show the running process and preserve a real failure across reload', async () => {
@@ -973,7 +1195,153 @@ test('managed command receipts show the running process and preserve a real fail
   assert.deepEqual((await reloaded.readAgentAssistantRun(owner, runId)).commandSteps, [failedStep]);
 });
 
-test('missing LibreOffice settles as failed with the Office install hint in the chat-facing status', async () => {
+test('managed command output is durably checkpointed while a process is still running', async () => {
+  const runId = 'assistant-command-live-output-checkpoint';
+  const started = deferred();
+  const finish = deferred();
+  const initial = { id: runId + ':script', label: 'Project test', executable: 'npm', args: ['run', 'test'],
+    directory: '/fixture', state: 'running', stdout: '', stderr: '', exitCode: null, durationMs: 0, outputTruncated: false };
+  let cleanupRestart;
+  let recordCommandStep;
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    recordCommandStep = execution.recordCommandStep;
+    recordCommandStep(initial);
+    started.resolve();
+    await finish.promise;
+    recordCommandStep({ ...initial, state: 'failed', stdout: 'test failed after restart', exitCode: 7, durationMs: 1_500 });
+    return { kind: 'json', body: { ok: false, message: 'Exit code 7' } };
+  });
+  await started.promise;
+  try {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const output = { ...initial, stdout: 'partial stdout captured before restart\n', stderr: 'warning captured before restart\n', durationMs: 1_000 };
+    recordCommandStep(output);
+    await new Promise(resolve => setTimeout(resolve, 1_250));
+    const { isolated, cleanup } = await createRestartedRunStore();
+    cleanupRestart = cleanup;
+    const recovered = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(recovered.run.state, 'interrupted');
+    assert.equal(recovered.commandSteps[0].stdout, output.stdout);
+    assert.equal(recovered.commandSteps[0].stderr, output.stderr);
+  } finally {
+    finish.resolve();
+    if (cleanupRestart) await cleanupRestart();
+  }
+  const failed = await waitForRun(runId, 'failed');
+  assert.equal(failed.commandSteps[0].stdout, 'test failed after restart');
+});
+
+test('a fresh run lease prevents another service instance from interrupting or replaying a live run', async () => {
+  const runId = 'assistant-cross-instance-live-lease';
+  const started = deferred();
+  const finish = deferred();
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async () => {
+    started.resolve();
+    await finish.promise;
+    return applicationJson({ ok: true, message: 'completed' });
+  });
+  await started.promise;
+
+  const { isolated, cleanup } = await createRestartedRunStore({ expireLease: false });
+  try {
+    const active = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(active.run.state, 'running');
+    assert.equal(active.run.recovery, undefined);
+    const resume = await isolated.resumeInterruptedAgentAssistantRun(owner, runId, () => {
+      assert.fail('a second service must not replay a task that still has a live lease');
+    });
+    assert.equal(resume.ok, false);
+    assert.equal(resume.status, 409);
+  } finally {
+    finish.resolve();
+    await cleanup();
+  }
+  await waitForRun(runId, 'succeeded');
+});
+
+test('a clarification wait renews its owner lease until that process resumes it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const runId = 'assistant-clarification-live-lease';
+  let invocations = 0;
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '请处理项目' }] }, signal: new AbortController().signal },
+    runId, owner, async () => {
+      invocations += 1;
+      return invocations === 1
+        ? { kind: 'json', body: { needsInput: true, message: '请补充项目目录。' } }
+        : applicationJson({ ok: true, message: '已完成。' });
+    });
+
+  let waiting;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    waiting = await readAgentAssistantRun(owner, runId);
+    if (waiting?.run?.state === 'waiting_for_input') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(waiting?.run?.state, 'waiting_for_input');
+  const questionId = waiting.run.inputRequest.questionId;
+  await new Promise((resolve) => setImmediate(resolve));
+
+  t.mock.timers.tick(75_000);
+  let savedRecord;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const records = JSON.parse(await readFile(path.join(dataDir, 'agent-assistant-runs.json'), 'utf8'));
+    savedRecord = records.find((record) => record.runId === runId);
+    if (Date.parse(savedRecord?.leaseExpiresAt || '') > Date.now()) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(Date.parse(savedRecord?.leaseExpiresAt || '') > Date.now(), 'heartbeat should renew a waiting task beyond its original lease');
+
+  const { isolated, cleanup } = await createRestartedRunStore({ expireLease: false });
+  try {
+    const observed = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(observed.run.state, 'waiting_for_input');
+  } finally { await cleanup(); }
+
+  const accepted = await submitAgentAssistantRunGuidance(owner, runId, questionId, '目录是 C:/projects/sanmao');
+  assert.equal(accepted.ok, true);
+  let completed;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    completed = await readAgentAssistantRun(owner, runId);
+    if (completed?.run?.state === 'succeeded') break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(completed?.run?.state, 'succeeded', JSON.stringify(completed));
+  assert.equal(invocations, 2);
+});
+
+test('managed file write receipts preserve relative paths and reject absolute paths', async () => {
+  const runId = 'assistant-file-write-receipt';
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    execution.recordCommandStep({
+      id: `${runId}:write`, kind: 'tool', label: 'MCP 调用', toolName: 'write_file', state: 'succeeded', durationMs: 8,
+      filesystemWrite: {
+        operation: 'write_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', path: 'src/index.ts', rootLabel: '项目目录' }],
+        verification: 'tool_reported_success',
+        diff: '--- /private/user/project/src/index.ts\n+++ /private/user/project/src/index.ts\n@@ -1 +1 @@\n-old\n+new',
+      },
+    });
+    execution.recordCommandStep({
+      id: `${runId}:invalid`, kind: 'tool', label: 'MCP 调用', toolName: 'write_file', state: 'succeeded', durationMs: 2,
+      filesystemWrite: {
+        operation: 'write_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', path: '/private/user/secrets.txt', rootLabel: '项目目录' }],
+        verification: 'tool_reported_success',
+      },
+    });
+    return { kind: 'json', body: { ok: true, message: 'done' } };
+  });
+  const succeeded = await waitForRun(runId, 'succeeded');
+  assert.equal(succeeded.commandSteps.length, 2);
+  assert.deepEqual(succeeded.commandSteps[0].filesystemWrite.paths, [
+    { role: 'target', path: 'src/index.ts', rootLabel: '项目目录' },
+  ]);
+  assert.match(succeeded.commandSteps[0].filesystemWrite.diff, /^--- 项目目录\/src\/index\.ts/mu);
+  assert.doesNotMatch(succeeded.commandSteps[0].filesystemWrite.diff, /\/private\/user/u);
+  assert.equal('filesystemWrite' in succeeded.commandSteps[1], false);
+});
+
+test('missing LibreOffice settles as failed with automatic preparation guidance in chat-facing status', async () => {
   const runId = 'assistant-office-engine-missing';
   const artifactId = '716b1af5-20fd-4bdb-a2b2-407439662af1';
   await startAgentAssistantRun(
@@ -992,8 +1360,8 @@ test('missing LibreOffice settles as failed with the Office install hint in the 
     }),
   );
   const failed = await waitForRun(runId, 'failed');
-  assert.match(failed.run.error, /运行 SANMAO.AI 的电脑未找到 LibreOffice/);
-  assert.match(failed.run.error, /SANMAO_LIBREOFFICE_PATH/);
+  assert.match(failed.run.error, /自动准备本机 PDF 转换组件/);
+  assert.match(failed.run.error, /无需手动下载或配置/);
   assert.equal(failed.result.error, failed.run.error);
   assert.equal(failed.result.errorCode, 'CAPABILITY_MISSING');
   assert.deepEqual(failed.result.files, []);
@@ -1436,6 +1804,7 @@ test('a new tool attempt retires the previous summary and a restart shows it onl
     assert.equal(run.recovery, 'needs_review');
     assert.equal(run.checkpoint.sequence, 2);
     assert.equal(run.verificationSummary.checkpointSequence, 1);
+    assert.equal(run.verificationSummaryHistorical, true);
     assert.deepEqual(run.verificationSummary.passed, ['test']);
   } finally {
     await restarted.cleanup();
@@ -1507,6 +1876,196 @@ test('external job proof survives interruption before settlement, invalidates on
       await waitForRun(id, 'succeeded');
       await cleanup();
     }
+  }
+});
+
+test('host restart automatically continues one bounded text task after a confirmed safe read', async () => {
+  const runId = 'assistant-background-reconcile-safe-read';
+  const ready = deferred();
+  const hold = deferred();
+  await startAgentAssistantRun({
+    body: {
+      interactionMode: 'work',
+      messages: [{ role: 'user', content: '检查项目并修复问题' }],
+    },
+  }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool',
+      toolCallId: 'read-project',
+      toolName: 'project_files_read',
+      outcome: 'completed',
+      replay: 'safe',
+      outputDigest: 'a'.repeat(64),
+    } });
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: '原进程继续完成' });
+  });
+  await ready.promise;
+
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  let resumedInvocations = 0;
+  try {
+    const reconciled = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async (input, execution) => {
+      resumedInvocations += 1;
+      assert.equal(input.body.agentRecovery?.resumed, true);
+      assert.equal(input.body.agentRecovery?.completedToolCalls, 1);
+      assert.equal(input.body.interactionMode, 'work');
+      await execution.checkpoint({ completedToolCall: true, checkpoint: {
+        phase: 'after_tool',
+        toolCallId: 'read-project-again',
+        toolName: 'project_files_read',
+        outcome: 'completed',
+        replay: 'safe',
+      } });
+      return applicationJson({ ok: true, message: '已自动续跑并完成核验' });
+    });
+
+    assert.deepEqual(reconciled, { considered: 1, interrupted: 1, resumed: 1, skipped: 0, failed: 0 });
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolated.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed.run.state, 'succeeded');
+    assert.equal(completed.result.message, '已自动续跑并完成核验');
+    assert.equal(resumedInvocations, 1);
+
+    const secondPass = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+      resumedInvocations += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.equal(secondPass.resumed, 0);
+    assert.equal(resumedInvocations, 1);
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+    await cleanup();
+  }
+});
+
+test('automatic model continuation refuses write and unknown tool checkpoints', async () => {
+  for (const phase of ['write', 'unknown']) {
+    const runId = 'assistant-background-reconcile-refuse-' + phase;
+    const ready = deferred();
+    const hold = deferred();
+    await startAgentAssistantRun({
+      body: { interactionMode: 'work', messages: [{ role: 'user', content: '完成代码任务' }] },
+    }, runId, owner, async (_input, execution) => {
+      if (phase === 'write') {
+        await execution.checkpoint({ completedToolCall: true, checkpoint: {
+          phase: 'after_tool',
+          toolCallId: 'write-project',
+          toolName: 'project_files_write',
+          outcome: 'completed',
+          replay: 'manual',
+        } });
+      } else {
+        await execution.checkpoint({ checkpoint: {
+          phase: 'before_tool',
+          toolCallId: 'run-command',
+          toolName: 'project_terminal',
+          outcome: 'unknown',
+          replay: 'manual',
+        } });
+      }
+      ready.resolve();
+      await hold.promise;
+      return applicationJson({ ok: true, message: '原进程继续完成' });
+    });
+    await ready.promise;
+
+    const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+    let resumedInvocations = 0;
+    try {
+      const reconciled = await isolated.reconcileInterruptedAgentAssistantRuns(undefined, async () => {
+        resumedInvocations += 1;
+        return applicationJson({ ok: true });
+      });
+      assert.deepEqual(reconciled, { considered: 1, interrupted: 1, resumed: 0, skipped: 1, failed: 0 }, phase);
+      const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+      assert.equal(interrupted.run.state, 'interrupted');
+      assert.equal(interrupted.run.recovery, 'needs_review');
+      assert.equal(resumedInvocations, 0);
+    } finally {
+      hold.resolve();
+      await waitForRun(runId, 'succeeded');
+      await cleanup();
+    }
+  }
+});
+
+test('host restart reconciler resumes only a safe original-job lookup without a browser reattachment', async () => {
+  const runId = 'assistant-background-reconcile-safe-job';
+  const proof = { serverId: 'remote', reader: 'remote__get_task_status', serverConfigDigest: 'e'.repeat(64),
+    inputDigest: 'f'.repeat(64), kind: 'task', id: 'restart-job-1' };
+  const ready = deferred();
+  const hold = deferred();
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '完成并核验远端任务' }] } }, runId, owner, async (_input, execution) => {
+    await execution.checkpoint({ completedToolCall: true, checkpoint: {
+      phase: 'after_tool', toolCallId: 'submit-original', toolName: 'remote__submit', replay: 'manual', outcome: 'completed',
+    } });
+    await execution.saveMcpJob(proof, 'submit-original');
+    ready.resolve();
+    await hold.promise;
+    return applicationJson({ ok: true, message: '原任务已提交' });
+  });
+  await ready.promise;
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  let reads = 0;
+  try {
+    const result = await isolated.reconcileInterruptedAgentAssistantRuns(async (saved) => {
+      reads += 1;
+      assert.deepEqual(saved, proof);
+      return applicationJson({ ok: true, message: '原任务已核验完成' });
+    });
+    assert.deepEqual(result, { considered: 1, interrupted: 1, resumed: 1, skipped: 0, failed: 0 });
+
+    let completed;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      completed = await isolated.readAgentAssistantRun(owner, runId);
+      if (completed?.run?.state === 'succeeded') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(completed.run.state, 'succeeded');
+    assert.equal(completed.result.message, '原任务已核验完成');
+    assert.equal(completed.result.model, undefined);
+    assert.equal(reads, 1);
+
+    const secondPass = await isolated.reconcileInterruptedAgentAssistantRuns(async () => {
+      reads += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.equal(secondPass.resumed, 0);
+    assert.equal(reads, 1);
+  } finally {
+    hold.resolve();
+    await waitForRun(runId, 'succeeded');
+    await cleanup();
+  }
+});
+
+test('host restart marks waiting-for-user runs but never auto-resumes them', async () => {
+  const runId = 'assistant-background-reconcile-waiting';
+  await startAgentAssistantRun({ body: { messages: [{ role: 'user', content: '请继续执行' }] } }, runId, owner, async () =>
+    applicationJson({ ok: true, needsInput: true, prompt: '请先选择要处理的项目目录。' }));
+  await waitForRun(runId, 'waiting_for_input');
+  const { isolated, cleanup } = await createRestartedRunStore({ runIds: [runId] });
+  try {
+    let reads = 0;
+    const result = await isolated.reconcileInterruptedAgentAssistantRuns(async () => {
+      reads += 1;
+      return applicationJson({ ok: true });
+    });
+    assert.deepEqual(result, { considered: 1, interrupted: 1, resumed: 0, skipped: 1, failed: 0 });
+    const interrupted = await isolated.readAgentAssistantRun(owner, runId);
+    assert.equal(interrupted.run.state, 'interrupted');
+    assert.equal(interrupted.run.automaticResumeBlocked, true);
+    assert.ok(interrupted.run.recoveryInputRequest);
+    assert.equal(reads, 0);
+  } finally {
+    await cleanup();
   }
 });
 

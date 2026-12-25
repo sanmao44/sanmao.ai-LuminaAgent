@@ -28,7 +28,8 @@ test('project access is local, browser-bound, temporary and independently revoca
   const load = createTsRequire(process.cwd());
   const { addFilesystemRoot, readFilesystemRootEntries, removeFilesystemRoot } = load('./lib/mcp/filesystem-roots');
   const project = addFilesystemRoot(projectDir, { write: true })[0];
-  const { assistantRunOwner, handleAgentProjectAccessRequest, projectGrantForTurn } = load('./apps/api/agent-project-access-transport');
+  const { assistantRunOwner, browserBinding, handleAgentProjectAccessRequest, projectGrantForTurn } = load('./apps/api/agent-project-access-transport');
+  const { adminCookie } = load('./lib/auth');
   const { AGENT_PROJECT_GRANT_HEADER } = load('./packages/contracts/project-command');
   const origin = 'http://127.0.0.1:3210';
   const request = (method, { site = 'same-origin', cookie = 'browser=one', body, headers = {} } = {}) => new Request(origin + '/api/agent/project-access', {
@@ -63,8 +64,49 @@ test('project access is local, browser-bound, temporary and independently revoca
   assert.equal((await (await handleAgentProjectAccessRequest(request('GET'))).json()).available, false);
   process.env.SANMAO_LIFECYCLE = '1';
   process.env.SANMAO_NETWORK_MODE = 'lan';
-  assert.equal((await handleAgentProjectAccessRequest(request('POST', { body: { directory: project } }))).status, 403);
+  assert.equal((await handleAgentProjectAccessRequest(request('POST', { body: { directory: project } }))).status, 403,
+    'LAN mode without an admin cookie cannot bind local execution');
+  process.env.SANMAO_ADMIN_PASSWORD = 'fixture-lan-password';
+  const lanAdminCookie = adminCookie(new Request(origin + '/', { headers: { host: '127.0.0.1:3210' } })).split(';')[0];
+  const hostLanRequest = request('GET', { cookie: `browser=one; ${lanAdminCookie}` });
+  assert.ok(browserBinding(hostLanRequest), 'the authenticated host browser may use local execution in LAN mode');
+  assert.equal((await (await handleAgentProjectAccessRequest(hostLanRequest)).json()).available, true);
+  const remoteOrigin = 'http://192.0.2.18:3210';
+  const remoteLanRequest = new Request(remoteOrigin + '/api/agent/project-access', { headers: {
+    host: '192.0.2.18:3210', origin: remoteOrigin, 'sec-fetch-site': 'same-origin', cookie: lanAdminCookie,
+    'x-forwarded-for': '192.168.1.42',
+  } });
+  const remoteBinding = browserBinding(remoteLanRequest);
+  assert.ok(remoteBinding, 'an authenticated same-origin LAN browser can bind host execution');
+  assert.equal(remoteBinding.origin, remoteOrigin);
+  assert.equal((await (await handleAgentProjectAccessRequest(remoteLanRequest)).json()).available, true);
+  const remoteGrantResponse = await handleAgentProjectAccessRequest(new Request(remoteOrigin + '/api/agent/project-access', {
+    method: 'POST', headers: {
+      host: '192.0.2.18:3210', origin: remoteOrigin, 'sec-fetch-site': 'same-origin', cookie: lanAdminCookie,
+      'x-forwarded-for': '192.168.1.42', 'content-type': 'application/json',
+    }, body: JSON.stringify({ directory: project }),
+  }));
+  assert.equal(remoteGrantResponse.status, 200, 'a LAN admin can authorize a host project from another device');
+  const remoteGrant = await remoteGrantResponse.json();
+  const remoteGrantCookie = remoteGrantResponse.headers.get('set-cookie').split(';')[0];
+  const remoteTurn = new Request(remoteOrigin + '/api/agent', { method: 'POST', headers: {
+    host: '192.0.2.18:3210', origin: remoteOrigin, 'sec-fetch-site': 'same-origin',
+    cookie: `${lanAdminCookie}; ${remoteGrantCookie}`, [AGENT_PROJECT_GRANT_HEADER]: remoteGrant.grant.revision,
+    'x-forwarded-for': '192.168.1.42',
+  } });
+  const remoteProjectGrant = projectGrantForTurn(remoteTurn);
+  assert.ok(remoteProjectGrant, 'a LAN Agent request carries the same host project grant');
+  assert.deepEqual(await remoteProjectGrant(), remoteGrant.grant);
+  const crossSiteLanRequest = new Request(remoteOrigin + '/api/agent/project-access', { method: 'POST', headers: {
+    host: '192.0.2.18:3210', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site', cookie: lanAdminCookie,
+    'content-type': 'application/json',
+  }, body: JSON.stringify({ directory: project }),
+  });
+  assert.equal((await handleAgentProjectAccessRequest(crossSiteLanRequest)).status, 403);
+  assert.equal(browserBinding(request('GET', { cookie: `browser=one; ${lanAdminCookie}`, headers: { 'x-forwarded-for': '192.0.2.18' } })), null,
+    'forwarded remote clients cannot spoof a loopback host');
   process.env.SANMAO_NETWORK_MODE = 'local';
+  process.env.SANMAO_ADMIN_PASSWORD = '';
 
   const first = await grant();
   assert.equal(assistantRunOwner(request('GET', { cookie: first.cookie })), assistantRunOwner(request('GET')));

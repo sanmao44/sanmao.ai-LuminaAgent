@@ -30,8 +30,8 @@ test('Rustup bootstrap verifies its official checksum, installs privately, and r
     return String(url).endsWith('.sha256') ? new Response(`${checksum}  rustup-init\n`) : new Response(archive);
   };
   const runCalls = [];
-  const runProcess = async (command, args, _signal, _timeout, _cwd, environment) => {
-    runCalls.push({ command, args, environment });
+  const runProcess = async (command, args, _signal, timeoutMs, _cwd, environment) => {
+    runCalls.push({ command, args, timeoutMs, environment });
     if (path.basename(command).startsWith('.rustup-init-')) {
       const bin = path.join(environment.CARGO_HOME, 'bin');
       await mkdir(bin, { recursive: true });
@@ -50,6 +50,7 @@ test('Rustup bootstrap verifies its official checksum, installs privately, and r
   assert.equal(installed.version, '1.94.0');
   assert.match(installed.rootDirectory, /agent[\\/]toolchains[\\/]rust[\\/]x86_64-unknown-linux-gnu/u);
   assert.equal(runCalls[0].args[0], '-y');
+  assert.equal(runCalls[0].timeoutMs, 2 * 60 * 60_000, 'Rust installation gets a two-hour stage budget');
   assert.ok(runCalls.some((call) => call.args[0] === 'toolchain' && call.args.includes('1.94.0')));
   assert.ok(runCalls.some((call) => call.args[0] === 'toolchain' && call.args.includes('--component') && call.args.includes('--target')));
   assert.equal(runCalls[0].environment.CARGO_HOME, path.join(installed.rootDirectory, 'cargo'));

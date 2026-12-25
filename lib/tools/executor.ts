@@ -8,12 +8,13 @@
  */
 import type { ToolDefinition, ToolTag } from './registry';
 
-export type ToolExecutionKind = 'web' | 'file' | 'video-download' | 'artifact' | 'image' | 'skill' | 'tabbit' | 'mcp' | 'mcp-manage' | 'canvas' | 'command' | 'asset-discovery';
+export type ToolExecutionKind = 'web' | 'file' | 'project-filesystem' | 'video-download' | 'artifact' | 'image' | 'skill' | 'tabbit' | 'mcp' | 'mcp-manage' | 'canvas' | 'command' | 'asset-discovery' | 'plan-update';
 
 /** 一个工具只归入第一类命中的标签；archive_generate 带 artifact + archive，复用 artifact 分支。 */
 const KIND_BY_TAG: ReadonlyArray<readonly [ToolTag, ToolExecutionKind]> = [
   ['web', 'web'],
   ['file', 'file'],
+  ['project-filesystem', 'project-filesystem'],
   ['video', 'video-download'],
   ['artifact', 'artifact'],
   ['image', 'image'],
@@ -23,6 +24,7 @@ const KIND_BY_TAG: ReadonlyArray<readonly [ToolTag, ToolExecutionKind]> = [
   ['mcp-admin', 'mcp-manage'],
   ['canvas', 'canvas'],
   ['command', 'command'],
+  ['plan', 'plan-update'],
 ];
 
 /** 来源比标签更准：MCP 这类运行时工具永远归入自己的分支。 */

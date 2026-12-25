@@ -211,6 +211,18 @@ test('routes concrete source-file evidence questions to the filesystem lane', ()
   assert.equal(decision.tools.useFilesystemMcp, true);
 });
 
+test('reading and quoting a source file does not enter the generated-file lane', () => {
+  const prompt = '只读读取当前测试项目中的 agent-execution-check.txt，返回原文和相对路径，不使用终端、不修改文件。';
+  const decision = routing.classifyAgentRequest(prompt, {}, { interactionMode: 'work', projectWritable: false, webMode: 'off' });
+  assert.equal(webApi.likelyFilesystemRequest(prompt), true);
+  assert.equal(webApi.isFilesystemReadbackRequest(prompt), true);
+  assert.equal(webApi.likelyFileGenerationRequest(prompt), false);
+  assert.equal(decision.filesystem, true);
+  assert.equal(decision.artifactKind, 'none');
+  assert.equal(decision.route, 'filesystem');
+  assert.equal(decision.tools.useFilesystemMcp, true);
+});
+
 test('explicit browser targets win over incidental file extensions in mixed requests', () => {
   const repositoryTask = routing.classifyAgentRequest('update.json 里 sha256 校验失败的完整调用链在哪？给出文件路径、行号和对应代码原文');
   assert.equal(repositoryTask.route, 'filesystem');
@@ -294,6 +306,28 @@ test('explicit command execution is distinct from filesystem discovery and comma
   assert.equal(routing.isSupportedProjectCommandExecutionRequest('请执行 node scripts/migrate.mjs'), false);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('请使用受控命令执行器运行 npm run typecheck'), true);
   assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么运行 npm run typecheck？'), false);
+});
+
+test('controlled terminal requests accept arbitrary explicit commands and extract only one exact command', () => {
+  const request = '请在当前项目使用受控终端运行 \x60node --version\x60，并告诉我真实输出。';
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest(request), true);
+  assert.equal(routing.extractExplicitControlledProjectCommand(request), 'node --version');
+
+  assert.equal(routing.extractExplicitControlledProjectCommand(
+    '请在当前项目使用受控终端运行 npm run check，并告诉我真实输出。'), 'npm run check');
+  assert.equal(routing.extractExplicitControlledProjectCommand(
+    '请通过受控终端执行命令：Get-Command node。'), 'Get-Command node');
+
+  const fenced = '请通过受控终端执行：\n\x60\x60\x60powershell\nGet-Command node\n\x60\x60\x60';
+  assert.equal(routing.extractExplicitControlledProjectCommand(fenced), 'Get-Command node');
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60，之后修复错误并复测。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 \x60node --version\x60 和 \x60git status\x60。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 npm run check，然后修复失败并复测。'), null);
+  assert.equal(routing.extractExplicitControlledProjectCommand('通过受控终端运行 npm run check 和 git status。'), null);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('怎么用受控终端运行 \x60node --version\x60？'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('不要通过受控终端运行 \x60node --version\x60。'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('示例：通过受控终端运行 \x60node --version\x60。'), false);
+  assert.equal(routing.isExplicitControlledCommandExecutionRequest('我想了解受控终端和命令执行能力。'), false);
 });
 
 test('a fixed script shortcut never swallows the rest of a task or a discussion', () => {
@@ -403,6 +437,24 @@ test('chooses bounded artifact routes before generic text or visual nouns', () =
   assert.equal(routing.classifyAgentRequest('把这几份资料打包成 zip').route, 'archive');
   assert.equal(routing.classifyAgentRequest('生成海报文案').route, 'text');
   assert.equal(routing.classifyAgentRequest('生成一张海报').route, 'image');
+});
+
+test('software tool requests do not become Office documents because a feature mentions documents', () => {
+  const request = '写个能一键转码音频、视频、文档的转换工具';
+  const withoutProject = routing.classifyAgentRequest(request, {}, { webMode: 'off' });
+  assert.equal(withoutProject.route, 'file');
+  assert.equal(withoutProject.artifactKind, 'file');
+  assert.equal(withoutProject.tools.primaryTool, 'artifact-generation');
+
+  const withProject = routing.classifyAgentRequest(request, {}, { webMode: 'off', projectWritable: true });
+  assert.equal(withProject.route, 'filesystem');
+  assert.equal(withProject.artifactKind, 'none');
+  assert.equal(withProject.tools.primaryTool, 'filesystem');
+  assert.equal(withProject.tools.operation, 'execute');
+
+  const documentAboutTool = routing.classifyAgentRequest('写个说明文档介绍这个转码工具', {}, { webMode: 'off' });
+  assert.equal(documentAboutTool.route, 'word');
+  assert.equal(documentAboutTool.artifactKind, 'word');
 });
 
 test('explicit HTML delivery selects the file route when the request also describes a visual scene', () => {

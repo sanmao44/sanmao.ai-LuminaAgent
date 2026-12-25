@@ -14,11 +14,18 @@ import { executeSkillCapability } from './skill-capability';
 import { executeArtifactCapability, type ArtifactCapabilityInfrastructure } from './artifact-capability';
 import { executeProjectCommandCapability } from './project-command-capability';
 import type { AgentProjectCommandPort } from '../contracts/project-command';
-import type { AgentProjectTerminalPort } from '../contracts/project-terminal';
+import type { AgentProjectTerminalJobsPort, AgentProjectTerminalPort } from '../contracts/project-terminal';
+import { AGENT_PROJECT_WORKTREE_TOOL_NAME, type AgentProjectWorktreePort } from '../contracts/project-worktree';
+import type { AgentProjectFilesystemPort } from '../contracts/project-filesystem';
 import type { AgentCommandReceipt, AgentCommandStep } from '../contracts/local-command';
 import { executeProjectTerminalCapability } from './project-terminal-capability';
+import { executeProjectWorktreeCapability } from './project-worktree-capability';
+import { executeProjectTerminalJobCancelCapability, executeProjectTerminalJobDetachCapability, executeProjectTerminalJobsCapability } from './project-terminal-jobs-capability';
+import { executeProjectFilesystemCapability } from './project-filesystem-capability';
 import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
 import type { AgentAssetDiscoveryPort } from '../contracts/asset-discovery';
+import type { AgentPlanUpdatePort } from '../contracts/agent-plan-update';
+import { executeAgentPlanUpdateCapability } from './agent-plan-update-capability';
 export interface ToolExecutionAdapterBindings {
   observer?: RuntimeObserver;
   toolExecutionKind(name: unknown, tools: readonly unknown[]): string | null;
@@ -48,14 +55,22 @@ export interface ToolExecutionAdapterBindings {
   videoStoragePath?: string;
   projectCommand?: AgentProjectCommandPort;
   projectTerminal?: AgentProjectTerminalPort;
+  projectTerminalJobs?: AgentProjectTerminalJobsPort;
+  projectWorktree?: AgentProjectWorktreePort;
   projectTerminalDirectory?: string;
+  projectFilesystem?: AgentProjectFilesystemPort;
+  projectFilesystemDirectory?: string;
+  /** Exact current-user-provided URLs allowed by the request intent router. */
+  allowedPublicDownloadUrls?: readonly string[];
+  authorizeFullAccessProjectWrite?: () => Promise<boolean>;
   onProjectTerminalStep?: (step: AgentCommandStep) => void;
   assetDiscovery?: AgentAssetDiscoveryPort;
+  agentPlanUpdate?: AgentPlanUpdatePort;
 }
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalDirectory, onProjectTerminalStep, assetDiscovery } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectWorktree, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, allowedPublicDownloadUrls, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -65,6 +80,11 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
     const results: ChatMessage[] = [];
       const kind = toolExecutionKind(call?.function?.name, toolDefinitions);
       reportToolProgress(agentToolProgress(kind, String(call?.function?.name || ''), policy.tool?.mcp));
+      if (kind === 'plan-update') {
+        const execution = executeAgentPlanUpdateCapability({ callId: call.id, args, signal: requestController.signal, port: agentPlanUpdate });
+        results.push(execution.message);
+        return { results };
+      }
       if (kind === 'file') {
         const execution = executeFileCapability({
           callId: call.id,
@@ -124,13 +144,48 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         });
       }
       if (kind === 'command') {
+        if (call.function.name === AGENT_PROJECT_WORKTREE_TOOL_NAME) {
+          const execution = await executeProjectWorktreeCapability({
+            call, args, signal: requestController.signal, port: projectWorktree,
+            directory: projectTerminalDirectory, runId: agentRunId,
+            ...(onProjectTerminalStep ? { onStep: onProjectTerminalStep } : {}),
+          });
+          results.push(execution.message);
+          return { results };
+        }
         if (call.function.name === 'project_terminal') {
           const receipt: AgentCommandReceipt | undefined = onProjectTerminalStep
             ? { id: call.id || 'project-terminal', onStep: onProjectTerminalStep }
             : undefined;
           const execution = await executeProjectTerminalCapability({
             call, args, signal: requestController.signal, port: projectTerminal,
+            jobs: projectTerminalJobs, owner: agentRunId,
             directory: projectTerminalDirectory, receipt,
+            background: args.background === true,
+          });
+          results.push(execution.message);
+          return { results };
+        }
+        if (call.function.name === 'project_terminal_jobs') {
+          const execution = await executeProjectTerminalJobsCapability({
+            call, args, signal: requestController.signal, owner: agentRunId,
+            terminal: projectTerminal, jobs: projectTerminalJobs, directory: projectTerminalDirectory,
+          });
+          results.push(execution.message);
+          return { results };
+        }
+        if (call.function.name === 'project_terminal_job_cancel') {
+          const execution = await executeProjectTerminalJobCancelCapability({
+            call, args, owner: agentRunId, terminal: projectTerminal, jobs: projectTerminalJobs,
+            directory: projectTerminalDirectory,
+          });
+          results.push(execution.message);
+          return { results };
+        }
+        if (call.function.name === 'project_terminal_job_detach') {
+          const execution = await executeProjectTerminalJobDetachCapability({
+            call, args, owner: agentRunId, terminal: projectTerminal, jobs: projectTerminalJobs,
+            directory: projectTerminalDirectory,
           });
           results.push(execution.message);
           return { results };
@@ -142,6 +197,19 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
           port: projectCommand,
           instruction: typeof latest?.content === 'string' ? latest.content : '',
           cwd: process.cwd(),
+        });
+        results.push(execution.message);
+        return { results };
+      }
+      if (kind === 'project-filesystem') {
+        const execution = await executeProjectFilesystemCapability({
+          call,
+          args,
+          signal: requestController.signal,
+          port: projectFilesystem,
+          directory: projectFilesystemDirectory,
+          authorizeFullAccessProjectWrite,
+          allowedPublicDownloadUrls,
         });
         results.push(execution.message);
         return { results };

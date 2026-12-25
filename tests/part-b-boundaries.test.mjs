@@ -84,6 +84,25 @@ test('conversation mode keeps project-scoped file writes conversational but allo
   assert.equal(downloadable.requestModeAllowsExecution, true);
 });
 
+test('Plan mode disables web and side effects while preserving the explicit project plan intent', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const plan = planAgentRequest({
+    body: { webMode: 'always', interactionMode: 'plan' },
+    messages: [{ role: 'user', content: '请检查当前项目代码并规划修复方案' }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(plan.webMode, 'off');
+  assert.equal(plan.requestRoute.route, 'chat');
+  assert.equal(plan.requestRoute.policy.allowMcp, false);
+  assert.equal(plan.requestRoute.tools.useNativeWeb, false);
+  assert.equal(plan.requestModeAllowsExecution, false);
+});
+
 test('Agent planning passes trusted project write context into the software delivery route', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {
@@ -111,6 +130,116 @@ test('Agent planning passes trusted project write context into the software deli
   assert.equal(project.requestRoute.tools.useFilesystemMcp, true);
 });
 
+test('Agent planning carries a corrected software build through clarification turns', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const build = '写个能一键转码音频、视频、文档的转换工具，我要让 Windows 电脑一键启动。';
+  const corrected = [
+    { role: 'user', content: build },
+    { role: 'assistant', content: '已生成无关文档。' },
+    { role: 'user', content: '你给我文档干嘛？' },
+  ];
+  const plan = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' }, messages: corrected,
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(plan.softwareBuildRequest, true);
+  assert.equal(plan.softwareBuildInstruction, build);
+  assert.equal(plan.intentDecision.mode, 'execute');
+  assert.equal(plan.requestModeAllowsExecution, true);
+  assert.equal(plan.requestRoute.filesystem, true);
+  assert.equal(plan.requestRoute.contextNeed, 'required');
+  assert.ok(plan.modelContextMessages.some((message) => message.role === 'user' && message.content === build));
+  assert.ok(plan.modelContextMessages.some((message) => message.role === 'user' && message.content === '你给我文档干嘛？'));
+
+  const completeHistory = [
+    ...corrected,
+    { role: 'assistant', content: '请问你装了 FFmpeg 吗？' },
+    { role: 'user', content: '都要，我装没装FFmpeg？你不知道吗？还要问我？' },
+  ];
+  const followup = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' }, messages: completeHistory,
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true, ports: planningPorts,
+  });
+  assert.equal(followup.softwareBuildRequest, true);
+  assert.equal(followup.requestModeAllowsExecution, true);
+  assert.equal(followup.requestRoute.filesystem, true);
+  assert.ok(followup.modelContextMessages.some((message) => message.role === 'user' && message.content === build));
+});
+
+test('work mode preserves execution for concrete software delivery when intent wording looks conversational', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const requestText = '我希望我的 Agent 平台具备更强的执行能力。请把我的平台打造为像 Codex 一样强大的智能体平台。';
+  const plan = planAgentRequest({
+    body: { webMode: 'off', interactionMode: 'work' },
+    messages: [{ role: 'user', content: requestText }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true,
+    ports: { ...planningPorts, classifyAgentDeliverable: (text, context) => ({
+      ...planningPorts.classifyAgentDeliverable(text, context), mode: 'discuss', confidence: 'high',
+      reason: '模拟上游将实施请求误判为讨论。',
+    }) },
+  });
+  assert.equal(plan.softwareBuildRequest, true);
+  assert.equal(plan.intentDecision.mode, 'execute');
+  assert.equal(plan.requestModeAllowsExecution, true);
+});
+test('work mode preserves explicit project implementation work when intent wording looks conversational', () => {
+  const { planAgentRequest } = load('./packages/agent-core/request-planning');
+  const planningPorts = {
+    ...load('./lib/agent-web'), ...load('./lib/agent-intent'), ...load('./lib/agent-context'),
+    ...load('./lib/agent-routing'), ...load('./lib/creative-references'),
+  };
+  const discussionOnly = (text, context) => ({
+    ...planningPorts.classifyAgentDeliverable(text, context), mode: 'discuss', confidence: 'high',
+    reason: '模拟上游将明确实施任务误判为讨论。',
+  });
+  const plan = (requestText, interactionMode = 'auto') => planAgentRequest({
+    body: { webMode: 'off', interactionMode },
+    messages: [{ role: 'user', content: requestText }],
+    isCanvasSource: false, isCanvasNodeExecution: false, canvasTargetNodeIds: [], canvasTargetKind: 'none',
+    canvasTargetOperation: 'generate', projectWritable: true,
+    ports: { ...planningPorts, classifyAgentDeliverable: discussionOnly },
+  });
+
+  const software = plan('请把当前 Agent 平台改造成能实际执行并交付项目成品的编程智能体。', 'work');
+  assert.equal(software.softwareBuildRequest, true);
+  assert.equal(software.intentDecision.mode, 'execute');
+  assert.equal(software.requestModeAllowsExecution, true);
+
+  for (const requestText of [
+    '请修复当前项目的 Bug。',
+    '请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。',
+    '修一下这个 bug',
+    '把这个 bug 修一下并跑测试',
+    '帮我看看这个 bug 怎么修',
+    '项目跑不起来，修复一下',
+    '把当前项目的上传问题修好并验证',
+    '修复上传失败并复跑测试',
+  ]) {
+    const repair = plan(requestText, 'work');
+    assert.equal(repair.intentDecision.mode, 'execute', requestText);
+    assert.equal(repair.requestModeAllowsExecution, true, requestText);
+    assert.equal(repair.requestRoute.filesystem, true, requestText);
+  }
+
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'auto').requestModeAllowsExecution, true);
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'conversation').requestModeAllowsExecution, false);
+  assert.equal(plan('请读取当前项目代码，找出明显 Bug 并修复，然后运行相关测试。', 'plan').requestModeAllowsExecution, false);
+  assert.equal(plan('修一下这个 bug', 'auto').requestModeAllowsExecution, true);
+  for (const mode of ['conversation', 'plan']) {
+    assert.equal(plan('修一下这个 bug', mode).requestModeAllowsExecution, false, mode);
+  }
+});
 test('Agent planning carries a public video URL into a short download follow-up', () => {
   const { planAgentRequest } = load('./packages/agent-core/request-planning');
   const planningPorts = {

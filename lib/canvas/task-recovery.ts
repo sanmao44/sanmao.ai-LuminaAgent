@@ -1,5 +1,5 @@
 import { addEdge, createMedia, nodeById, nodeSize } from './model';
-import type { CanvasDocument, CanvasNode, CanvasNodeParams, CanvasTaskTracking } from './types';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeParams, CanvasTaskTracking } from './types';
 import type { GenerationLog } from '@/lib/generation-log';
 import { CANVAS_TASK_STALE_AFTER_MS } from './activity-log';
 import { canvasVariantBatchStatus } from './variant-status';
@@ -392,6 +392,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
   taskId: string;
   status: string | undefined;
   urls: string[];
+  imageLayerSets?: Array<CanvasNodeData['layerSet'] | null>;
   error?: string;
   imageParams: CanvasNodeParams;
 }) {
@@ -443,23 +444,34 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
       .filter((node) => node.data.generation?.taskId === normalizedTaskId && node.data.url)
       .map((node) => [String(node.data.url), node]));
     const baseX = current.x + nodeSize(current).w + 110;
-    const outputs = urls.map((url, index) => existingByUrl.get(url) || createMedia(
-      'image', url, `图片变体 ${variantIndex + 1}-${index + 1}`,
-      { x: baseX + (index % 2) * 400, y: current.y + Math.floor(index / 2) * 300 },
-      { role: '变体结果', generation: {
-        kind: 'image', prompt: String(current.data.generation?.prompt || state.instruction),
-        params: current.data.params || input.imageParams, referenceIds: [], sourceGeneratorId: current.id,
-        variantBatchId: String(current.data.variantBatchId || ''), variantIndex,
-        variantInstruction: state.instruction, taskId: normalizedTaskId, createdAt: state.updatedAt || Date.now(),
-      } },
-    ));
-    const nextNodes = [...document.nodes];
+    const outputs = urls.map((url, index) => {
+      const existingOutput = existingByUrl.get(url);
+      const layerSet = input.imageLayerSets?.[index];
+      if (existingOutput) {
+        return layerSet && !existingOutput.data.layerSet
+          ? { ...existingOutput, data: { ...existingOutput.data, layerSet } }
+          : existingOutput;
+      }
+      return createMedia(
+        'image', url, `图片变体 ${variantIndex + 1}-${index + 1}`,
+        { x: baseX + (index % 2) * 400, y: current.y + Math.floor(index / 2) * 300 },
+        { role: '变体结果', ...(layerSet ? { layerSet } : {}), generation: {
+          kind: 'image', prompt: String(current.data.generation?.prompt || state.instruction),
+          params: current.data.params || input.imageParams, referenceIds: [], sourceGeneratorId: current.id,
+          variantBatchId: String(current.data.variantBatchId || ''), variantIndex,
+          variantInstruction: state.instruction, taskId: normalizedTaskId, createdAt: state.updatedAt || Date.now(),
+        } },
+      );
+    });
+    const outputsById = new Map(outputs.map((output) => [output.id, output]));
+    const nextNodes = document.nodes.map((node) => outputsById.get(node.id) || node);
     const nextEdges = [...document.edges];
     for (const output of outputs) {
-      if (nextNodes.some((node) => node.id === output.id)) continue;
-      nextNodes.push(output);
-      nextEdges.push({ id: `edge-${normalizedTaskId}-${output.id}`, source: current.id, target: output.id,
-        sourcePort: 'right', targetPort: 'left', kind: 'generated' });
+      if (!nextNodes.some((node) => node.id === output.id)) nextNodes.push(output);
+      if (!nextEdges.some((edge) => edge.source === current.id && edge.target === output.id)) {
+        nextEdges.push({ id: `edge-${normalizedTaskId}-${output.id}`, source: current.id, target: output.id,
+          sourcePort: 'right', targetPort: 'left', kind: 'generated' });
+      }
     }
     const resultIds = outputs.map((output) => output.id);
     const variantStates = current.data.variantStates!.map((item, index) => index === variantIndex
@@ -529,6 +541,7 @@ export function recoverCanvasTask(document: CanvasDocument, input: {
     y: node.y + Math.floor(index / 2) * 300,
   }, {
     role: node.type === 'prompt' ? 'Agent 生成结果' : '生成结果',
+    ...(input.imageLayerSets?.[index] ? { layerSet: input.imageLayerSets[index]! } : {}),
     ...(node.data.imageOperation?.operation === 'outpaint' ? {
       imageOperation: node.data.imageOperation,
       nativeWidth: node.data.imageOperation.outputWidth,

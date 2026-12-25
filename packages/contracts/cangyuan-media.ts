@@ -44,6 +44,14 @@ export const CANGYUAN_MUSIC_OPTION_KEYS = Object.freeze([
   'output_format',
   'loop',
   'prompt_influence',
+  'durationMinutes',
+  'voiceId',
+  'modelVersion',
+  'similarityBoost',
+  'stability',
+  'removeBackgroundNoise',
+  'responseFormat',
+  'sampleRate',
   'taskType',
   'sunoPreview',
   'variety',
@@ -54,7 +62,7 @@ export type CangyuanSunoV6TaskType = 'text_to_music' | 'lyrics_to_music' | 'uplo
 export type CangyuanMusicParameterRange = readonly [minimum?: number, maximum?: number];
 export type CangyuanMusicModelProfile = {
   modelId: string;
-  family: 'su2' | 'suno-v6' | 'prompt-music' | 'minimax-music' | 'lyria' | 'suno-sfx' | 'suno-workflow' | 'elevenlabs-music' | 'elevenlabs-sfx';
+  family: 'su2' | 'suno-v6' | 'prompt-music' | 'minimax-music' | 'lyria' | 'suno-sfx' | 'suno-workflow' | 'elevenlabs-music' | 'elevenlabs-sfx' | 'elevenlabs-audio-processing';
   creatable?: boolean;
   supportsReferences: false;
   promptRequired: boolean;
@@ -72,6 +80,10 @@ export type CangyuanMusicModelProfile = {
   weightRange?: CangyuanMusicParameterRange;
   soundTempoRange?: CangyuanMusicParameterRange;
   promptInfluenceRange?: CangyuanMusicParameterRange;
+  durationMinutesRange?: CangyuanMusicParameterRange;
+  requiredVoiceId?: boolean;
+  sampleRateSuggestions?: readonly string[];
+  responseFormatSuggestions?: readonly string[];
   outputFormatSuggestions?: readonly string[];
   allowedOptions: readonly CangyuanMusicOptionKey[];
 };
@@ -118,6 +130,11 @@ const SUNO_WAV_OPTIONS = Object.freeze(['sourceTaskId', 'sourceAudioId', 'source
 const SUNO_TIMESTAMPED_LYRICS_OPTIONS = Object.freeze(['sourceTaskId', 'sourceAudioId', 'sourceTrack'] as const);
 const ELEVENLABS_MUSIC_OPTIONS = Object.freeze(['seed', 'duration', 'force_instrumental', 'output_format', 'n'] as const);
 const ELEVENLABS_SFX_OPTIONS = Object.freeze(['duration', 'loop', 'output_format', 'prompt_influence', 'n'] as const);
+const ELEVENLABS_VOICE_CHANGER_OPTIONS = Object.freeze([
+  'audioUrl', 'durationMinutes', 'voiceId', 'modelVersion', 'similarityBoost', 'stability',
+  'removeBackgroundNoise', 'responseFormat', 'sampleRate', 'seed', 'n',
+] as const);
+const ELEVENLABS_AUDIO_ISOLATION_OPTIONS = Object.freeze(['audioUrl', 'durationMinutes', 'n'] as const);
 const SUNO_WEIGHT_RANGE = Object.freeze([0, 1] as const);
 const SUNO_TITLE_MAX_LENGTH = 80;
 const SUNO_V6_LYRICS_MAX_LENGTH = 3_000;
@@ -204,6 +221,20 @@ const CANGYUAN_MUSIC_MODEL_PROFILES: Readonly<Record<string, CangyuanMusicModelP
     durationInteger: false, promptInfluenceRange: Object.freeze([0, 1] as const),
     outputFormatSuggestions: ELEVENLABS_AUDIO_FORMAT_SUGGESTIONS, allowedOptions: ELEVENLABS_SFX_OPTIONS,
   }),
+  'elevenlabs-voice-changer': Object.freeze({
+    modelId: 'elevenlabs-voice-changer', family: 'elevenlabs-audio-processing', supportsReferences: false,
+    promptRequired: false, durationInteger: false,
+    durationMinutesRange: Object.freeze([0.01, 5] as const), requiredVoiceId: true,
+    seedRange: Object.freeze([0, undefined] as const),
+    responseFormatSuggestions: Object.freeze(['mp3', 'wav', 'opus', 'pcm'] as const),
+    sampleRateSuggestions: Object.freeze(['8000', '16000', '22050', '24000', '32000', '44100', '48000'] as const),
+    allowedOptions: ELEVENLABS_VOICE_CHANGER_OPTIONS,
+  }),
+  'elevenlabs-audio-isolation': Object.freeze({
+    modelId: 'elevenlabs-audio-isolation', family: 'elevenlabs-audio-processing', supportsReferences: false,
+    promptRequired: false, durationInteger: false, durationMinutesRange: Object.freeze([0.077, undefined] as const),
+    allowedOptions: ELEVENLABS_AUDIO_ISOLATION_OPTIONS,
+  }),
   'suno-lyrics': workflowProfile('suno-lyrics', SUNO_LYRICS_OPTIONS, true),
   'suno-style-boost': workflowProfile('suno-style-boost', SUNO_STYLE_BOOST_OPTIONS, true),
   'suno-extend-audio': Object.freeze({ ...workflowProfile('suno-extend-audio', SUNO_EXTEND_OPTIONS, true), creatable: false }),
@@ -234,13 +265,14 @@ export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions 
   const unknownKeys = Object.keys(input).filter((key) => !(CANGYUAN_MUSIC_OPTION_KEYS as readonly string[]).includes(key));
   if (unknownKeys.length) throw new Error(`未支持的音乐参数：${unknownKeys.join(', ')}`);
 
-  for (const key of ['uploadUrl', 'audioUrl', 'sourceTaskId', 'sourceAudioId', 'title', 'lyrics', 'style_text', 'negativeTags', 'personaId', 'personaName', 'personaDescription', 'personaModel', 'version', 'vocalGender', 'audio_format', 'output_format', 'sound_key', 'stemType', 'stemName', 'tags', 'continueAt', 'infillStartS', 'infillEndS', 'taskType', 'variety']) {
+  for (const key of ['uploadUrl', 'audioUrl', 'sourceTaskId', 'sourceAudioId', 'title', 'lyrics', 'style_text', 'negativeTags', 'personaId', 'personaName', 'personaDescription', 'personaModel', 'version', 'vocalGender', 'audio_format', 'output_format', 'sound_key', 'stemType', 'stemName', 'tags', 'continueAt', 'infillStartS', 'infillEndS', 'taskType', 'variety', 'voiceId', 'modelVersion', 'responseFormat', 'sampleRate']) {
     if (input[key] !== undefined && typeof input[key] !== 'string') throw new Error(`${key} 必须是字符串`);
   }
   if (input.uploadUrls !== undefined && (!Array.isArray(input.uploadUrls) || input.uploadUrls.some((item) => typeof item !== 'string'))) {
     throw new Error('uploadUrls 必须是字符串数组');
   }
   if (input.instrumental !== undefined && typeof input.instrumental !== 'boolean') throw new Error('instrumental 必须是布尔值');
+  if (input.removeBackgroundNoise !== undefined && typeof input.removeBackgroundNoise !== 'boolean') throw new Error('removeBackgroundNoise 必须是布尔值');
   if (input.force_instrumental !== undefined && typeof input.force_instrumental !== 'boolean') throw new Error('force_instrumental 必须是布尔值');
   if (input.customMode !== undefined && typeof input.customMode !== 'boolean') throw new Error('customMode 必须是布尔值');
   if (input.sunoPreview !== undefined && typeof input.sunoPreview !== 'boolean') throw new Error('sunoPreview 必须是布尔值');
@@ -253,7 +285,7 @@ export function parseCangyuanMusicOptions(value: unknown): CangyuanMusicOptions 
   }
   if (input.sourceTrack !== undefined && (typeof input.sourceTrack !== 'number' || !Number.isInteger(input.sourceTrack))) throw new Error('sourceTrack 必须是整数');
   if (input.sound_tempo !== undefined && (typeof input.sound_tempo !== 'number' || !Number.isFinite(input.sound_tempo))) throw new Error('sound_tempo 必须是有限数字');
-  for (const key of ['audioWeight', 'styleWeight', 'weirdnessConstraint', 'prompt_influence']) {
+  for (const key of ['audioWeight', 'styleWeight', 'weirdnessConstraint', 'prompt_influence', 'durationMinutes', 'similarityBoost', 'stability']) {
     if (input[key] !== undefined && (typeof input[key] !== 'number' || !Number.isFinite(input[key]))) throw new Error(`${key} 必须是有限数字`);
   }
 
@@ -314,6 +346,10 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
     options.audioUrl = options.audioUrl.trim();
     if (!isPublicHttpUrl(options.audioUrl)) throw new Error('audioUrl 必须是公网音频地址');
   }
+  if (options.voiceId !== undefined) {
+    options.voiceId = options.voiceId.trim();
+    if (!options.voiceId || options.voiceId.length > 240) throw new Error('voiceId 必须是 1–240 个字符的音色编号');
+  }
   if (options.stemType !== undefined) {
     options.stemType = options.stemType.trim();
     if (!options.stemType) throw new Error('请选择音轨分离方式');
@@ -372,6 +408,21 @@ export function validateCangyuanMusicInput(modelId: string, input: { prompt?: st
     validateMusicRange(profile.modelId, label, options[key], profile.weightRange);
   }
   validateMusicRange(profile.modelId, '描述影响度', options.prompt_influence, profile.promptInfluenceRange);
+  validateMusicRange(profile.modelId, '音频时长', options.durationMinutes, profile.durationMinutesRange, ' 分钟');
+  if (profile.family === 'elevenlabs-audio-processing') {
+    if (!options.audioUrl) throw new Error(`${profile.modelId} 必须提供 audio_url`);
+    if (options.durationMinutes === undefined) throw new Error(`${profile.modelId} 必须提供 duration_minutes`);
+    if (profile.requiredVoiceId && !options.voiceId) throw new Error(`${profile.modelId} 必须提供已登记的 voice_id`);
+    for (const [key, label] of [['modelVersion', 'model_version'], ['responseFormat', 'response_format'], ['sampleRate', 'sample_rate']] as const) {
+      if (options[key] !== undefined) {
+        options[key] = options[key].trim();
+        if (!options[key]) throw new Error(`${label} 不能为空`);
+      }
+    }
+    for (const [key, label] of [['similarityBoost', '音色相似度'], ['stability', '稳定度']] as const) {
+      validateMusicRange(profile.modelId, label, options[key], Object.freeze([0, 1] as const));
+    }
+  }
   if (options.version !== undefined) {
     options.version = options.version.trim();
     if (!options.version) throw new Error('生成版本不能为空');
@@ -451,7 +502,8 @@ function validateMusicRange(modelId: string, label: string, value: number | unde
   if (value === undefined || !range) return;
   const [minimum, maximum] = range;
   if (minimum !== undefined && maximum !== undefined) {
-    if (value < minimum || value > maximum) throw new Error(`${modelId} 的${label}必须在 ${minimum}–${maximum}${unit ? ` ${unit}` : ''} 之间`);
+    const range = `${minimum}–${maximum}${unit.trim() ? ` ${unit.trim()}` : ' '}`;
+    if (value < minimum || value > maximum) throw new Error(`${modelId} 的${label}必须在 ${range}之间`);
     return;
   }
   if (minimum !== undefined && value < minimum) throw new Error(`${modelId} 的${label}不能小于 ${minimum}${unit}`);
@@ -498,6 +550,14 @@ export type CangyuanMusicOptions = {
   output_format?: string;
   loop?: boolean;
   prompt_influence?: number;
+  durationMinutes?: number;
+  voiceId?: string;
+  modelVersion?: string;
+  similarityBoost?: number;
+  stability?: number;
+  removeBackgroundNoise?: boolean;
+  responseFormat?: string;
+  sampleRate?: string;
   taskType?: CangyuanSunoV6TaskType;
   sunoPreview?: boolean;
   variety?: string;

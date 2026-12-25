@@ -102,8 +102,8 @@ test('every documented video model exposes only its supported primary controls i
   }
 });
 
-test('models with frame input but no reference-image list retain their first-frame choice', () => {
-  renderEditor('kl1-kling-3.0');
+test('models with first and last frame input and no reference-image list retain their frame choices', () => {
+  renderEditor('ve1-veo-3.1-fast');
   const modes = controls.find((control) => control.ariaLabel === '视频生成方式').options.map((option) => option.value);
   assert.deepEqual(modes, ['text', 'first-frame', 'frames']);
 });
@@ -172,15 +172,13 @@ test('changing resolution corrects a duration forbidden for that resolution', ()
   assert.ok(duration.options.every((option) => option.value <= 6));
 });
 
-test('long podcast durations retain direct entry and use a compact preset menu', () => {
-  const { markup } = renderEditor('mu1-muse-podcast', { duration: 125 });
+test('Muse video 2.0 exposes all supported short duration choices', () => {
+  const { markup } = renderEditor('muse-video-2.0', { duration: 25 });
   const duration = controls.find((control) => control.ariaLabel === '视频时长');
-  assert.ok(duration.options.length <= 11);
-  assert.ok(duration.options.some((option) => option.label === '30 分钟'));
-  assert.match(markup, /aria-label="视频时长（秒）"/u);
-  assert.match(markup, /value="125"/u);
-  assert.match(markup, /当前 2 分 5 秒/u);
-  assert.match(markup, /class="creation-field video-duration-wide"/u);
+  assert.deepEqual(duration.options.map((option) => option.value), Array.from({ length: 27 }, (_, index) => index + 4));
+  assert.equal(duration.value, 25);
+  assert.doesNotMatch(markup, /aria-label="视频时长（秒）"/u);
+  assert.doesNotMatch(markup, /class="creation-field video-duration-wide"/u);
 });
 
 test('every model seed uses the bounded project input and short durations retain compact cells', () => {

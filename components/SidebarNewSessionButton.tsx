@@ -14,16 +14,17 @@ type SidebarNewSessionButtonProps = {
 
 function labelForMode(mode: AgentInteractionMode) {
   if (mode === 'work') return '新工作任务';
-  if (mode === 'conversation') return '新对话';
+  if (mode === 'conversation' || mode === 'plan') return '新对话';
   return '新会话';
 }
 
-/** Makes the sidebar's new-session actions match the two Agent modes. */
+/** Keeps new-session navigation compact; planning is selected from the composer plus menu. */
 export default function SidebarNewSessionButton({ sidebarOpen, mode, Icon, onStartAuto, onStartConversation, onStartWork }: SidebarNewSessionButtonProps) {
   if (!sidebarOpen) {
     const label = labelForMode(mode);
+    const onClick = mode === 'work' ? onStartWork : mode === 'conversation' ? onStartConversation : onStartAuto;
     return (
-      <button type="button" className="new-chat" aria-label={label} data-tooltip={label} onClick={mode === 'work' ? onStartWork : mode === 'conversation' ? onStartConversation : onStartAuto}>
+      <button type="button" className="new-chat" aria-label={label} data-tooltip={label} onClick={onClick}>
         <Icon name="plus" size={17} />
         <span>{label}</span>
       </button>

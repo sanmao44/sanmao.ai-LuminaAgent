@@ -120,11 +120,14 @@ test("没登记过的 runId 读出来是空的，不会凭空造一条", async (
   assert.equal(await progress.beginAgentRun("no"), null);
 });
 
-test("过期快照读不到，也不会一直堆在盘上", async () => {
+test("长任务进度不会因十分钟静默过期，完成快照仍按 TTL 清理", async () => {
   const t0 = 10_000;
   await progress.beginAgentRun("run-ttl-1", t0);
-  assert.ok(await progress.readAgentProgress("run-ttl-1", t0 + 9 * 60 * 1000), "十分钟以内还算在跑");
-  assert.equal(await progress.readAgentProgress("run-ttl-1", t0 + 11 * 60 * 1000), null, "十分钟没动静就当这轮结束了");
+  assert.ok(await progress.readAgentProgress("run-ttl-1", t0 + 11 * 60 * 1000), "模型长时间思考时仍保留在途状态");
+  assert.equal(await progress.reportAgentProgress("run-ttl-1", { stage: "artifact", message: "正在生成文件…" }, t0 + 11 * 60 * 1000), true);
+  await progress.finishAgentRun("run-ttl-1", { now: t0 + 11 * 60 * 1000 + 1 });
+  assert.ok(await progress.readAgentProgress("run-ttl-1", t0 + 20 * 60 * 1000), "完成后十分钟内可读到最终阶段");
+  assert.equal(await progress.readAgentProgress("run-ttl-1", t0 + 22 * 60 * 1000), null, "完成快照超过 TTL 后会清理");
   assert.equal(readRecords().some((item) => item.id === "run-ttl-1"), false, "过期的记录要顺手删掉");
 });
 
@@ -240,7 +243,7 @@ test("正文开始后进度仍持续更新，并在 done 快照后停止", async
   assert.equal(ticks[ticks.length - 1].stage, "answering");
   assert.ok(ticks.some((tick) => Array.isArray(tick.steps)), "轮询应把阶段列表传给 UI");
 });
-test("Agent progress polling remains active beyond the old 400-poll cutoff", async () => {
+test("Agent progress polling remains active beyond the former eleven-minute cutoff", async () => {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;
   const scheduled = [];
@@ -253,12 +256,12 @@ test("Agent progress polling remains active beyond the old 400-poll cutoff", asy
       ok: true,
       json: async () => ({ progress: {
         runId: "run-long-progress",
-        stage: calls > 400 ? "artifact" : "thinking",
-        message: calls > 400 ? "Generating long-running output" : "Working on request",
+        stage: calls > 800 ? "artifact" : "thinking",
+        message: calls > 800 ? "Generating long-running output" : "Working on request",
         toolCalls: 1,
         startedAt: Date.now() - 650_000,
-        updatedAt: calls > 400 ? 2 : 1,
-        done: calls > 405,
+        updatedAt: calls > 800 ? 2 : 1,
+        done: calls > 805,
       } }),
     };
   };
@@ -269,13 +272,13 @@ test("Agent progress polling remains active beyond the old 400-poll cutoff", asy
       onProgress: (item) => updates.push(item),
     });
     await flush();
-    while (calls < 406) {
+    while (calls < 806) {
       const next = scheduled.shift();
       assert.equal(typeof next, "function", `polling stopped after ${calls} calls`);
       next();
       await flush();
     }
-    assert.ok(calls > 400, "the long run is still polled beyond the previous cutoff");
+    assert.ok(calls > 734, "the long run is still polled beyond the former eleven-minute cutoff");
     assert.ok(updates.some((item) => item.stage === "artifact"), "a late stage update reaches the UI");
     assert.ok(updates.some((item) => item.message === "Generating long-running output"));
     assert.equal(scheduled.length, 0, "the final done snapshot stops future polling");

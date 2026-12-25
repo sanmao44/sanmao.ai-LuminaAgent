@@ -105,9 +105,15 @@ export function isSelectedProjectDirectory(directory: string, authorizedRoots: r
 }
 
 /** Preserve existing write roots/subtrees, but intersect them with the selected project. */
-export function projectFilesystemWriteRoots(directory: string, original: readonly string[], current: readonly string[]): string[] {
+export function projectFilesystemWriteRoots(
+  directory: string,
+  original: readonly string[],
+  current: readonly string[],
+  fullAccessProject?: { enabled: boolean; authorizedRoots: readonly string[] },
+): string[] {
   const selected = normalizedRoots([directory])[0]?.canonical;
   if (!selected) return [];
+  if (fullAccessProject?.enabled && isSelectedProjectDirectory(directory, fullAccessProject.authorizedRoots)) return [directory];
   const currentRoots = new Set(normalizedRoots(current).map(({ canonical }) => canonical));
   return normalizedRoots(original).filter(({ canonical }) => currentRoots.has(canonical)).flatMap(({ canonical }) =>
     isPathInside(selected, canonical) ? [directory] : isPathInside(canonical, selected) ? [canonical] : []);

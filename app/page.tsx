@@ -9,14 +9,19 @@ import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
 import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
+import AgentTerminalPanel, { type AgentTerminalPanelHandle } from '@/components/AgentTerminalPanel';
 import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
+import AgentApprovalPolicyControl from '@/components/AgentApprovalPolicyControl';
+import { confirmAgentFullAccess, type AgentApprovalPolicy } from '@/components/agent-approval-policy';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
+import { defaultWritableProjectForAgentWork } from '@/packages/agent-core/software-project-request';
 import { reasoningEffortForModel, type AgentReasoningEffort } from '@/packages/contracts/agent-reasoning';
 import { sanitizeAgentFollowUps } from '@/packages/contracts/agent';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
 import { hasProjectCommandExit, readCommandSteps } from '@/lib/agent/command-step-history';
+import { projectTaskContinuationPrompt } from '@/lib/conversation/project-task-continuation';
 import ModelLibraryProviderPicker from '@/components/ModelLibraryProviderPicker';
 import { modelLibraryEmptyStateCopy } from '@/components/model-library-empty-state';
 import { isModelLibraryGroupExpanded, resetModelLibraryGroupExpansion, toggleModelLibraryGroupExpansion } from '@/components/model-library-group-expansion';
@@ -61,6 +66,11 @@ import { conversationImage, conversationMessageText } from '@/lib/agent-context'
 import { isImageResultRecoveryRequest, planImageResultRecovery, resolveImageResultRecovery } from '@/lib/conversation/image-result-recovery';
 import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, requestAgent, sendAssistantRunGuidance, shouldAcceptAssistantRunStatus, waitForAssistantRun } from '@/lib/agent-client';
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
+import AgentPlanProposalMessage from '@/components/AgentPlanProposalMessage';
+import AgentPlanModeMenuItem from '@/components/AgentPlanModeMenuItem';
+import Ps2AeMenuItem from '@/components/ps2ae/Ps2AeMenuItem';
+import { usePs2AeFiles } from '@/components/ps2ae/Ps2AeFiles';
+import { PHOTOSHOP_ACCEPT, isPhotoshopFile } from '@/packages/contracts/photoshop';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
 import AgentPersonaEditor from '@/components/AgentPersonaEditor';
@@ -139,6 +149,7 @@ import MainColumn from '@/components/MainColumn';
 import WorkspaceTopbar from '@/components/WorkspaceTopbar';
 import SidebarFooterActions from '@/components/SidebarFooterActions';
 import SidebarChatHistory from '@/components/SidebarChatHistory';
+import { toggleChatHistorySelectionScope } from '@/components/sidebar-chat-history-model';
 import AgentContextDock from '@/components/AgentContextDock';
 import AgentConversationSources from '@/components/AgentConversationSources';
 import AgentWelcome from '@/components/AgentWelcome';
@@ -148,6 +159,7 @@ import AgentIntentClarifyCard from '@/components/AgentIntentClarifyCard';
 import AgentOrbStatus from '@/components/AgentOrbStatus';
 import AgentMcpDetailDock from '@/components/AgentMcpDetailDock';
 import AgentWebModeControl from '@/components/AgentWebModeControl';
+import AgentInteractionModeControl from '@/components/AgentInteractionModeControl';
 import AgentQuickActions from '@/components/AgentQuickActions';
 import AgentSendButton from '@/components/AgentSendButton';
 import AgentTurnQueue from '@/components/AgentTurnQueue';
@@ -169,6 +181,7 @@ import AgentMessageImages from '@/components/AgentMessageImages';
 import AgentSelectionPush from '@/components/AgentSelectionPush';
 import SidebarNavigation from '@/components/SidebarNavigation';
 import SidebarBrandHeader from '@/components/SidebarBrandHeader';
+import SidebarNewSessionButton from '@/components/SidebarNewSessionButton';
 import ManualModelDialog from '@/components/ManualModelDialog';
 import AdminLogin from '@/components/AdminLogin';
 import ProviderList from '@/components/ProviderList';
@@ -186,6 +199,7 @@ import AssistantMarkdown from '@/components/AssistantMarkdown';
 import AgentImageLoadingCard from '@/components/AgentImageLoadingCard';
 import CreativeReferenceStrip from '@/components/CreativeReferenceStrip';
 import ImageCard from '@/components/ImageCard';
+import ImageLayerWorkbench from '@/components/ImageLayerWorkbench';
 import { centeredOutpaintLayout, defaultOutpaintLayout, fitOutpaintLayoutToRule, outpaintRuleForModel, validateOutpaintLayout } from '@/lib/image-editor/outpaint-layout';
 import { renderOutpaintWhiteCanvas } from '@/lib/image-editor/outpaint-renderer';
 import { cloudUpscaleFormatOptions, isCloudUpscaleModel, qualityOptions, upscaleScales } from '@/lib/image-editor/editor-options';
@@ -209,6 +223,7 @@ import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
 import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/artifact-references';
 import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
+import { selectPs2AeRequest } from '@/packages/agent-core/ps2ae-request';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
 import { selectLocalProjectCommand } from '@/lib/agent-routing';
@@ -241,7 +256,8 @@ const emptyState = {
         agentModelId: null,
         defaultImageModelId: null,
         defaultVideoModelId: null,
-        defaultProviderId: null
+        defaultProviderId: null,
+        mcpApprovalPolicy: 'trusted'
     }
 };
 const examples = [
@@ -324,11 +340,6 @@ function followUpPromptForMessage(message, label) {
 function directionsForMessage(message, kind) {
     const hasImage = kind === 'image' && Array.isArray(message?.images) && message.images.length > 0;
     if (!message || message.role !== 'assistant' || message.pending || message.interrupted || message.retrying || message.agentError || message.needsInput || message.approval || message.approvalResult || (!String(message.content || '').trim() && !hasImage)) return [];
-    if (Array.isArray(message?.followUps)) {
-        const structured = (followUpsForMessage(message.followUps, message.id) || [])
-            .filter((followUp) => kind === 'image' ? followUp.kind === 'image-edit' : followUp.kind === 'question');
-        if (structured.length) return structured;
-    }
     return fallbackAgentFollowUps(message, kind);
 }
 function clampNumber(value, min, max) {
@@ -350,7 +361,6 @@ function clipboardImageFiles(data) {
 }
 async function downloadShareImage(item) {
     const references = galleryReferences(item).filter((reference) => reference.kind === 'image' && reference.url);
-    if (!references.length) throw new Error('这张图片没有保存参考图，无法生成分享版');
     return downloadCanvasShareImage({
         id: item.id,
         url: item.url,
@@ -919,7 +929,7 @@ function EditorModal({ editor, editModelOptions, upscaleModelOptions, defaultUps
 // 引用区可选的文件类型；助手输入框额外允许 Word/Excel/PPT/PDF。
 const referenceAccept = "image/png,image/jpeg,image/webp,video/mp4,video/webm,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1";
 const agentAudioAccept = "audio/*,.mp3,.wav,.m4a,.mp4,.aac,.flac,.ogg,.oga,.opus,.webm";
-const agentReferenceAccept = `${referenceAccept},.docx,.xlsx,.pptx,.pdf`;
+const agentReferenceAccept = `${referenceAccept},.docx,.xlsx,.pptx,.pdf,${PHOTOSHOP_ACCEPT}`;
 const agentUploadAccept = `${agentReferenceAccept},${agentAudioAccept}`;
 const agentAudioExtensions = new Set(['mp3', 'wav', 'm4a', 'mp4', 'aac', 'flac', 'ogg', 'oga', 'opus', 'webm']);
 function isAgentAudioAttachment(file) {
@@ -2062,6 +2072,10 @@ export default function Page() {
     const [pendingAgentModelChanges, setPendingAgentModelChanges] = useState(new Map());
     const [agentImageModelId, setAgentImageModelId] = useState('auto');
     const [agentWebMode, setAgentWebMode] = useState('auto');
+    const [agentInteractionMode, setAgentInteractionMode] = useState<'auto' | 'conversation' | 'work'>('auto');
+    const [agentApprovalPolicyBusy, setAgentApprovalPolicyBusy] = useState(false);
+    const agentTerminalPanelRef = useRef<AgentTerminalPanelHandle>(null);
+    const [agentTerminalSessionActive, setAgentTerminalSessionActive] = useState(false);
     const [webSearchApiProvider, setWebSearchApiProvider] = useState('baidu-qianfan');
     const [webSearchProviderMenuOpen, setWebSearchProviderMenuOpen] = useState(false);
     const [webSearchApiKey, setWebSearchApiKey] = useState('');
@@ -2112,6 +2126,13 @@ export default function Page() {
     const [agentSkillActive, setAgentSkillActive] = useState(0);
     const [agentSkills, setAgentSkills] = useState<SkillPickerEntry[]>([]);
     const [agentSkillId, setAgentSkillId] = useState('');
+    const ps2AeFiles = usePs2AeFiles(activeChatId, agentDraftValue, agentSkillId, agentFiles, (used)=>{
+        const ids = new Set(used.map((file)=>file.id));
+        setAgentFiles((old)=>old.filter((file)=>!ids.has(file.id)));
+        setAgentRefs((old)=>old.filter((ref)=>!ids.has(ref.id)));
+        setAgentSkillId('');
+        setAgentInput('');
+    });
     const agentSkillMenuFromSlashRef = useRef(false);
     const chatAutoFollowRef = useRef(false);
     const chatScrollAfterCommitRef = useRef(false);
@@ -2293,6 +2314,7 @@ export default function Page() {
     const [selectionMode, setSelectionMode] = useState(false);
     const [selectedHistory, setSelectedHistory] = useState(new Set());
     const [viewerId, setViewerId] = useState(null);
+    const [imageLayerWorkbenchItem, setImageLayerWorkbenchItem] = useState(null);
     const [viewerExpanded, setViewerExpanded] = useState(false);
     const [viewerZoom, setViewerZoom] = useState(1);
     const [viewerPan, setViewerPan] = useState({
@@ -2406,6 +2428,7 @@ export default function Page() {
     const savedAgentProject = activeChatSession ? activeChatSession.projectDirectory : draftAgentProject;
     const pendingAgentProject = pendingAgentProjects.get(activeChatId);
     const agentProjectDirectory = pendingAgentProject ? pendingAgentProject.directory : isAgentProjectDirectory(savedAgentProject) ? savedAgentProject : null;
+    const agentTerminalProjectReady = Boolean(projectAccess.access?.available && agentProjectDirectory && projectAccess.access.projects.includes(agentProjectDirectory));
     const pendingAgentModel = pendingAgentModelChanges.get(activeChatId);
     const agentModelId = normalizeAgentModelId(pendingAgentModel?.modelId ?? (activeChatSession ? activeChatSession.agentModelId : draftAgentModelId));
     const activeAgentModelId = agentModelId !== 'auto' && availableChatModels.some((model)=>model.id === agentModelId) ? agentModelId : 'auto';
@@ -2659,14 +2682,14 @@ export default function Page() {
         chatHistorySearch,
         chatPersonaOnly
     ]);
-    const selectableChatSessionIds = useMemo(()=>chatSessions.filter((session)=>!busyChatIds.includes(session.id)).map((session)=>session.id), [
-        chatSessions,
-        busyChatIds
-    ]);
-    const allChatSessionsSelected = selectableChatSessionIds.length > 0 && selectableChatSessionIds.every((id)=>selectedChatSessions.has(id));
     const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false;
     const [activeAssistantRunStatus, setActiveAssistantRunStatus] = useState(null);
     const waitingAssistantRunStatus = activeAssistantRunStatus?.state === 'waiting_for_input' ? activeAssistantRunStatus : null;
+    const planRequestForMessage = (message) => {
+        const runId = message.assistantRun?.runId;
+        const status = activeAssistantRunStatus?.runId === runId ? activeAssistantRunStatus : message.agentRunStatus;
+        return status?.inputRequest?.planProposal ? status.inputRequest : undefined;
+    };
     const agentMessageSelectionActive = agentMessageSelectionMode || shareSelectionMode;
     /* 助手光球相位：欢迎页主视觉、输入区状态条、消息头像共用同一份判断。 */
     const agentOrbStatus = useMemo(()=>{
@@ -2836,6 +2859,8 @@ export default function Page() {
             // user opt-out from the existing preference key.
             setTaskSoundEnabled(taskResultSoundEnabled());
             setProviderSetupDismissed(localStorage.getItem(PROVIDER_SETUP_DISMISSED_STORAGE_KEY) === '1');
+            const savedInteractionMode = localStorage.getItem('sanmao-agent-interaction-mode');
+            if (savedInteractionMode === 'conversation' || savedInteractionMode === 'plan' || savedInteractionMode === 'work' || savedInteractionMode === 'auto') setAgentInteractionMode(savedInteractionMode);
             const savedWebMode = localStorage.getItem('sanmao-agent-web-mode');
             const savedWebSearch = localStorage.getItem('sanmao-agent-web-search');
             if (savedWebMode === 'auto' || savedWebMode === 'always' || savedWebMode === 'off') setAgentWebMode(savedWebMode);
@@ -3798,6 +3823,36 @@ export default function Page() {
         setTaskResultSoundEnabled(enabled);
         if (enabled) primeTaskSound();
     }
+    function setAgentInteractionModePreference(mode: 'auto' | 'conversation' | 'plan' | 'work') {
+        const nextMode = mode === 'conversation' || mode === 'plan' || mode === 'work' ? mode : 'auto';
+        setAgentInteractionMode(nextMode);
+        try { localStorage.setItem('sanmao-agent-interaction-mode', nextMode); } catch {}
+    }
+    async function setAgentApprovalPolicyPreference(nextPolicy: AgentApprovalPolicy) {
+        const currentPolicy = state.settings.mcpApprovalPolicy || 'trusted';
+        if (agentApprovalPolicyBusy || currentPolicy === nextPolicy) return;
+        if (nextPolicy === 'full' && !confirmAgentFullAccess()) return;
+        setAgentApprovalPolicyBusy(true);
+        try {
+            const response = await fetch('/api/settings', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mcpApprovalPolicy: nextPolicy })
+            });
+            const data = await applyReturnedState(response);
+            const savedPolicy = data.state?.settings?.mcpApprovalPolicy;
+            if (savedPolicy !== nextPolicy) throw new Error('执行权限保存失败，请检查当前设置后重试。');
+            notify(nextPolicy === 'full'
+                ? '已启用「完全访问」：新任务可在授权项目沙箱中自动执行命令，已连接工具不再逐次询问。'
+                : nextPolicy === 'always'
+                    ? '已切换为「每次确认」。'
+                    : '已切换为「必要时确认」。');
+        } catch (error) {
+            notify(error instanceof Error ? error.message : '保存执行权限失败，请重试。');
+        } finally {
+            setAgentApprovalPolicyBusy(false);
+        }
+    }
     function setAgentWebModePreference(mode) {
         const nextMode = mode === 'always' || mode === 'off' ? mode : 'auto';
         if (nextMode === 'always' && !agentWebSearchAvailable) return notify('始终联网需要搜索 API 或支持联网的模型。OpenAI 官方文档可使用智能联网。');
@@ -3933,6 +3988,11 @@ export default function Page() {
         if (!item) return;
         markHistoryImageViewed(item);
         setViewerId(item.id);
+    }
+    function openImageLayerWorkbench(item) {
+        if (!item?.layerSet?.layers?.length) return;
+        setViewerId(null);
+        setImageLayerWorkbenchItem(item);
     }
     function openCompare(item) {
         const source = getComparisonSource(item);
@@ -4093,7 +4153,7 @@ export default function Page() {
         const scope = days ? `清理 90 天前的${deleteImages ? '日志和图片' : '日志'}` : `清空全部${deleteImages ? '日志和图片' : '日志'}`;
         setConfirmState({
             title: `${scope}？`,
-             text: deleteImages ? '将清理符合条件的服务端日志记录，并把日志中关联的本地图片文件移入回收站；回收站会保留 7 天。' : '只会清理服务端日志记录，生成图片会保留。此操作不可恢复。',
+             text: deleteImages ? '将清理符合条件的服务端日志记录；仍被画布、图库、聊天或保留日志引用的图片会保留，其余本地图片移入回收站并保留 7 天。' : '只会清理服务端日志记录，生成图片会保留。此操作不可恢复。',
             danger: true,
             confirmText: '确认清理',
             action: async ()=>{
@@ -4101,7 +4161,7 @@ export default function Page() {
                 try {
                     const data = await cleanupGenerationLogs(days, deleteImages);
                     await refreshGenerationLogs();
-                     notify(`已清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件已移入回收站` : ''}`);
+                     notify(`已清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件已移入回收站${data.preservedImages ? `，${data.preservedImages} 个仍被引用的图片已保留` : ''}` : ''}`);
                 } catch (error) {
                     notify(error instanceof Error ? error.message : '清理日志失败');
                 } finally{
@@ -4114,7 +4174,7 @@ export default function Page() {
         setCleanupBusy(true);
         try {
             const data = await previewGenerationLogCleanup(days, deleteImages);
-            notify(`预计清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件将移入回收站` : ''}`);
+            notify(`预计清理 ${data.removedLogs || 0} 条日志${deleteImages ? `，${data.deletedImages || 0} 个图片文件将移入回收站${data.preservedImages ? `，${data.preservedImages} 个仍被引用的图片会保留` : ''}` : ''}`);
         } catch (error) { notify(error instanceof Error ? error.message : '预览清理失败'); }
         finally { setCleanupBusy(false); }
     }
@@ -4494,7 +4554,7 @@ export default function Page() {
                 void startNextQueuedAgentTurn(current.id);
             }
         } catch (error) {
-            notify(error instanceof Error ? error.message : '读取助手历史失败');
+            notify(error instanceof Error ? error.message : '读取会话记录失败');
         }
     }
     async function refreshAdmin() {
@@ -4604,10 +4664,11 @@ export default function Page() {
         }
     }
     async function addAgentAttachments(files) {
-        const incoming = Array.from(files);
-        const media = incoming.filter((file)=>file.type.startsWith('image/') || file.type.startsWith('video/'));
-        const audio = incoming.filter((file)=>isAgentAudioFileInput(file));
-        const documents = incoming.filter((file)=>!file.type.startsWith('image/') && !file.type.startsWith('video/') && !isAgentAudioFileInput(file));
+        const incoming = ps2AeFiles.take(files);
+        if (!incoming.length) return;
+        const media = incoming.filter((file)=>!isPhotoshopFile(file) && (file.type.startsWith('image/') || file.type.startsWith('video/')));
+        const audio = incoming.filter((file)=>!isPhotoshopFile(file) && isAgentAudioFileInput(file));
+        const documents = incoming.filter((file)=>!media.includes(file) && !audio.includes(file));
         const existingAudioCount = agentFiles.filter((file)=>isAgentAudioAttachment(file)).length;
         if (audio.length && agentAudioUpload) {
             notify('音频正在上传，请完成后再添加另一条音频');
@@ -4679,6 +4740,7 @@ export default function Page() {
             // 逐个解析：Office/PDF 要走服务端，并发解析几个大文件容易把内存顶满。
             const parsed = [];
             for (const file of documents.slice(0, room)) parsed.push(await readAgentChatFile(file, uid));
+            ps2AeFiles.remember(parsed, documents);
             const totalBytes = [
                 ...agentFiles.filter((file)=>!isAgentAudioAttachment(file)),
                 ...parsed
@@ -5231,7 +5293,9 @@ export default function Page() {
                 url: image.url,
                 localFileName: image.localFileName,
                 creativeReview: image.creativeReview,
-                revisedPrompt: image.revisedPrompt
+                revisedPrompt: image.revisedPrompt,
+                thoughtSummary: image.thoughtSummary,
+                layerSet: image.layerSet
             })),
             {
                 ...meta,
@@ -5390,7 +5454,7 @@ export default function Page() {
                 if (result.status !== 'success') continue;
                 try {
                     const log = result.log;
-                    const items = await recordImages(result.imageUrls.map((url)=>({ url })), {
+                    const items = await recordImages(result.imageUrls.map((url, index)=>({ url, layerSet: result.log.imageLayerSets?.[index] || undefined })), {
                         prompt: log.prompt || task.prompt,
                         modelId: log.modelId,
                         modelName: log.modelName,
@@ -6629,7 +6693,8 @@ export default function Page() {
             if (message.id !== request.pendingId) return message;
             if (request.kind === 'retry') {
                 const versions = messageVersionsFor(message).map((version) => version.id === request.retryVersionId ? {
-                    ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                    ...version, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined,
+                    executionPlan: data.executionPlan || undefined, verificationSummary: data.verificationSummary || undefined, webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                     mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, approval: data.approval || undefined,
                     deliverable: data.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined, interrupted: data.cancelled || undefined
@@ -6641,7 +6706,8 @@ export default function Page() {
             }
             const { assistantRun: _assistantRun, pending: _pending, activity: _activity, pendingSince: _pendingSince, ...rest } = message;
             return {
-                ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined, webSearch: data.webSearch || undefined,
+                ...rest, content: data.message || '已完成。', images, files, ...(followUps ? { followUps } : {}), progressSteps: data.progressSteps || undefined, commandSteps: data.commandSteps || undefined,
+                executionPlan: data.executionPlan || undefined, verificationSummary: data.verificationSummary || undefined, webSearch: data.webSearch || undefined,
                 webSearchDecision: data.webSearchDecision || undefined, skills: Array.isArray(data.skills) && data.skills.length ? data.skills : undefined,
                 mcpTools: Array.isArray(data.mcpTools) && data.mcpTools.length ? data.mcpTools : undefined, fallbackFrom: data.fallbackFrom || undefined,
                 approval: data.approval || undefined, deliverable: data.deliverable || message.deliverable || 'TEXT', needsInput, verificationGap: data.verificationGap, remoteDelivery: data.remoteDelivery, intentPreview: data.intentPreview || undefined,
@@ -6979,7 +7045,7 @@ export default function Page() {
         }
         setConfirmState({
             title: '删除这段对话？',
-            text: `将从本机助手历史中删除“${session.title || '未命名对话'}”，此操作不可恢复。`,
+            text: `将从本机会话记录中删除“${session.title || '未命名对话'}”，此操作不可恢复。`,
             danger: true,
             confirmText: '确认删除',
             action: async ()=>{
@@ -7001,15 +7067,12 @@ export default function Page() {
             return next;
         });
     }
-    function toggleAllChatSessionSelection() {
-        const selectableIds = chatSessions.filter((session)=>!busyChatIdsRef.current.has(session.id)).map((session)=>session.id);
-        const allSelected = selectableIds.length > 0 && selectableIds.every((id)=>selectedChatSessions.has(id));
-        setSelectedChatSessions(allSelected ? new Set() : new Set(selectableIds));
+    function toggleAllChatSessionSelection(visibleIds: string[]) {
+        const selectableIds = visibleIds.filter((id)=>!busyChatIdsRef.current.has(id));
+        setSelectedChatSessions((old)=>toggleChatHistorySelectionScope(old, selectableIds));
     }
-    async function deleteSelectedChatSessions() {
-        const ids = [
-            ...selectedChatSessions
-        ].filter((id)=>!busyChatIdsRef.current.has(id));
+    async function deleteSelectedChatSessions(visibleIds: string[]) {
+        const ids = visibleIds.filter((id)=>selectedChatSessions.has(id) && !busyChatIdsRef.current.has(id));
         if (!ids.length) return;
         await deleteChatSessions(ids);
         setChatSelectionMode(false);
@@ -7143,6 +7206,35 @@ export default function Page() {
         setSection('agent');
         const result = await sendAgent(followUpPromptForMessage(message, direction), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, followUpForMessage(message, direction));
         return result === true;
+    }
+    function projectTaskContinuationForMessage(message) {
+        const sessionId = activeChatIdRef.current;
+        if (!sessionId) return null;
+        const sourceMessages = pendingChatMessagesRef.current.get(sessionId)
+            || (activeChatId === sessionId ? messages : chatSessions.find((session)=>session.id === sessionId)?.messages)
+            || [];
+        const assistantIndex = sourceMessages.findIndex((item)=>item.id === message.id);
+        if (assistantIndex < 0) return null;
+        const sourceUser = sourceMessages.slice(0, assistantIndex).findLast((item)=>item.role === 'user');
+        if (!sourceUser || !isAgentProjectDirectory(sourceUser.projectDirectory)
+            || sourceUser.interactionMode === 'conversation' || sourceUser.interactionMode === 'plan') return null;
+        const prompt = projectTaskContinuationPrompt(message.commandSteps);
+        return prompt ? { prompt, sourceMessages, sourceUser, sessionId } : null;
+    }
+    async function continueProjectTask(message) {
+        const continuation = projectTaskContinuationForMessage(message);
+        if (!continuation) return notify('这条消息没有可恢复的项目失败回执；请先查看执行步骤。');
+        if (busyChatIdsRef.current.has(continuation.sessionId)) return notify('当前对话正在执行，请等本轮结束后再继续');
+        const turn = {
+            id: uid('queued-turn'),
+            content: continuation.prompt,
+            references: [],
+            files: [],
+            projectDirectory: continuation.sourceUser.projectDirectory,
+            interactionMode: 'work',
+            createdAt: Date.now(),
+        };
+        await sendAgent(continuation.prompt, undefined, undefined, undefined, undefined, turn, continuation.sessionId, continuation.sourceMessages);
     }
     async function retryAgentMessage(message, modelOverride = activeAgentModelId) {
         if (message.retrying || (message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable)) return;
@@ -7286,6 +7378,8 @@ export default function Page() {
                         : {}),
                     imageModelId: retryImageModelId,
                     ...(message.task === 'one_take_video_prompt' && message.durationSeconds !== undefined ? { task: message.task, durationSeconds: message.durationSeconds } : {}),
+                    interactionMode: latestUserMessage?.interactionMode === 'conversation' || latestUserMessage?.interactionMode === 'plan' || latestUserMessage?.interactionMode === 'work' ? latestUserMessage.interactionMode : 'auto',
+                    interactionModeProvenance: 'retry-original',
                     webMode: agentWebMode,
                     webSearch: agentWebMode !== 'off',
                     deliverable: message.deliverable,
@@ -7342,6 +7436,8 @@ export default function Page() {
                         images,
                         files,
                         progressSteps: data.progressSteps || undefined,
+                        executionPlan: data.executionPlan || undefined,
+                        verificationSummary: data.verificationSummary || undefined,
                         ...(retryCommandSteps.length ? { commandSteps: retryCommandSteps } : {}),
                         webSearch: data.webSearch || undefined,
                         webSearchDecision: data.webSearchDecision || undefined,
@@ -7421,18 +7517,29 @@ export default function Page() {
         if (!queuedTurn && agentMessageSelectionMode) return notify('请先完成或取消删除选择');
         if (!queuedTurn && shareSelectionMode) return notify('请先完成或取消分享选择');
         const rawContent = text.trim();
+        const requestInteractionMode = queuedTurn ? queuedTurn.interactionMode || 'auto' : agentInteractionMode;
+        const interactionModeProvenance = queuedTurn ? 'queued-start' as const : 'composer' as const;
         const incomingFiles = queuedTurn ? queuedTurn.files : agentFiles;
         const incomingReferences = queuedTurn ? queuedTurn.references : agentRefs;
         if (!rawContent && !incomingFiles.length && !incomingReferences.length) return;
         const hasAudioAttachment = incomingFiles.some((file)=>isAgentAudioAttachment(file));
-        const officePdfCommand = !explicitSkillId && !task && !queuedTurn?.task ? parseOfficePdfRequest(rawContent) : null;
-        const renderCommand = !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
-        const fixedCommand = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
+        const officePdfCommand = requestInteractionMode !== 'conversation' && !explicitSkillId && !task && !queuedTurn?.task ? parseOfficePdfRequest(rawContent) : null;
+        const renderCommand = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task ? parseHyperframesRequest(rawContent) : null;
+        const fixedCommand = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length
             ? selectLocalProjectCommand(rawContent) : null;
-        const deviceRequest = !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
+        const deviceRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
             ? selectLocalDeviceRequest(rawContent) : undefined;
-        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest);
-        const docsRequest = !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
+        const hasTurnAttachments = Boolean(incomingFiles.length || incomingReferences.length || overrideRefs?.length);
+        const ps2AeCommand = requestInteractionMode !== 'conversation' && requestInteractionMode !== 'plan' && !task && !queuedTurn?.task
+            && selectPs2AeRequest(rawContent, explicitSkillId, hasTurnAttachments);
+        if (ps2AeCommand && hasTurnAttachments) {
+            if (!queuedTurn && !overrideRefs && ps2AeFiles.canUseDraft) return ps2AeFiles.open();
+            const message = '请从「＋」打开「ps图层整理」，选择 PSD 或 PSB 原稿。其他附件不会交给 Photoshop。';
+            if (queuedTurn) throw new Error(message);
+            return notify(message);
+        }
+        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest || ps2AeCommand);
+        const docsRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
         if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
             return notify('还没有可用对话模型，请先去模型库勾选');
@@ -7477,7 +7584,15 @@ export default function Page() {
             ? (queuedTurn?.durationSeconds || normalizeOneTakeDuration(durationSeconds))
             : undefined;
         const followUp = queuedTurn ? (queuedTurn.followUp || null) : overrideRefs ? null : agentFollowUp;
-        const projectDirectory = queuedTurn ? queuedTurn.projectDirectory : agentProjectDirectory;
+        const projectDirectory = requestInteractionMode === 'conversation' ? undefined : queuedTurn ? queuedTurn.projectDirectory : defaultWritableProjectForAgentWork({
+            requestText: content,
+            interactionMode: requestInteractionMode,
+            selectedProject: agentProjectDirectory,
+            grantedProject: projectAccess.access?.grant?.directory,
+            messages: currentSessionMessages,
+            writableProjects: !localCommand && !requestTask && !explicitSkillId && !refs.length && !files.length
+                && !projectAccess.busy ? projectAccess.access?.writeProjects || [] : [],
+        });
         const projectGrantRevision = fixedCommand && !followUp && selectDirectLocalProjectCheck(rawContent) === fixedCommand
             ? queuedTurn ? queuedTurn.projectGrantRevision
                 : !overrideRefs && !projectAccess.busy && projectDirectory && projectAccess.projectGrant?.directory === projectDirectory
@@ -7503,6 +7618,7 @@ export default function Page() {
                     ...(projectGrantRevision ? { projectGrantRevision } : {}),
                     imageModelId: requestImageModelId,
                     webMode: requestWebMode,
+                    interactionMode: requestInteractionMode,
                     createdAt: Date.now(),
                 };
                 const nextQueue = enqueueAgentTurn(queuedTurnsForSession(sessionId), queueItem);
@@ -7529,7 +7645,10 @@ export default function Page() {
             const requestIntent = classifyAgentDeliverable(requestContent, {
             messages: currentSessionMessages,
             hasReferences: refs.length > 0,
-            hasFiles: files.length > 0
+            hasFiles: files.length > 0,
+            interactionMode: requestInteractionMode,
+            projectWritable: Boolean(projectDirectory && !projectAccess.busy
+                && projectAccess.access?.writeProjects?.includes(projectDirectory)),
         });
         const selectedDeliverable = requestDeliverable || requestIntent.deliverable;
             const creativeRoute = resolveCreativeRoute(requestContent, {
@@ -7544,6 +7663,8 @@ export default function Page() {
             role: 'user',
             content: requestContent,
             projectDirectory,
+            interactionMode: requestInteractionMode,
+            interactionModeProvenance,
             imageModelId: requestImageModelId,
             references: refs,
             files,
@@ -7607,7 +7728,7 @@ export default function Page() {
                     recoveryMessage = '已把当前对话上一条回复中已有的图片重新显示；没有重新调用图片模型。';
                 } else if (recovery.kind === 'recovered' && recovery.source === 'task') {
                     try {
-                        recoveredImages = await recordImages(recovery.urls.map((url) => ({ url })), {
+                        recoveredImages = await recordImages(recovery.urls.map((url, index) => ({ url, layerSet: recovery.log.imageLayerSets?.[index] || undefined })), {
                             prompt: recovery.log.prompt || requestContent,
                             modelId: recovery.log.modelId,
                             modelName: recovery.log.modelName,
@@ -7791,6 +7912,8 @@ export default function Page() {
                     imageModelId: requestImageModelId,
                     task: requestTask,
                     ...(oneTakeDuration !== undefined ? { durationSeconds: oneTakeDuration } : {}),
+                    interactionMode: requestInteractionMode,
+                    interactionModeProvenance,
                     webMode: requestWebMode,
                     webSearch: requestWebMode !== 'off',
                     deliverable: selectedDeliverable,
@@ -7871,6 +7994,8 @@ export default function Page() {
                     generationTaskId: progressRunId,
                     files,
                     progressSteps: data.progressSteps || undefined,
+                    executionPlan: data.executionPlan || undefined,
+                    verificationSummary: data.verificationSummary || undefined,
                     commandSteps: data.commandSteps || undefined,
                     webSearch: data.webSearch || undefined,
                     webSearchDecision: data.webSearchDecision || undefined,
@@ -9138,23 +9263,25 @@ export default function Page() {
                             closeSidebarOnMobile();
                         }
                     }),
-                    section === 'agent' && /*#__PURE__*/ _jsxs("button", {
-                        className: "new-chat",
-                        "aria-label": "新对话",
-                        "data-tooltip": "新对话",
-                        onClick: ()=>{
+                    section === 'agent' && /*#__PURE__*/ _jsx(SidebarNewSessionButton, {
+                        sidebarOpen: sidebarOpen,
+                        mode: agentInteractionMode,
+                        Icon: Icon,
+                        onStartAuto: ()=>{
+                            setAgentInteractionModePreference('auto');
                             startNewChat();
                             closeSidebarOnMobile();
                         },
-                        children: [
-                            /*#__PURE__*/ _jsx(Icon, {
-                                name: "plus",
-                                size: 17
-                            }),
-                            /*#__PURE__*/ _jsx("span", {
-                                children: "新对话"
-                            })
-                        ]
+                        onStartConversation: ()=>{
+                            setAgentInteractionModePreference('conversation');
+                            startNewChat();
+                            closeSidebarOnMobile();
+                        },
+                        onStartWork: ()=>{
+                            setAgentInteractionModePreference('work');
+                            startNewChat();
+                            closeSidebarOnMobile();
+                        }
                     }),
                     /*#__PURE__*/ _jsx(SidebarChatHistory, {
                         visible: sidebarOpen && section === 'agent',
@@ -9165,7 +9292,6 @@ export default function Page() {
                         search: chatHistorySearch,
                         selectionMode: chatSelectionMode,
                         selectedIds: selectedChatSessions,
-                        allSelected: allChatSessionsSelected,
                         activeChatId: activeChatId,
                         busyChatIds: busyChatIds,
                         renamingChatId: renamingChatId,
@@ -9178,7 +9304,8 @@ export default function Page() {
                         onSearchChange: (event)=>setChatHistorySearch(event.target.value),
                         onClearSearch: ()=>setChatHistorySearch(''),
                         onToggleSelectionMode: toggleChatSelectionMode,
-                        onOpenSession: (session)=>{
+                        onOpenSession: (session, mode)=>{
+                            setAgentInteractionModePreference(mode);
                             openChatSession(session);
                             closeSidebarOnMobile();
                         },
@@ -9287,15 +9414,19 @@ export default function Page() {
                         children: [
                             section === 'agent' && /*#__PURE__*/ _jsxs("section", {
                                 className: "agent-page",
+                                onClick: ps2AeFiles.openFromChat,
                                 onDragOver: (e)=>e.preventDefault(),
                                 onDrop: (e)=>{
                                     e.preventDefault();
                                     if (e.dataTransfer.files?.length) void addAgentAttachments(e.dataTransfer.files);
                                 },
                                 children: [
+                                    ps2AeFiles.dialog,
                                     !messages.length ? /*#__PURE__*/ _jsx(AgentWelcome, {
                                         orbState: agentOrbStatus.phase,
                                         examples: examples,
+                                        interactionMode: agentInteractionMode,
+                                        onInteractionModeChange: setAgentInteractionModePreference,
                                         recentDraft: recentAgentDraft,
                                         onSelectExample: (example, label)=>selectAgentExample(example, label)
                                     }) : /*#__PURE__*/ _jsxs(_Fragment, {
@@ -9432,6 +9563,7 @@ export default function Page() {
                                                                             onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                                             previousItem: getGalleryParent(item),
                                                                             onPreview: ()=>openViewer(item),
+                                                                            onLayers: ()=>openImageLayerWorkbench(item),
                                                                             onEdit: ()=>openEdit(item),
                                                                             onUpscale: ()=>openUpscale(item),
                                                                             onReuse: ()=>reuseItem(item),
@@ -9440,7 +9572,6 @@ export default function Page() {
                                                                             onReversePrompt: ()=>reversePrompt(item),
                                                                             onFavorite: ()=>void toggleFavorite(item),
                                                                             onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                                            onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                                             onDelete: ()=>askDeleteItems([
                                                                                     item.id
                                                                                 ])
@@ -9449,7 +9580,13 @@ export default function Page() {
                                                                 message.role === 'assistant' && message.images?.length ? _jsx(AgentImageReview, { images: message.images }) : null,
                                                                 message.role === 'assistant' && /*#__PURE__*/ _jsx(AgentProgressSummary, {
                                                                     collapsible: true,
-                                                                    live: message.pending || message.retrying,
+                                                                    live: message.pending || message.retrying || !!(
+                                                                        activeAssistantRunStatus
+                                                                        && activeAssistantRunStatus.runId === message.assistantRun?.runId
+                                                                        && ['running', 'pausing', 'paused', 'waiting_for_input', 'waiting_for_approval', 'executing_approval', 'cancelling'].includes(activeAssistantRunStatus.state)
+                                                                    ),
+                                                                    executionPlan: activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId ? activeAssistantRunStatus.executionPlan || message.executionPlan : message.executionPlan,
+                                                                    verificationSummary: message.verificationSummary,
                                                                     commandSteps: message.commandSteps,
                                                                     steps: message.activity?.steps?.length ? message.activity.steps : message.progressSteps
                                                                 }),
@@ -9485,7 +9622,10 @@ export default function Page() {
                                                                     }
                                                                 }) : message.role === 'assistant' && message.pending ? /*#__PURE__*/ _jsx(AgentMessagePending, {
                                                                     content: waitingAssistantRunStatus?.runId === message.assistantRun?.runId && waitingAssistantRunStatus ? '等待补充信息…' : message.content,
-                                                                    elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined
+                                                                    elapsedSeconds: message.pendingSince ? Math.max(1, Math.round((generateClock - message.pendingSince) / 1000)) : undefined,
+                                                                    runStatus: activeAssistantRunStatus?.runId === message.assistantRun?.runId
+                                                                        ? activeAssistantRunStatus
+                                                                        : message.agentRunStatus
                                                                  }) : message.role === 'user' && !message.pending && isLongAgentMessage(message.content) ? /*#__PURE__*/ _jsx(AgentLongTextMessage, {
                                                                     text: message.content,
                                                                     onNotify: notify
@@ -9493,6 +9633,12 @@ export default function Page() {
                                                                     className: message.pending ? 'pending' : '',
                                                                     text: message.content
                                                                 }),
+                                                                 message.role === 'assistant' && message.pending && planRequestForMessage(message)?.planProposal && /*#__PURE__*/ _jsx(AgentPlanProposalMessage, {
+                                                                     runId: message.assistantRun?.runId,
+                                                                     request: planRequestForMessage(message),
+                                                                     onSubmitGuidance: submitActiveAssistantGuidance,
+                                                                     onConfirmed: ()=>setAgentInteractionModePreference('work')
+                                                                 }, String(message.assistantRun?.runId || '') + ':' + String(planRequestForMessage(message)?.questionId || '')),
                                                                  message.files?.length ? /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                                      files: message.files,
                                                                      Icon,
@@ -9514,12 +9660,13 @@ export default function Page() {
                                                                     retryLabel: message.agentRunStatus?.mcpJobAvailable ? '查询原任务' : message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
                                                                     retryTitle: message.agentRunStatus?.mcpJobAvailable ? '只读查询进度，不重新提交' : message.images?.length ? '在新的图片生成窗口中重新生成' : '在当前对话中生成一个新版本',
                                                                     retryActivity: message.retrying && !showAgentImageLoadingCard(message) ? message.activity?.message : undefined,
+                                                                    onContinueProjectTask: message.role === 'assistant' && !message.pending && !message.retrying && projectTaskContinuationForMessage(message) ? ()=>void continueProjectTask(message) : undefined,
+                                                                    continueProjectTaskBusy: Boolean(message.retrying),
                                                                     videoPushTitle: message.task === 'one_take_video_prompt' && message.durationSeconds ? `按 ${message.durationSeconds} 秒推送到视频面板` : undefined,
                                                                     Icon: Icon,
                                                                     onCopy: ()=>void copyMessage(message.content),
                                                                     onFollowUp: ()=>followUpFromMessage(message),
                                                                     onRetry: message.remoteDelivery && !message.agentRunStatus?.mcpJobAvailable ? undefined : ()=>void retryAgentMessage(message),
-                                                                    onPushImage: ()=>pushTextToGenerate(message.content),
                                                                     onPushVideo: ()=>pushTextToVideo(message.content, true, message.durationSeconds),
                                                                     onDelete: ()=>beginAgentMessageSelection(message.id)
                                                                 })
@@ -9671,10 +9818,12 @@ export default function Page() {
                                                     onCancel: resetMessageSelection,
                                                     onDeleteSelected: ()=>void deleteSelectedAgentMessages()
                                                 }),
+                                                ps2AeFiles.receipt,
+                                                ps2AeFiles.shortcut,
                                                 agentRefs.length > 0 && /*#__PURE__*/ _jsx(CreativeReferenceStrip, {
                                                     refs: agentRefs,
                                                     Icon,
-                                                    onAdd: (files)=>void addReferences(files, 'agent'),
+                                                    onAdd: (files)=>Array.from(files).some(isPhotoshopFile) ? void addAgentAttachments(files) : void addReferences(files, 'agent'),
                                                     onRemove: (id)=>{
                                                         setAgentRefs((old)=>old.filter((x)=>x.id !== id));
                                                         setAgentFiles((old)=>old.filter((file)=>file.id !== id));
@@ -9765,6 +9914,11 @@ export default function Page() {
                                                     transformPastedText: (value)=>replaceNaturalReferenceLabels(value, agentRefs).value,
                                                     onPaste: (event)=>{
                                                         const files = Array.from(event.clipboardData.files || []);
+                                                        if (files.some(isPhotoshopFile)) {
+                                                            event.preventDefault();
+                                                            void addAgentAttachments(files);
+                                                            return;
+                                                        }
                                                         if (files.some((file)=>file.type.startsWith('image/') || file.type.startsWith('video/'))) {
                                                             event.preventDefault();
                                                             void addReferences(files, 'agent');
@@ -9833,6 +9987,7 @@ export default function Page() {
                                                     status: waitingAssistantRunStatus,
                                                     onSubmitGuidance: submitActiveAssistantGuidance,
                                                     showWaitingStop: false,
+                                                    showExecutionPlan: false,
                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                 }),
                                                 /*#__PURE__*/ _jsxs("div", {
@@ -9844,15 +9999,16 @@ export default function Page() {
                                                                 /*#__PURE__*/ _jsxs("div", {
                                                                     className: "composer-utility-group",
                                                                     children: [
-                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, approvalPolicy: state.settings.mcpApprovalPolicy || 'trusted', onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsx(AgentTerminalPanel, { ref: agentTerminalPanelRef, directory: agentProjectDirectory, projectReady: agentTerminalProjectReady, showLauncher: false, onSessionActiveChange: setAgentTerminalSessionActive }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
                                                                             variant: "add",
-                                                                            active: Boolean(agentSkillId || agentSkillMenuOpen),
+                                                                            active: Boolean(agentInteractionMode === 'plan' || agentSkillId || agentSkillMenuOpen),
                                                                             children: /*#__PURE__*/ _jsxs("section", {
                                                                                 className: "agent-composer-add-section",
                                                                                 children: [
-                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加到本轮" }),
+                                                                                    /*#__PURE__*/ _jsx("small", { children: "添加与执行" }),
                                                                                     /*#__PURE__*/ _jsxs("label", {
                                                                                         className: "agent-composer-add-action",
                                                                                         "aria-label": "添加图片或文件",
@@ -9863,6 +10019,7 @@ export default function Page() {
                                                                                                 hidden: true,
                                                                                                 accept: agentUploadAccept,
                                                                                                 multiple: true,
+                                                                                                "data-agent-settings-dismiss-on-change": "true",
                                                                                                 onChange: (e)=>{
                                                                                                     if (e.target.files) void addAgentAttachments(e.target.files);
                                                                                                     e.currentTarget.value = '';
@@ -9871,6 +10028,29 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx(Icon, { name: "upload", size: 15 }),
                                                                                             /*#__PURE__*/ _jsx("span", { children: "图片 / 文件" })
                                                                                         ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsxs("button", {
+                                                                                        type: "button",
+                                                                                        className: "agent-composer-add-action",
+                                                                                        "data-agent-settings-dismiss": "true",
+                                                                                        disabled: !agentTerminalProjectReady,
+                                                                                        title: agentTerminalProjectReady
+                                                                                            ? "打开手动交互式终端；任务中的命令由 Agent 按当前模式与审批策略独立执行"
+                                                                                            : "先选择并授权一个本机项目",
+                                                                                        "aria-label": agentTerminalSessionActive ? "打开项目终端，会话运行中" : "打开项目终端",
+                                                                                        onClick: ()=>agentTerminalPanelRef.current?.open(),
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx(Icon, { name: "terminal", size: 15 }),
+                                                                                            /*#__PURE__*/ _jsx("span", { children: "项目终端" }),
+                                                                                            /*#__PURE__*/ _jsx("small", { children: agentTerminalSessionActive ? "运行中" : agentTerminalProjectReady ? "交互会话" : "需选项目" })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsx(Ps2AeMenuItem, { count: ps2AeFiles.count }),
+                                                                                    /*#__PURE__*/ _jsx(AgentPlanModeMenuItem, {
+                                                                                        Icon: Icon,
+                                                                                        mode: agentInteractionMode,
+                                                                                        disabled: activeAgentBusy,
+                                                                                        onChange: setAgentInteractionModePreference
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsxs("button", {
                                                                                         type: "button",
@@ -9885,15 +10065,27 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("span", { children: "选择技能" }),
                                                                                             /*#__PURE__*/ _jsx("small", { children: agentSkillId ? "已指定" : "自动" })
                                                                                         ]
-                                                                                    })
+                                                                                    }),
                                                                                 ]
                                                                             })
                                                                         }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentWebMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
+                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto' || (state.settings.mcpApprovalPolicy || 'trusted') !== 'trusted'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
+                                                                                    /*#__PURE__*/ _jsxs("section", {
+                                                                                        className: "agent-composer-settings-section",
+                                                                                        children: [
+                                                                                            /*#__PURE__*/ _jsx("small", { children: "工作方式" }),
+                                                                                            /*#__PURE__*/ _jsx(AgentInteractionModeControl, { mode: agentInteractionMode, onChange: setAgentInteractionModePreference })
+                                                                                        ]
+                                                                                    }),
+                                                                                    /*#__PURE__*/ _jsx(AgentApprovalPolicyControl, {
+                                                                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
+                                                                                        disabled: agentApprovalPolicyBusy,
+                                                                                        onChange: setAgentApprovalPolicyPreference
+                                                                                    }),
                                                                                     /*#__PURE__*/ _jsxs("section", {
                                                                                         className: "agent-composer-settings-section",
                                                                                         children: [
@@ -9967,6 +10159,7 @@ export default function Page() {
                                                                     status: activeAssistantRunStatus,
                                                                     busy: activeAgentBusy,
                                                                     showLifecycleControls: false,
+                                                                    showExecutionPlan: false,
                                                                     onStop: () => void stopAgent(),
                                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                                 })
@@ -11108,6 +11301,7 @@ export default function Page() {
                                                                             onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                                             previousItem: getGalleryParent(item),
                                                                             onPreview: ()=>openViewer(item),
+                                                                            onLayers: ()=>openImageLayerWorkbench(item),
                                                                             onEdit: ()=>openEdit(item),
                                                                             onUpscale: ()=>openUpscale(item),
                                                                             onReuse: ()=>reuseItem(item),
@@ -11117,7 +11311,6 @@ export default function Page() {
                                                                             onReversePrompt: ()=>reversePrompt(item),
                                                                             onFavorite: ()=>void toggleFavorite(item),
                                                                             onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                                            onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                                             onDelete: ()=>askDeleteItems([
                                                                                     item.id
                                                                                 ])
@@ -11202,6 +11395,7 @@ export default function Page() {
                                                         onOpenOutpaint: ()=>openOutpaintEditor(item),
                                                         previousItem: getGalleryParent(item),
                                                         onPreview: ()=>openViewer(item),
+                                                        onLayers: ()=>openImageLayerWorkbench(item),
                                                         onEdit: ()=>openEdit(item),
                                                         onUpscale: ()=>openUpscale(item),
                                                         onReuse: ()=>reuseItem(item),
@@ -11211,7 +11405,6 @@ export default function Page() {
                                                         onReversePrompt: ()=>reversePrompt(item),
                                                         onFavorite: ()=>void toggleFavorite(item),
                                                         onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                        onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                         onDelete: ()=>askDeleteItems([
                                                                 item.id
                                                             ])
@@ -11470,6 +11663,7 @@ export default function Page() {
                                                                 return next;
                                                             }),
                                                         onPreview: ()=>openViewer(item),
+                                                        onLayers: ()=>openImageLayerWorkbench(item),
                                                         onEdit: ()=>openEdit(item),
                                                         onUpscale: ()=>openUpscale(item),
                                                         onReuse: ()=>reuseItem(item),
@@ -11479,7 +11673,6 @@ export default function Page() {
                                                         onReversePrompt: ()=>reversePrompt(item),
                                                         onFavorite: ()=>void toggleFavorite(item),
                                                         onDownload: ()=>void downloadImage(item.url, `SANMAO-${item.id}.png`),
-                                                        onDownloadShare: ()=>downloadShareImage(item).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
                                                         onDelete: ()=>askDeleteItems([
                                                                 item.id
                                                             ])
@@ -13651,6 +13844,7 @@ export default function Page() {
                             videoTasks,
                             canRestoreImage: canRestoreGenerationLogContext(selectedLog),
                             onRestoreImage: ()=>restoreGenerationLogContext(selectedLog),
+                            onAcceptedImageRecoveryComplete: ()=>refreshGenerationLogs({ syncNotice: false }),
                             onRestoreVideo: (task)=>{
                                 setSelectedLog(null);
                                 restoreVideoTask(task);
@@ -13822,6 +14016,16 @@ export default function Page() {
                                         })
                                     ]
                                 }),
+                                viewerItem.thoughtSummary && /*#__PURE__*/ _jsxs("details", {
+                                    children: [
+                                        /*#__PURE__*/ _jsx("summary", {
+                                            children: "查看思考摘要"
+                                        }),
+                                        /*#__PURE__*/ _jsx("p", {
+                                            children: viewerItem.thoughtSummary
+                                        })
+                                    ]
+                                }),
                                 viewerReferences.length ? /*#__PURE__*/ _jsxs("section", {
                                     className: "viewer-reference-panel",
                                     children: [
@@ -13976,7 +14180,13 @@ export default function Page() {
                                                 "下载原图"
                                             ]
                                         }),
-                                        viewerReferences.length ? /*#__PURE__*/ _jsxs("button", {
+                                        viewerItem.layerSet?.layers?.length ? /*#__PURE__*/ _jsx("button", {
+                                            type: "button",
+                                            className: "image-layer-card-action",
+                                            onClick: ()=>openImageLayerWorkbench(viewerItem),
+                                            children: `查看 ${viewerItem.layerSet.layers.length} 个图层`
+                                        }) : null,
+                                        /*#__PURE__*/ _jsxs("button", {
                                             type: "button",
                                             className: "download-share-primary",
                                             onClick: ()=>void downloadShareImage(viewerItem).catch((error)=>notify(error instanceof Error ? error.message : '分享版下载失败')),
@@ -13987,7 +14197,7 @@ export default function Page() {
                                                 }),
                                                 "下载分享版"
                                             ]
-                                        }) : null,
+                                        }),
                                         /*#__PURE__*/ _jsxs("button", {
                                             type: "button",
                                             className: "danger",
@@ -14183,6 +14393,12 @@ export default function Page() {
                         children: "\xd7"
                     })
                 ]
+            }),
+            imageLayerWorkbenchItem && /*#__PURE__*/ _jsx(ImageLayerWorkbench, {
+                key: imageLayerWorkbenchItem.id,
+                item: imageLayerWorkbenchItem,
+                onClose: ()=>setImageLayerWorkbenchItem(null),
+                onNotify: notify
             }),
             toast && /*#__PURE__*/ _jsx("div", {
                 className: "toast",

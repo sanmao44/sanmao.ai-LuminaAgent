@@ -21,7 +21,8 @@ export type SpeechVoiceRuntime = {
 export function speechVoicesEndpoint(provider: RuntimeProvider, modelId = '') {
   let base = runtimeBaseUrl(provider).replace(/\/+$/, '');
   const publicModel = parseCangyuanRoutedModelName(String(modelId || '').split(':').at(-1)?.split('/').at(-1) || '').publicModel;
-  if (isCangyuanProvider(provider) && /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts|-clone)?$|^minimax-voice-clone$/i.test(publicModel)) {
+  if (isCangyuanProvider(provider) && (/^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)(?:-tts|-clone)?$|^minimax-voice-clone$/i.test(publicModel)
+    || publicModel === 'elevenlabs-voice-changer')) {
     base = base.replace(/^https:\/\/ai\.cangyuansuanli\.cn(?=\/|$)/i, 'https://direct-api.cangyuansuanli.cn');
   }
   return /\/v1$/i.test(base) ? `${base}/audio/voices` : `${base}/v1/audio/voices`;
@@ -112,9 +113,9 @@ export async function registerCangyuanSpeechVoice(
         name: input.name,
         url: input.url,
         consent: true,
-        ...(input.registrationModel === 'minimax-voice-clone' && input.previewText ? { preview_text: input.previewText } : {}),
-        ...(input.registrationModel === 'minimax-voice-clone' && input.languageTag ? { language_tag: input.languageTag } : {}),
-        ...(input.registrationModel === 'minimax-voice-clone' && input.needNoiseReduction !== undefined ? { need_noise_reduction: input.needNoiseReduction } : {}),
+        ...(input.registrationModel === 'minimax-audio-voice-clone' && input.previewText ? { preview_text: input.previewText } : {}),
+        ...(input.registrationModel === 'minimax-audio-voice-clone' && input.languageTag ? { language_tag: input.languageTag } : {}),
+        ...(input.registrationModel === 'minimax-audio-voice-clone' && input.needNoiseReduction !== undefined ? { need_noise_reduction: input.needNoiseReduction } : {}),
       }),
       signal: withTimeout(signal, 270_000),
     });
@@ -136,7 +137,8 @@ export async function listCangyuanSpeechVoices(
   signal?: AbortSignal,
 ): Promise<readonly SpeechVoiceRecord[]> {
   const url = new URL(speechVoicesEndpoint(runtime.provider, runtime.model.rawId));
-  url.searchParams.set('model', input.catalogModel || input.registrationModel);
+  const registrationCatalogModel = input.registrationModel.replace(/^(minimax-speech-2\.8-(?:hd|turbo))-clone$/u, '$1');
+  url.searchParams.set('model', input.catalogModel || registrationCatalogModel);
   let response: Response;
   try {
     response = await fetch(url.toString(), {

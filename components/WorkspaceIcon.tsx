@@ -29,6 +29,7 @@ export const workspaceSymbols = {
   music: <><path d="M9 17V6l11-2v11M9 10l11-2" /><ellipse className="icon-plane" cx="6" cy="17.5" rx="3" ry="2.5" /><ellipse className="icon-plane" cx="17" cy="15.5" rx="3" ry="2.5" /></>,
   cube: <><path className="icon-plane" d="m12 2 9 5v10l-9 5-9-5V7Z" /><path d="m3 7 9 5 9-5m-9 5v10M7.5 4.5l9 5" /></>,
   keyboard: <><rect className="icon-plane" x="2" y="5" width="20" height="14" rx="3" /><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15.5h8" /></>,
+  terminal: <><rect className="icon-plane" x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></>,
   snap: <><path d="M12 2v5m0 10v5M2 12h5m10 0h5" /><rect className="icon-plane" x="5" y="5" width="14" height="14" rx="4" /><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" /></>,
   motion: <><path d="M2.5 7H8m-5.5 5H6m-3.5 5H8" /><path className="icon-plane" d="m15 5 7 7-7 7-7-7Z" /></>,
   cut: <><circle cx="6" cy="6.5" r="3" /><circle cx="6" cy="17.5" r="3" /><path d="m8.6 8 12 11M8.6 16l12-11" /></>,

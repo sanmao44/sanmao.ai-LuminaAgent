@@ -2,11 +2,14 @@
   [int]$Port = 0,
   [switch]$NonInteractive = $false,
   [switch]$Lan = $false,
+  [switch]$LocalMode = $false,
+  [switch]$PersistLanPassword = $false,
   [switch]$ForceRestart = $false,
   [switch]$FreeRelay = $false,
   [switch]$ForceBuild = $false,
   [switch]$SkipBuild = $false,
-  [string]$OperationToken = ''
+  [string]$OperationToken = '',
+  [string]$RuntimeOperationId = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +42,24 @@ if ([string]::IsNullOrWhiteSpace($env:SANMAO_DATA_DIR) -and
   $env:SANMAO_INSTALL_MODE = 'installed'
 }
 $dataDir = Resolve-SanmaoDataDir -Root $root
+$networkModePreferencePath = Join-Path $dataDir 'network-mode.json'
+function Get-SanmaoNetworkModePreference {
+  try {
+    $saved = Get-Content -LiteralPath $networkModePreferencePath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($saved.mode -eq 'lan') { return 'lan' }
+  } catch {}
+  return 'local'
+}
+function Save-SanmaoNetworkModePreference([string]$Mode) {
+  if ($Mode -notin @('local', 'lan')) { throw '网络模式无效。' }
+  $directory = Split-Path -Parent $networkModePreferencePath
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+  $temporaryPath = "$networkModePreferencePath.$PID.tmp"
+  $json = [ordered]@{ mode = $Mode; updatedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($temporaryPath, $json, $utf8NoBom)
+  Move-Item -LiteralPath $temporaryPath -Destination $networkModePreferencePath -Force
+}
 
 # Prefer a supported system Node.js 24/26, but bootstrap an app-owned runtime when a
 # newly installed computer has no Node.js/PATH yet. The runtime lives under
@@ -69,8 +90,9 @@ if ($portStart -ge 3210 -and $portStart -le 3220) { $portStart = 3210 }
 $portEnd = $portStart + 10
 $portRange = $portStart..$portEnd
 $legacyPortRange = 3000..3010
-$networkMode = if ($Lan.IsPresent) { 'lan' } else { 'local' }
-$bindHost = if ($Lan.IsPresent) { '0.0.0.0' } else { '127.0.0.1' }
+if ($Lan.IsPresent -and $LocalMode.IsPresent) { throw '不能同时指定本机模式和局域网模式。' }
+$networkMode = if ($Lan.IsPresent) { 'lan' } elseif ($LocalMode.IsPresent) { 'local' } else { Get-SanmaoNetworkModePreference }
+$bindHost = if ($networkMode -eq 'lan') { '0.0.0.0' } else { '127.0.0.1' }
 $lanPasswordPath = Join-Path $dataDir 'lan-password'
 $legacyMarkerPath = Join-Path $env:TEMP 'sanmao-ai-studio-instance.lock'
 $script:serverProcess = $null
@@ -84,12 +106,91 @@ $env:SANMAO_PROVIDER_CONFIG_DIR = Resolve-SanmaoProviderConfigDir -Root $root
 Initialize-SanmaoLauncher -Root $root -PortStart $portStart -PortEnd $portEnd -LegacyPortStart 3000 -LegacyPortEnd 3010 -LogPath (Join-Path $dataDir 'logs\launcher.log')
 
 $operationLockPath = Join-Path $dataDir 'update-staging\update.lock'
+$runtimeRestartStatusPath = Join-Path $dataDir 'runtime-restart\status.json'
+function Write-SanmaoRuntimeProgress([int]$Percent, [string]$Message) {
+  $boundedPercent = [Math]::Max(0, [Math]::Min(100, $Percent))
+  Write-Host ("SANMAO_PROGRESS|{0}|{1}" -f $boundedPercent, $Message)
+  if ([string]::IsNullOrWhiteSpace($RuntimeOperationId)) { return }
+  try {
+    $current = Get-Content -LiteralPath $runtimeRestartStatusPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ([string]$current.operationId -ne $RuntimeOperationId) { return }
+    $payload = [ordered]@{}
+    foreach ($property in $current.PSObject.Properties) { $payload[$property.Name] = $property.Value }
+    $currentPercent = 0
+    if ($null -ne $payload.progressPercent) { $currentPercent = [int]$payload.progressPercent }
+    $payload.progressPercent = [Math]::Max($currentPercent, [Math]::Max(0, [Math]::Min(99, $Percent)))
+    $payload.progressMessage = $Message
+    $payload.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    $temporary = "$runtimeRestartStatusPath.$RuntimeOperationId.$PID.tmp"
+    $json = $payload | ConvertTo-Json -Depth 10
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($temporary, $json, $utf8NoBom)
+    Move-Item -LiteralPath $temporary -Destination $runtimeRestartStatusPath -Force
+  } catch {}
+}
+
+function Test-SanmaoAbandonedRestart([object]$Lock) {
+  if ([string]$Lock.kind -ne 'restart' -or -not $Lock.operationId -or [string]::IsNullOrWhiteSpace([string]$Lock.token)) { return $false }
+  try {
+    $status = Get-Content -LiteralPath $runtimeRestartStatusPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ([string]$status.state -ne 'starting' -or [string]$status.operationId -ne [string]$Lock.operationId) { return $false }
+    $startedAt = [DateTimeOffset]::Parse([string]$status.startedAt).ToUniversalTime()
+    if (([DateTimeOffset]::UtcNow - $startedAt).TotalMilliseconds -lt 600000) { return $false }
+    $owner = Get-Process -Id ([int]$Lock.pid) -ErrorAction SilentlyContinue
+    if (-not $owner -or $owner.ProcessName -ne 'node') { return $false }
+    $drainPath = Join-Path $dataDir 'runtime-draining.json'
+    $drain = Get-Content -LiteralPath $drainPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ([string]$drain.operationId -ne [string]$Lock.operationId -or [int]$drain.pid -ne [int]$Lock.pid) { return $false }
+
+    $requestDir = Join-Path $dataDir 'runtime-requests'
+    if (Test-Path -LiteralPath $requestDir) {
+      foreach ($requestFile in @(Get-ChildItem -LiteralPath $requestDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $request = $null
+        try { $request = Get-Content -LiteralPath $requestFile.FullName -Raw -ErrorAction Stop | ConvertFrom-Json } catch {}
+        $requestOwner = if ($request -and [int]$request.pid -gt 0) { Get-Process -Id ([int]$request.pid) -ErrorAction SilentlyContinue } else { $null }
+        if ($requestOwner) { return $false }
+        Remove-Item -LiteralPath $requestFile.FullName -Force -ErrorAction SilentlyContinue
+      }
+    }
+
+    $recovered = [ordered]@{
+      operationId = [string]$status.operationId
+      state = 'failed'
+      targetMode = [string]$status.targetMode
+      startedAt = [string]$status.startedAt
+      updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+      progressPercent = 100
+      progressMessage = '已解除卡住的启动任务，可以重新尝试。'
+      activeRequests = 0
+      error = '启动进程未能接管任务，卡住的状态已自动恢复。'
+    }
+    if ($status.version) { $recovered.version = [string]$status.version }
+    $temporary = "$runtimeRestartStatusPath.$($status.operationId).$PID.recovered.tmp"
+    $json = $recovered | ConvertTo-Json -Depth 8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($temporary, $json, $utf8NoBom)
+    Move-Item -LiteralPath $temporary -Destination $runtimeRestartStatusPath -Force
+
+    $latestLock = Get-Content -LiteralPath $operationLockPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ([string]$latestLock.token -eq [string]$Lock.token -and [string]$latestLock.operationId -eq [string]$Lock.operationId) {
+      Remove-Item -LiteralPath $operationLockPath -Force -ErrorAction SilentlyContinue
+    }
+    $latestDrain = Get-Content -LiteralPath $drainPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    if ([string]$latestDrain.operationId -eq [string]$Lock.operationId) { Remove-Item -LiteralPath $drainPath -Force -ErrorAction SilentlyContinue }
+    Write-SanmaoLauncherLog '已恢复一个未被启动进程接管的过期重启任务。' 'WARN'
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Assert-SanmaoOperationLock {
   if (-not (Test-Path -LiteralPath $operationLockPath)) { return }
   try {
     $lock = Get-Content -LiteralPath $operationLockPath -Raw -ErrorAction Stop | ConvertFrom-Json
     $lockToken = [string]$lock.token
     if ($OperationToken -and $lockToken -and $OperationToken -eq $lockToken) { return }
+    if (Test-SanmaoAbandonedRestart -Lock $lock) { return }
     $ownerPid = [int]$lock.pid
     $ownerAlive = $ownerPid -gt 0 -and (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
     $ageMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - ([DateTimeOffset]$lock.startedAt).ToUnixTimeMilliseconds()
@@ -424,6 +525,8 @@ try {
   $parentProcess = if ($parentId -gt 0) { Get-CimInstance Win32_Process -Filter ('ProcessId=' + $parentId) -ErrorAction SilentlyContinue } else { $null }
   $switchList = @()
   if ($Lan.IsPresent) { $switchList += '-Lan' }
+  if ($LocalMode.IsPresent) { $switchList += '-LocalMode' }
+  if ($PersistLanPassword.IsPresent) { $switchList += '-PersistLanPassword' }
   if ($FreeRelay.IsPresent) { $switchList += '-FreeRelay' }
   if ($NonInteractive.IsPresent) { $switchList += '-NonInteractive' }
   if ($ForceBuild.IsPresent) { $switchList += '-ForceBuild' }
@@ -495,24 +598,14 @@ function Get-SanmaoServerInfo([int]$port) {
   try {
     $data = $health.Content | ConvertFrom-Json
     if ($data.service -ne 'sanmao-ai-studio') { return $null }
-    $relayMode = 'unknown'
-    $relayConfigured = $false
-    $relay = Invoke-SanmaoLocalHttp -Port $port -Path '/api/relay/status' -TimeoutMs 1000
-    if ($relay.Ok -and $relay.StatusCode -ge 200 -and $relay.StatusCode -lt 300) {
-      try {
-        $relayData = $relay.Content | ConvertFrom-Json
-        if ($relayData.mode -in @('relay', 'self-hosted', 'unavailable')) { $relayMode = [string]$relayData.mode }
-        $relayConfigured = [bool]$relayData.relayConfigured
-      } catch {}
-    }
+
     return [pscustomobject]@{
       Port = $port
       Version = [string]$data.version
       BuildId = [string]$data.buildId
       NetworkMode = if ($data.networkMode -eq 'lan') { 'lan' } else { 'local' }
       LifecycleEnabled = [bool]$data.lifecycleEnabled
-      MediaRelayMode = $relayMode
-      MediaRelayConfigured = $relayConfigured
+      MediaRelayFailoverEnabled = [bool]$data.automaticMediaRelayFailoverEnabled
     }
   } catch { return $null }
 }
@@ -868,7 +961,10 @@ function Invoke-SanmaoProgressStep {
     [string]$SizePath = '',
     [string]$SizeLabel = '已写入',
     [string]$QuietHint = '',
-    [int]$IntervalSeconds = 8
+    [int]$IntervalSeconds = 8,
+    [int]$RuntimeProgressStart = 0,
+    [int]$RuntimeProgressEnd = 0,
+    [string]$RuntimeProgressMessage = ''
   )
 
   $logDir = Split-Path -Parent $LogPath
@@ -898,6 +994,13 @@ function Invoke-SanmaoProgressStep {
     $logLines = @(Read-SanmaoLogLines -Path $LogPath)
     if ($logLines.Count -gt 0) { $message += ' ｜ ' + (Format-SanmaoLogLine $logLines[-1]) }
     Write-Host $message -ForegroundColor DarkGray
+    if ($RuntimeProgressEnd -gt $RuntimeProgressStart) {
+      $elapsedSeconds = ((Get-Date) - $started).TotalSeconds
+      $estimatedProgress = [Math]::Min($RuntimeProgressEnd - 1, $RuntimeProgressStart + [Math]::Floor($elapsedSeconds / 15))
+      if ($RuntimeProgressMessage) {
+        Write-SanmaoRuntimeProgress -Percent $estimatedProgress -Message ($RuntimeProgressMessage + '（进度估算）')
+      }
+    }
     if ($QuietHint -and ($ticks % 8) -eq 0) { Write-Host ('   提示：' + $QuietHint) -ForegroundColor DarkGray }
   }
   $process.WaitForExit()
@@ -906,6 +1009,36 @@ function Invoke-SanmaoProgressStep {
 function Stop-StartedServer {
   if ($script:serverProcess -and -not $script:serverProcess.HasExited) {
     Stop-Process -Id $script:serverProcess.Id -Force -ErrorAction SilentlyContinue
+  }
+}
+function Test-SanmaoFreeRelayWatchRunning([string]$Root) {
+  $escapedRoot = [regex]::Escape($Root)
+  $watchers = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.ProcessId -ne $PID -and
+    $_.CommandLine -and
+    $_.CommandLine -match 'free-relay-watch\.ps1' -and
+    $_.CommandLine -match $escapedRoot
+  })
+  return $watchers.Count -gt 0
+}
+function Start-SanmaoFreeRelayWatch([string]$Root, [int]$TargetProcessId, [int]$OriginPort) {
+  if (-not $script:FreeRelayRequested -or $TargetProcessId -le 0 -or (Test-SanmaoFreeRelayWatchRunning -Root $Root)) { return $false }
+  try {
+    $watchScript = Join-Path $PSScriptRoot 'free-relay-watch.ps1'
+    $watchOutPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.out.log')
+    $watchErrPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.err.log')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $watchOutPath) | Out-Null
+    Start-Process -FilePath 'powershell.exe' `
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchScript, '-Root', $Root, '-TargetProcessId', [string]$TargetProcessId, '-OriginPort', [string]$OriginPort) `
+      -WorkingDirectory $Root `
+      -WindowStyle Hidden `
+      -RedirectStandardOutput $watchOutPath `
+      -RedirectStandardError $watchErrPath | Out-Null
+    Write-SanmaoLauncherLog "已为服务 PID $TargetProcessId 启动媒体中转后台监视器。" 'INFO'
+    return $true
+  } catch {
+    Write-SanmaoLauncherLog "媒体中转后台监视器启动失败：$($_.Exception.Message)" 'WARN'
+    return $false
   }
 }
 function Fail([string]$text) {
@@ -931,6 +1064,7 @@ function Fail([string]$text) {
 }
 
 Assert-SanmaoOperationLock
+Write-SanmaoRuntimeProgress -Percent 4 -Message '启动进程已接手，正在准备启动环境。'
 
 function Read-SanmaoSecret {
   $secure = Read-Host -AsSecureString
@@ -970,13 +1104,14 @@ function Ensure-SanmaoLanPassword {
   $configured = $env:SANMAO_ADMIN_PASSWORD
   if ($configured -and $configured.Trim().Length -ge 8) {
     $env:SANMAO_ADMIN_PASSWORD = $configured.Trim()
+    if ($PersistLanPassword.IsPresent) { Save-SanmaoLanPassword $env:SANMAO_ADMIN_PASSWORD }
     return
   }
   if ($configured) {
     Fail '局域网模式要求 SANMAO_ADMIN_PASSWORD 至少 8 位。'
   }
   if ($script:NonInteractive) {
-    Fail '局域网模式需要管理员密码。请设置 SANMAO_ADMIN_PASSWORD 后重试，或直接双击局域网启动器。'
+    Fail '局域网模式需要管理员密码。请在应用设置中开启局域网访问，或使用桌面启动界面完成设置。'
   }
   Write-Host '局域网模式需要设置管理员密码（至少 8 位，仅用于本次服务，不会写入项目文件）。' -ForegroundColor Yellow
   Write-Host '请输入管理员密码：' -ForegroundColor Yellow
@@ -1016,26 +1151,26 @@ $existing = Find-ExistingServer
 if ($existing) {
   $existingPort = [int]$existing.Port
   $modeMismatch = $existing.NetworkMode -ne $networkMode
-  $lifecycleMismatch = $existing.LifecycleEnabled -ne (-not $Lan.IsPresent)
+  $lifecycleMismatch = $existing.LifecycleEnabled -ne ($networkMode -eq 'local')
   $identityStale = Test-SanmaoServerIdentityStale -ServerInfo $existing
-  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale) -or (Test-SanmaoBuildStale)
-  if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $Lan.IsPresent) { Ensure-SanmaoLanPassword }
+  $buildStale = $identityStale -or (Test-SanmaoServedBuildStale)
+  if (-not $SkipBuild.IsPresent -and -not $buildStale) {
+    $buildStale = Test-SanmaoBuildStale
+  }
+  if (($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent) -and $networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
   $freeRelayMismatch =
-    ($script:FreeRelayRequested -and (
-      $existing.MediaRelayMode -ne 'relay' -or
-      -not (Test-SanmaoFreeRelayTunnel -Root $root) -or
-      -not (Test-SanmaoFreeRelayReachable -Root $root)
-    )) -or
-    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root)) -or
-    (-not $script:MediaRelayRequired -and $existing.MediaRelayMode -eq 'relay')
+    ($script:FreeRelayRequested -ne $existing.MediaRelayFailoverEnabled) -or
+    (-not $script:FreeRelayRequested -and (Test-SanmaoFreeRelayTunnel -Root $root))
   if ($modeMismatch -or $lifecycleMismatch -or $buildStale -or $ForceRestart.IsPresent -or $freeRelayMismatch) {
-    $reason = if ($freeRelayMismatch -and $script:MediaRelayRequired) { '正在准备免费媒体中转通道' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
+    $reason = if ($freeRelayMismatch -and $script:FreeRelayRequested) { '正在准备备用临时媒体通道' } elseif ($freeRelayMismatch -and $script:MediaRelayRequired -and $script:SharedMediaRelayConfigured) { '正在切换到固定共享媒体中转' } elseif ($freeRelayMismatch) { '正在关闭不需要的临时媒体通道' } elseif ($ForceRestart.IsPresent) { '正在应用新的局域网管理员密码' } elseif ($modeMismatch) { '正在切换网络共享模式' } elseif ($lifecycleMismatch) { '正在更新本地服务生命周期设置' } elseif ($identityStale) { '检测到当前服务不是本次构建' } else { '检测到源码比当前构建更新' }
     Write-Host "$reason，正在重启旧服务：http://127.0.0.1:$existingPort" -ForegroundColor Yellow
+    Write-SanmaoRuntimeProgress -Percent 10 -Message '正在停止当前服务。'
     Stop-SanmaoProcessAtPort $existingPort
     if (-not (Wait-SanmaoPortReleased $existingPort)) {
       Fail "旧服务仍占用端口 $existingPort，已停止启动以避免继续使用旧页面。请运行停止 SANMAO.AI - Windows.cmd 后重试。"
     }
   } else {
+    Save-SanmaoNetworkModePreference $networkMode
     if ($existing.NetworkMode -eq 'lan') {
       Write-Host "SANMAO.AI 局域网共享已在运行（本机：http://127.0.0.1:$existingPort）" -ForegroundColor Green
       Show-SanmaoLanAccess $existingPort
@@ -1043,6 +1178,10 @@ if ($existing) {
     } else {
       Write-Host "SANMAO.AI 已在运行：http://127.0.0.1:$existingPort" -ForegroundColor Green
       $openUrl = Get-SanmaoLocalUrl -Port $existingPort
+    }
+    if ($script:FreeRelayRequested -and $existing.MediaRelayFailoverEnabled) {
+      $relayProcess = @(Get-SanmaoNextProcessesAtPort $existingPort) | Select-Object -First 1
+      if ($relayProcess) { Start-SanmaoFreeRelayWatch -Root $root -TargetProcessId ([int]$relayProcess.ProcessId) -OriginPort $existingPort | Out-Null }
     }
     Remove-Item -LiteralPath $legacyMarkerPath -Force -ErrorAction SilentlyContinue
     Release-LauncherMutex
@@ -1052,7 +1191,7 @@ if ($existing) {
 }
 Remove-Item -LiteralPath $legacyMarkerPath -Force -ErrorAction SilentlyContinue
 
-if ($Lan.IsPresent) { Ensure-SanmaoLanPassword }
+if ($networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
 
 # Clean stale project-owned Next services before dependency install and again
 # before choosing a port. This reclaims hung/legacy/relative-path servers that
@@ -1068,6 +1207,7 @@ Write-Host "        SANMAO.AI 一键启动器 $launcherVersion" -ForegroundColor
 Write-Host '========================================' -ForegroundColor DarkGray
 
 # 1. Check Node.js
+Write-SanmaoRuntimeProgress -Percent 18 -Message '正在检查 Node.js 运行环境。'
 Write-Step '检查 Node.js'
 try {
   $nodeVersionText = (& node --version 2>$null).Trim()
@@ -1129,6 +1269,7 @@ try {
 Write-Host "npm：$npmVersion" -ForegroundColor Green
 
 # 2. Install/repair dependencies
+Write-SanmaoRuntimeProgress -Percent 24 -Message '正在检查程序依赖。'
 Write-Step '检查并安装程序依赖'
 if ($SkipBuild.IsPresent) {
   if (-not (Test-Path '.\node_modules\.bin\next.cmd')) {
@@ -1189,20 +1330,21 @@ if ($SkipBuild.IsPresent) {
       # own FFmpeg downloader is an order of magnitude slower on some networks.
       # In a redirected, non-TTY process npm prints nothing while downloading, so
       # the launcher heartbeat below is the only progress the user can see.
-      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm ci' + $npmRegistryArg + ' ' + $npmOptionArgs + ' --ignore-scripts') -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint
+      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm ci' + $npmRegistryArg + ' ' + $npmOptionArgs + ' --ignore-scripts') -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint -RuntimeProgressStart 25 -RuntimeProgressEnd 43 -RuntimeProgressMessage '正在安装程序依赖'
       if ($npmExit -eq 0) {
         [void](Install-SanmaoFfmpegBinary -TargetPath $ffmpegBinaryPath)
-        $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm rebuild --no-audit --no-fund' + $npmRegistryArg) -LogPath $npmLogPath -SizePath '' -SizeLabel '' -QuietHint ''
+        Write-SanmaoRuntimeProgress -Percent 43 -Message '依赖已下载，正在完成组件安装。'
+        $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm rebuild --no-audit --no-fund' + $npmRegistryArg) -LogPath $npmLogPath -SizePath '' -SizeLabel '' -QuietHint '' -RuntimeProgressStart 43 -RuntimeProgressEnd 46 -RuntimeProgressMessage '正在完成依赖安装'
       }
     } else {
       # Reconcile the existing tree instead of wiping it: npm ci deletes
       # node_modules, which also threw the downloaded FFmpeg binary away.
-      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm install' + $npmRegistryArg + ' ' + $npmOptionArgs) -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint
+      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm install' + $npmRegistryArg + ' ' + $npmOptionArgs) -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint -RuntimeProgressStart 25 -RuntimeProgressEnd 43 -RuntimeProgressMessage '正在安装程序依赖'
     }
     if ($npmExit -ne 0 -and -not $npmRegistry -and $env:SANMAO_NO_MIRROR -ne '1') {
       Write-Host '官方源安装失败，正在改用国内镜像重试。' -ForegroundColor Yellow
       $npmLogPath = $npmMirrorLogPath
-      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm install ' + $npmOptionArgs + ' --registry=https://registry.npmmirror.com') -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint
+      $npmExit = Invoke-SanmaoProgressStep -CommandLine ('npm install ' + $npmOptionArgs + ' --registry=https://registry.npmmirror.com') -LogPath $npmLogPath -SizePath $npmSizePath -SizeLabel $npmSizeLabel -QuietHint $npmQuietHint -RuntimeProgressStart 25 -RuntimeProgressEnd 43 -RuntimeProgressMessage '正在从备用源安装程序依赖'
     }
     if ($npmExit -ne 0) {
       Write-Host ''
@@ -1236,9 +1378,9 @@ if ($SkipBuild.IsPresent) {
 }
 
 # 3. Build production bundle（智能构建：代码没变就跳过，固定使用 webpack）
+Write-SanmaoRuntimeProgress -Percent 46 -Message '依赖检查完成，正在检查网页构建产物。'
 Write-Step '检查构建产物是否最新'
 
-$nextCmd = Join-Path $root 'node_modules\.bin\next.cmd'
 $buildIdPath = Join-Path $root '.next\BUILD_ID'
 
 $needBuild = (-not $SkipBuild.IsPresent) -and (($ForceBuild.IsPresent) -or ($env:SANMAO_FORCE_BUILD -eq '1') -or (-not (Test-SanmaoBuildArtifacts)))
@@ -1265,10 +1407,19 @@ if ($SkipBuild.IsPresent) {
   } else {
   Write-Host '需要重新构建（首次运行或代码有更新）。只需等这一次，之后启动会直接跳过构建。' -ForegroundColor Yellow
   Write-Host '使用 webpack 构建，避免 Turbopack 在中文内容中的字符边界崩溃。' -ForegroundColor Yellow
+  Write-SanmaoRuntimeProgress -Percent 55 -Message 'Next.js 将检查 TypeScript 并构建网页。'
+  # Capture the version this single webpack build is intended to include. If
+  # source edits continue during webpack, the saved fingerprint stays behind;
+  # the next launcher run will build those edits once.
+  $buildSourceFingerprint = Get-SanmaoSourceFingerprint
   Remove-Item -LiteralPath $serverStdoutPath, $serverStderrPath -Force -ErrorAction SilentlyContinue
   Clear-SanmaoBuildArtifactMarkers
-  & $nextCmd build --webpack
-  if ($LASTEXITCODE -ne 0) {
+  $buildLogPath = Join-Path $dataDir 'logs\runtime-web-build.log'
+  $env:SANMAO_BUILD_SOURCE_FINGERPRINT = $buildSourceFingerprint
+  $buildExitCode = Invoke-SanmaoProgressStep -CommandLine 'npm run build' -LogPath $buildLogPath -QuietHint '' -IntervalSeconds 4 -RuntimeProgressStart 56 -RuntimeProgressEnd 92 -RuntimeProgressMessage '正在构建网页'
+  Remove-Item Env:SANMAO_BUILD_SOURCE_FINGERPRINT -ErrorAction SilentlyContinue
+  if ($buildExitCode -ne 0) {
+    Show-SanmaoLogTail -Path $buildLogPath -TailLines 30
     Fail '网页构建失败。请把本窗口中“构建失败”上方的报错截图发给我。'
   }
   if (-not (Wait-SanmaoBuildArtifacts)) {
@@ -1283,11 +1434,13 @@ if ($SkipBuild.IsPresent) {
   }
   Write-Host '构建产物已是最新，跳过构建，直接启动。' -ForegroundColor Green
 }
+Write-SanmaoRuntimeProgress -Percent 93 -Message '网页构建已就绪，正在启动本机服务。'
 
 # 4. Use the fixed application port after reclaiming any owned stale listeners
 # again. The old 3210..3220 range remains cleanup-only for older launchers; it
 # must never become a second browser origin.
 Write-Step '启动 SANMAO.AI'
+Write-SanmaoRuntimeProgress -Percent 94 -Message '正在启动服务并执行健康检查。'
 if (-not (Clear-SanmaoOwnedServers -Ports @($legacyPortRange + $portRange))) {
   Write-SanmaoLauncherLog '启动前仍有旧服务端口未释放。' 'WARN'
 }
@@ -1325,11 +1478,11 @@ if ($freeRelayRequested) {
   }
   Stop-SanmaoFreeRelayTunnel -Root $root
   if ($script:SharedMediaRelayConfigured -and $script:MediaRelayRequired -and -not $script:ExplicitMediaRelayConfigured) {
-    Write-SanmaoLauncherLog '已配置固定媒体中转地址；本机免费通道作为故障备用。' 'INFO'
+    Write-SanmaoLauncherLog '已配置固定共享媒体中转；跳过不稳定的本机临时通道。' 'INFO'
   }
 }
 
-if ($Lan.IsPresent) {
+if ($networkMode -eq 'lan') {
   Remove-Item Env:SANMAO_LIFECYCLE -ErrorAction SilentlyContinue
 } else {
   $env:SANMAO_LIFECYCLE = '1'
@@ -1359,6 +1512,10 @@ Write-SanmaoLauncherLog "已启动服务进程 PID $($script:serverProcess.Id)�
 $ready = $false
 for ($i = 0; $i -lt 150; $i++) {
   Start-Sleep -Milliseconds 200
+  if (($i % 15) -eq 0) {
+    $startupProgress = 94 + [int][Math]::Floor(($i / 150) * 5)
+    Write-SanmaoRuntimeProgress -Percent $startupProgress -Message ('正在等待服务响应（' + $i + '/150 次检查）。')
+  }
   if ($script:serverProcess.HasExited) { break }
   if (-not (Test-LocalPortOpen $port)) { continue }
   $serverInfo = Get-SanmaoServerInfo $port
@@ -1368,6 +1525,7 @@ for ($i = 0; $i -lt 150; $i++) {
 if (-not $ready) {
   Fail '服务器没有在预期时间内启动。'
 }
+Write-SanmaoRuntimeProgress -Percent 99 -Message '健康检查通过，正在完成网络模式切换。'
 
 $runningBuildId = Get-SanmaoBuildId
 if ($runningBuildId) {
@@ -1380,40 +1538,13 @@ if (Test-Path -LiteralPath $builtSourceFingerprintPath -PathType Leaf) {
 }
 
 if ($freeRelayRequested) {
-  Write-Host '正在准备免费媒体中转通道…' -ForegroundColor Yellow
-  $freeRelayInfo = Start-SanmaoFreeRelayTunnel -Root $root -OriginPort $port
-  if ($freeRelayInfo) {
-    # The server reads the current URL from public-url.txt on each upload, so
-    # recovery does not require restarting the Next process.
-    $env:SANMAO_RELAY_MODE = '1'
-    $env:SANMAO_RELAY_PUBLIC_BASE_URL = $freeRelayInfo.PublicUrl
-    $env:SANMAO_MEDIA_RELAY_URL = $freeRelayInfo.PublicUrl
-    Write-SanmaoLauncherLog "已启动免费临时通道：$($freeRelayInfo.PublicUrl)" 'INFO'
-  } else {
-    Write-SanmaoLauncherLog '免费临时通道首次启动失败，监视器将自动重试。' 'WARN'
-  }
-  try {
-    $watchScript = Join-Path $PSScriptRoot 'free-relay-watch.ps1'
-    # The long-lived relay watchdog must not inherit this process's stdout/stderr
-    # handles, otherwise a parent that pipes this script's output (e.g. restart.ps1's
-    # Invoke-SanmaoScript) can block forever waiting for EOF. Redirect it to its own
-    # dedicated log files instead.
-    $watchOutPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.out.log')
-    $watchErrPath = Join-Path $dataDir ('logs\free-relay-watch-' + [guid]::NewGuid().ToString('N') + '.err.log')
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $watchOutPath) | Out-Null
-    Start-Process -FilePath 'powershell.exe' `
-      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchScript, '-Root', $root, '-TargetProcessId', [string]$script:serverProcess.Id, '-OriginPort', [string]$port) `
-      -WorkingDirectory $root `
-      -WindowStyle Hidden `
-      -RedirectStandardOutput $watchOutPath `
-      -RedirectStandardError $watchErrPath | Out-Null
-  } catch {
-    Write-SanmaoLauncherLog "免费临时通道自动清理监视器启动失败：$($_.Exception.Message)" 'WARN'
-  }
+  Write-Host '本地服务已就绪，免费媒体中转将在后台连接。' -ForegroundColor DarkGray
+  Start-SanmaoFreeRelayWatch -Root $root -TargetProcessId ([int]$script:serverProcess.Id) -OriginPort $port | Out-Null
 }
 
 $url = Get-SanmaoLocalUrl -Port $port
-if ($Lan.IsPresent) {
+Save-SanmaoNetworkModePreference $networkMode
+if ($networkMode -eq 'lan') {
   Write-Host "SANMAO.AI 局域网共享已启动（本机：$url）" -ForegroundColor Green
   Show-SanmaoLanAccess $port
   $openUrl = "$url/canvas"

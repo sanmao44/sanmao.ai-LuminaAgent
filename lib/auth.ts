@@ -7,7 +7,8 @@ export type SanmaoNetworkMode = 'local' | 'lan';
 export function isLoopbackRequest(request: Request) {
   try {
     const url = new URL(request.url);
-    const hostname = url.hostname.toLowerCase();
+    const host = String(request.headers.get('host') || '').trim();
+    const hostname = (host ? new URL(`http://${host}`).hostname : url.hostname).toLowerCase();
     return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
   } catch { return false; }
 }
@@ -91,6 +92,12 @@ export function isTrustedAppRequest(request: Request) {
   return isLoopbackRequest(request) || isAdminRequest(request);
 }
 
+/** Host-operated capabilities are available locally, or to authenticated admins in LAN mode. */
+export function isAuthorizedHostRequest(request: Request) {
+  if (networkMode() === 'lan') return isAdminRequest(request);
+  return isLoopbackRequest(request) && isAdminRequest(request);
+}
+
 export function verifyAdminPassword(value: string) {
   const configured = configuredPassword();
   if (!configured) return false;
@@ -101,8 +108,13 @@ export function verifyAdminPassword(value: string) {
 }
 
 export function adminCookie(request: Request) {
+  return adminCookieForPassword(request, configuredPassword());
+}
+
+export function adminCookieForPassword(request: Request, password: string) {
   const secure = request.headers.get('x-forwarded-proto') === 'https:' || new URL(request.url).protocol === 'https:';
-  return `${COOKIE}=${expectedToken()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure ? '; Secure' : ''}`;
+  const token = password ? createHash('sha256').update(`SANMAO.AI:${password}`).digest('hex') : '';
+  return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure ? '; Secure' : ''}`;
 }
 
 export function clearAdminCookie(request: Request) {

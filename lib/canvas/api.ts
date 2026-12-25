@@ -3,7 +3,8 @@ import type { AngleCameraState } from "../angle-control";
 import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
 import type { CreativeReference } from "../creative-references";
-import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
+import { MAX_IMAGE_REFERENCES, parseImageModelParameters, type CanvasImageIntentPreview, type CanvasImageIntentPreviewRequest, type CreativeProjectBrief, type CreativeRoute, type ImageEditMaskPayload, type ImageModelParameters, type ImageOutputFormat, type ImageRequestMode, type ImageRequestOperation } from "@/packages/contracts/creative";
+import type { ImageLayerSet } from "@/packages/contracts/creative";
 import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
@@ -536,7 +537,10 @@ async function cachedCanvasAgentReference(url: string) {
 export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
   const remoteUrls = nodes
     .filter((node) => node.data.kind !== "video" && node.data.kind !== "audio")
-    .map((node) => String(node.data.url || "").trim())
+    .flatMap((node) => [
+      String(node.data.url || "").trim(),
+      ...(node.data.layerSet?.layers.map((layer) => String(layer.url || "").trim()) || []),
+    ])
     .filter((url) => /^https?:\/\//i.test(url) && !/\/api\/(?:storage|media)\//i.test(url));
   return Array.from(new Set([...remoteUrls, ...canvasInlineImageUrls(nodes)]));
 }
@@ -549,7 +553,7 @@ export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
 export async function archiveCanvasImages(urls: readonly string[]) {
   const archived = new Map<string, string>();
   for (const url of Array.from(new Set(urls))) {
-    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp);base64,/i.test(url)) continue;
+    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(url)) continue;
     try {
       const response = await fetch("/api/storage/images", {
         cache: "no-store",
@@ -805,6 +809,8 @@ export async function generateCanvasImage(input: {
   signal?: AbortSignal;
   intentPreview?: CanvasImageIntentPreview;
   maskUrl?: string;
+  /** Local-only source protection mask; providers receive only `maskUrl`. */
+  preservationMaskUrl?: string;
   moveGuideUrl?: string;
   moveSourceMaskUrl?: string;
   references?: Array<{ url: string; name?: string }>;
@@ -822,6 +828,11 @@ export async function generateCanvasImage(input: {
     throw new Error("有图片参考无法读取，请重新导入该图片后再提交。");
   }
   const mask = input.maskUrl ? await asDataUrl(input.maskUrl) : undefined;
+  const preservationMask = input.preservationMaskUrl ? await asDataUrl(input.preservationMaskUrl) : undefined;
+  const editMasks: ImageEditMaskPayload = {
+    ...(mask ? { mask } : {}),
+    ...(preservationMask ? { preservationMask } : {}),
+  };
   const moveGuide = input.moveGuideUrl ? await asDataUrl(input.moveGuideUrl) : undefined;
   const moveSourceMask = input.moveSourceMaskUrl ? await asDataUrl(input.moveSourceMaskUrl) : undefined;
   const references = await Promise.all(
@@ -834,7 +845,7 @@ export async function generateCanvasImage(input: {
     }),
   );
   type CanvasImageResult = {
-    images: Array<{ url: string; revisedPrompt?: string }>;
+    images: Array<{ url: string; revisedPrompt?: string; layerSet?: ImageLayerSet }>;
     pending?: boolean;
     taskId?: string;
     message?: string;
@@ -847,10 +858,10 @@ export async function generateCanvasImage(input: {
     const taskId = String(input.taskId || "").trim();
     if (!taskId) return null;
     const log = await getCanvasAgentGeneration(taskId).catch(() => null);
-    const images = canvasImageTaskOutputUrls(log);
+    const images = canvasImageTaskOutputImages(log);
     if (images.length) {
       return {
-        images: images.map((url) => ({ url })),
+        images,
         pending: false,
         taskId,
         ...(log?.operation ? { operation: log.operation } : {}),
@@ -894,7 +905,7 @@ export async function generateCanvasImage(input: {
       ...(input.cameraStart !== undefined ? { cameraStart: input.cameraStart } : {}),
       ...(input.angleNote !== undefined ? { angleNote: input.angleNote } : {}),
       ...(input.angleGuide !== undefined ? { angleGuide: input.angleGuide } : {}),
-      ...(mask ? { mask } : {}),
+      ...editMasks,
       ...(moveGuide ? { moveGuide } : {}),
       ...(moveSourceMask ? { moveSourceMask } : {}),
       ...(input.fallbackToGenerationOnEdit404 ? { fallbackToGenerationOnEdit404: true } : {}),
@@ -915,12 +926,14 @@ export async function generateCanvasImage(input: {
   const taskId = String(result.taskId || input.taskId || '').trim();
   if (!taskId) throw new Error(result.message || '服务商已接收任务，正在生成，请勿重复提交。');
   const deadline = Date.now() + 30 * 60 * 1000;
+  let lastAcceptedTaskRecoveryAt = 0;
+  let acceptedTaskRecoveryFailures = 0;
   while (Date.now() < deadline) {
     if (input.signal?.aborted) throw input.signal.reason || new Error('GENERATION_CANCELLED');
     await waitForCanvasImagePoll(2000, input.signal);
-    let status: { log?: { status?: string; imageUrls?: string[]; error?: string; operation?: ImageRequestOperation } | null };
+    let status: { log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation; providerTaskId?: string; providerPlatform?: string; providerName?: string } | null };
     try {
-      status = await request<{ log?: { status?: string; imageUrls?: string[]; error?: string; operation?: ImageRequestOperation } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
+      status = await request<{ log?: { status?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; operation?: ImageRequestOperation; providerTaskId?: string; providerPlatform?: string; providerName?: string } | null }>(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { signal: input.signal });
     } catch (error) {
       if (input.signal?.aborted) throw input.signal.reason || error;
       const recovered = await recoverAcceptedImageTask(error);
@@ -928,8 +941,50 @@ export async function generateCanvasImage(input: {
       throw error;
     }
     const log = status.log;
-    const images = canvasImageTaskOutputUrls(log);
-    if (images.length) return { ...result, pending: false, images: images.map((url) => ({ url })), ...(log?.operation ? { operation: log.operation } : {}) };
+    const images = canvasImageTaskOutputImages(log);
+    if (images.length) return { ...result, pending: false, images, ...(log?.operation ? { operation: log.operation } : {}) };
+    if (log?.status === 'pending') {
+      const providerTaskId = String(log.providerTaskId || '').trim();
+      const is65535Task = Boolean(providerTaskId && (log.providerPlatform === '65535' || log.providerName?.trim() === '65535'));
+      if (is65535Task && Date.now() - lastAcceptedTaskRecoveryAt >= 10_000) {
+        lastAcceptedTaskRecoveryAt = Date.now();
+        let recoveryError = '';
+        try {
+          const response = await fetch('/api/generation-logs/recover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ logId: taskId }),
+            signal: input.signal,
+            cache: 'no-store',
+          });
+          const recovery = await response.json().catch(() => null) as { status?: string; message?: string; error?: string } | null;
+          if (recovery?.status === 'error') {
+            recoveryError = recovery.message || recovery.error || '查询已接受的 65535 图片任务失败。';
+          } else if (response.status >= 400 && response.status < 500) {
+            recoveryError = recovery?.message || recovery?.error || `自动查询 65535 图片任务失败（HTTP ${response.status}）。`;
+          } else if (!response.ok || !recovery || !['pending', 'success'].includes(String(recovery.status || ''))) {
+            throw new Error(recovery?.message || recovery?.error || `自动查询 65535 图片任务失败（HTTP ${response.status}）。`);
+          } else {
+            acceptedTaskRecoveryFailures = 0;
+          }
+        } catch (error) {
+          if (input.signal?.aborted) throw input.signal.reason || error;
+          acceptedTaskRecoveryFailures += 1;
+          if (acceptedTaskRecoveryFailures >= 3) {
+            throw new Error('自动查询 65535 图片任务连续失败 3 次；任务仍保留在生成记录中，可稍后从记录面板继续查询。');
+          }
+        }
+        if (recoveryError) throw new Error(recoveryError);
+
+        const recoveredLog = await getCanvasAgentGeneration(taskId, input.signal).catch(() => null);
+        const recoveredImages = canvasImageTaskOutputImages(recoveredLog);
+        if (recoveredImages.length) {
+          return { ...result, pending: false, images: recoveredImages, ...(recoveredLog?.operation ? { operation: recoveredLog.operation } : {}) };
+        }
+        if (recoveredLog?.status === 'error') throw new Error(recoveredLog.error || '生图失败');
+      }
+      continue;
+    }
     if (log?.status === 'error') throw new Error(log.error || '生图失败');
   }
   const pendingError = new Error(result.message || '服务商仍在生成，任务已保留，请勿重复提交。') as Error & { generationPending?: boolean; taskId?: string };
@@ -1205,14 +1260,28 @@ export const CANVAS_AGENT_MAX_WAIT_MS = 5 * 60 * 1000;
 export async function getCanvasAgentGeneration(taskId: string, signal?: AbortSignal) {
   const response = await fetch(`/api/generation-logs?taskId=${encodeURIComponent(taskId)}`, { cache: "no-store", signal });
   if (!response.ok) return null;
-  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; modelId?: string; modelName?: string; providerName?: string; operation?: ImageRequestOperation } | null } | null;
+  const body = await response.json().catch(() => null) as { log?: { status?: string; mode?: string; taskKind?: string; createdAt?: string; imageUrls?: string[]; imageLayerSets?: Array<ImageLayerSet | null>; error?: string; errorCode?: string; providerTaskId?: string; retryDisposition?: UpscaleRetryDisposition; modelId?: string; modelName?: string; providerName?: string; operation?: ImageRequestOperation } | null } | null;
   return body?.log || null;
 }
 
+export function canvasImageTaskOutputImages(log: {
+  imageUrls?: readonly unknown[];
+  imageLayerSets?: readonly (ImageLayerSet | null | undefined)[];
+} | null | undefined) {
+  const output: Array<{ url: string; layerSet?: ImageLayerSet }> = [];
+  const seen = new Set<string>();
+  for (const [index, rawUrl] of (log?.imageUrls || []).entries()) {
+    const url = String(rawUrl || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const layerSet = log?.imageLayerSets?.[index];
+    output.push({ url, ...(layerSet ? { layerSet } : {}) });
+  }
+  return output;
+}
+
 export function canvasImageTaskOutputUrls(log: { imageUrls?: readonly unknown[] } | null | undefined) {
-  return (log?.imageUrls || [])
-    .map((url) => String(url || '').trim())
-    .filter((url, index, urls) => Boolean(url) && urls.indexOf(url) === index);
+  return canvasImageTaskOutputImages(log).map((image) => image.url);
 }
 
 export async function waitForCanvasAgentGeneration(taskId: string, maxWaitMs = 30_000, signal?: AbortSignal) {

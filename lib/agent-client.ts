@@ -395,7 +395,7 @@ export async function readAgentProgress(
 /**
  * 按 runId 轮询长任务进度：主管线在工具轮里写快照（app/api/agent/progress），前端在这里读。
  *
- * - 用户停止、完成快照（done）或达到轮询上限时，轮询会结束；
+ * - 用户停止或读到完成快照（done）后，轮询会结束；可选 maxPolls 仅供有限生命周期调用使用；
  * - 同一步骤超过 3 秒没变就带上秒表：模型单次思考可能很久，秒表让用户看到确实在往前走。
  *
  * 返回手动停止的函数；读进度失败只是没有进度，不会影响这一轮对话。
@@ -410,10 +410,9 @@ export function pollAgentProgress(
   },
 ): () => void {
   const intervalMs = options.intervalMs ?? 900;
-  // The Agent tool loop can run for ten minutes; leave a small allowance for
-  // request setup and final stream settlement so visible progress does not
-  // freeze while the request is still active.
-  const maxPolls = options.maxPolls ?? Math.ceil(660_000 / intervalMs);
+  // Managed AgentRuns have no client-side duration limit. Their durable run
+  // lifecycle or the caller's AbortSignal ends this best-effort projection.
+  const maxPolls = options.maxPolls;
   let stopped = false;
   let polls = 0;
   let updatedAt = 0;
@@ -456,7 +455,7 @@ export function pollAgentProgress(
         }
       }
     }
-    if (stopped || snapshot?.done || polls >= maxPolls) return stop();
+    if (stopped || snapshot?.done || (maxPolls !== undefined && polls >= maxPolls)) return stop();
     timer = window.setTimeout(() => { timer = undefined; void tick(); }, intervalMs);
   };
   void tick();
@@ -598,6 +597,9 @@ export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatu
   if (status.state === 'interrupted' && status.savedImageDeliveryAvailable && canControlAssistantRun(status, 'resume_interrupted')) return {
     kind: 'terminal', label: '图片已保存，交付中断', detail: '继续时会核对原图并交付，不会重新生成或再次计费。',
   };
+  if (status.state === 'interrupted' && status.automaticRecoveryPending) return {
+    kind: 'working', label: '正在自动恢复', detail: '安全检查点和已完成步骤已保存，系统会自动续跑；你可以随时停止。',
+  };
   if (status.state === 'failed' && status.verificationGap) return {
     kind: 'terminal', label: '验收未通过', detail: status.error || '尚未取得完成任务所需的证据。',
   };
@@ -617,7 +619,7 @@ export function assistantRunGuidance(status: AgentAssistantRunImageDeliveryStatu
         : status.state === "cancelled"
           ? status.error || "这轮任务已取消。"
           : status.recovery === "safe_to_continue"
-            ? "上一个工具步骤已确认完成；不会自动重放，可显式从检查点继续。"
+            ? "任务有安全检查点；系统会自动续跑可核验的步骤，异常时可从检查点继续。"
             : status.recovery === "needs_review"
               ? "任务停在可能产生外部副作用的工具步骤；请先检查已有产物，再决定是否重试。"
               : status.error || "任务缺少可重建的执行上下文，请检查已有产物后再决定是否重新提交。")
@@ -640,14 +642,44 @@ function isAssistantRunStatus(value: AgentAssistantRunStatus | undefined, runId:
 }
 
 export function canControlAssistantRun(status: AgentAssistantRunImageDeliveryStatus, action: AgentAssistantRunAction) {
+  if (action === "cancel") return status.automaticRecoveryPending === true
+    || status.state === "running" || status.state === "pausing" || status.state === "paused";
   if (action === "pause") return status.state === "running";
   if (action === "resume") return status.state === "paused";
   if (action === "resume_mcp_job") return status.state === "interrupted" && status.recovery === "safe_to_continue"
     && status.mcpJobAvailable === true && status.mcpJobAutoResumeAvailable === true;
-  if (action === "resume_interrupted") return status.state === "interrupted"
+  if (action === "resume_interrupted") return status.state === "interrupted" && status.automaticRecoveryPending !== true
     && status.recovery === "safe_to_continue"
-    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true || status.mcpJobAvailable === true);
-  return status.state === "running" || status.state === "pausing" || status.state === "paused";
+    && status.checkpoint?.phase !== "waiting" && !status.recoveryInputRequest
+    && status.executionPlan?.status !== "ready"
+    && (status.resumeCapability === "text_only" || status.savedImageDeliveryAvailable === true
+      || status.mcpJobAvailable === true || status.projectRetestAvailable === true);
+  return false;
+}
+
+/**
+ * Automatic recovery is limited to durable, completed checkpoints. Waiting
+ * questions and unconfirmed plans stay in the user-facing interaction flow.
+ */
+export function canAutomaticallyResumeAssistantRun(status: AgentAssistantRunImageDeliveryStatus) {
+  const checkpoint = status.checkpoint;
+  if (status.state !== "interrupted" || status.automaticResumeBlocked === true
+    || status.recovery !== "safe_to_continue" || !checkpoint
+    || checkpoint.phase === "waiting" || status.recoveryInputRequest
+    || status.executionPlan?.status === "ready") return false;
+  // The job adapter deliberately grants a single automatic read. Never
+  // fall through to generic text recovery after that capability is consumed.
+  if (status.mcpJobAvailable) return canControlAssistantRun(status, "resume_mcp_job");
+  if (status.projectRetestAvailable === true) return checkpoint.phase === "after_tool"
+    && checkpoint.outcome === "completed" && canControlAssistantRun(status, "resume_interrupted");
+  if (status.savedImageDeliveryAvailable === true) return checkpoint.phase === "after_tool"
+    && checkpoint.outcome === "completed" && checkpoint.replay === "safe"
+    && canControlAssistantRun(status, "resume_interrupted");
+  return status.resumeCapability === "text_only"
+    && status.checkpoint?.phase === "after_tool"
+    && status.checkpoint.outcome === "completed"
+    && status.checkpoint.replay === "safe"
+    && canControlAssistantRun(status, "resume_interrupted");
 }
 
 export function shouldAcceptAssistantRunStatus(current: AgentAssistantRunStatus | undefined, next: AgentAssistantRunStatus) {
@@ -709,7 +741,7 @@ function waitForAssistantPoll(delayMs: number, signal?: AbortSignal) {
 /** Reattaching observes the existing run without re-submitting the Agent request. */
 export async function waitForAssistantRun(runId: string, options: AgentRequestOptions = {}, intervalMs = 900): Promise<AgentResponse> {
   let misses = 0;
-  let attemptedJobRead = false;
+  let attemptedAutomaticRecovery = false;
   let disconnected = false;
   let lastStatus: AgentAssistantRunStatus | undefined;
   let statusSignature = "";
@@ -720,10 +752,17 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
     let reply: AgentAssistantRunReply;
     try {
       reply = await assistantRunRequest(runId, options.signal);
-      if (!attemptedJobRead && canControlAssistantRun(reply.run, "resume_mcp_job")) {
-        // A lost POST response or a competing tab must lead back to GET, never another submission.
-        attemptedJobRead = true;
-        reply = await assistantRunRequest(runId, options.signal, "resume_mcp_job");
+      if (!attemptedAutomaticRecovery && canAutomaticallyResumeAssistantRun(reply.run)) {
+        // The atomic server claim fences concurrent tabs. If another tab won,
+        // re-read the same run instead of reporting a failure or resubmitting.
+        attemptedAutomaticRecovery = true;
+        const action = canControlAssistantRun(reply.run, "resume_mcp_job") ? "resume_mcp_job" : "resume_interrupted";
+        try {
+          reply = await assistantRunRequest(runId, options.signal, action);
+        } catch (error) {
+          if ((error as { status?: number } | null)?.status !== 409) throw error;
+          reply = await assistantRunRequest(runId, options.signal);
+        }
       }
       misses = 0;
       if (disconnected) {
@@ -781,6 +820,10 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       && reply.result?.resultState === 'partial' && reply.result.verificationGap === reply.run.verificationGap
       && typeof reply.result.message === 'string' && reply.result.message.trim()) {
       return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
+    }
+    if (reply.run.state === "interrupted" && reply.run.automaticRecoveryPending) {
+      await waitForAssistantPoll(intervalMs, options.signal);
+      continue;
     }
     if (reply.run.state === "failed" || reply.run.state === "interrupted") {
       const error = new Error(reply.run.error || String(reply.result?.error || "助手任务未完成。")) as AgentInterruptedRunError;

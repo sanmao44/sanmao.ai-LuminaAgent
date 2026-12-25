@@ -68,9 +68,11 @@ jobs:
             --exclude 'node_modules' \
             --exclude '.data' \
             --exclude 'SANMAO.AI.app' \
+            --exclude 'Userswc103DesktopSANMAO.AI-0.7.105/' \
             --exclude 'dev.log' \
             --exclude 'temp_edit*.py' \
             ./ "$app_root/"
+          test ! -e "$app_root/Userswc103DesktopSANMAO.AI-0.7.105"
           perl -pi -e 's/\r$//' "$app/Contents/MacOS/SANMAO.AI"
           find "$app_root" -type f \( -name '*.sh' -o -name '*.command' \) -exec perl -pi -e 's/\r$//' {} +
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $RELEASE_VERSION" "$app/Contents/Info.plist"

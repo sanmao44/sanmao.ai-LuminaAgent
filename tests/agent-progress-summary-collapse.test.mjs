@@ -4,10 +4,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
-const load = createTsRequire(new URL('..', import.meta.url).pathname);
+const load = createTsRequire(new URL('..', import.meta.url).pathname, {
+  './AgentExecutionPlanCard.module.css': { __esModule: true, default: { card: 'execution-plan-card' } },
+});
 const AgentProgressSummary = load('./components/AgentProgressSummary').default;
 const AgentCommandSteps = load('./components/AgentCommandSteps').default;
 const { readCommandSteps } = load('./lib/agent/command-step-history');
+const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
 
 const command = {
   id: 'command-1', label: '检查项目', executable: 'npm', args: ['run', 'typecheck'],
@@ -37,7 +40,7 @@ function assertDetails(markup, commandCount, open = []) {
 test('command headers and exit codes stay visible with completed output collapsed', () => {
   const markup = render({ commandSteps: [command, failedCommand, file] });
 
-  assertDetails(markup, 3, [0]);
+  assertDetails(markup, 3);
   assert.match(markup, /成功 · 退出码 0 · 1.3s/);
   assert.match(markup, /失败 · 退出码 1/);
   assert.match(markup, /<summary>执行过程 · 2 条命令 · 1 次文件操作<\/summary>/);
@@ -50,20 +53,40 @@ test('command headers and exit codes stay visible with completed output collapse
   assert.ok(markup.endsWith('</div></details>'), 'receipt disclosures are nested inside execution history');
 });
 
-test('live commands show their output by default and recovered history keeps headers visible', () => {
+test('live command details stay expanded on request and recovered history keeps headers visible', () => {
   for (const live of [true, false]) {
     const markup = render({
       live, collapsible: true,
       commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
       steps: [{ stage: 'workspace_tool', status: 'active', message: '检查工作区' }],
     });
-    assertDetails(markup, 1, live ? [0, 1] : [0]);
-    assert.match(markup, /执行过程 · 1 条命令 · 1 个工作区步骤/);
+    assertDetails(markup, 1, live ? [1] : []);
+    assert.match(markup, live ? /执行中 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/ : /结果待核对 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/);
     assert.match(markup, /等待进程输出/);
     assert.ok(markup.includes(live ? '（进行中）' : '（结果未确认）'));
   }
 });
 
+test('live summaries name the current operation and approval waits without expanding the history', () => {
+  const runningMarkup = render({
+    live: true,
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+  assert.match(runningMarkup, /执行中 · 检查项目 · 执行过程 · 1 条命令/u);
+  assert.match(runningMarkup, /<details class="agent-progress-summary">/u);
+
+  const waitingMarkup = render({
+    live: true,
+    steps: [{ stage: 'workspace_tool', status: 'waiting', message: '等待批准运行 npm test' }],
+  });
+  assert.match(waitingMarkup, /等待中 · 等待批准运行 npm test · 执行过程 · 1 个工作区步骤/u);
+  assert.doesNotMatch(waitingMarkup, /<details class="agent-progress-summary"[^>]*open=/u);
+
+  const recoveredMarkup = render({
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+  assert.match(recoveredMarkup, /结果待核对 · 检查项目/u);
+});
 test('file-only and workspace-only histories stay collapsed without inventing commands', () => {
   const fileMarkup = render({ commandSteps: [file] });
   assertDetails(fileMarkup, 1);
@@ -76,6 +99,23 @@ test('file-only and workspace-only histories stay collapsed without inventing co
   assert.match(workspaceMarkup, /已检查工作区/);
 });
 
+test('managed workspace review shows file diffs inside a collapsed execution receipt', () => {
+  const commandSteps = readCommandSteps([{
+    id: 'managed-workspace-review', kind: 'workspace', label: '工作区变更核对', state: 'succeeded', coverage: 'complete',
+    files: [{ path: 'src/update.ts', change: 'modified', diff: '--- a/src/update.ts\n+++ b/src/update.ts\n-const oldValue = 1;\n+const oldValue = 2;' }],
+    totalChanges: 1, durationMs: 8,
+  }]);
+  const markup = render({ commandSteps });
+
+  assertDetails(markup, 1);
+  assert.match(markup, /执行过程 · 1 次工作区核对/u);
+  assert.match(markup, /观察到 1 个文件变化/u);
+  assert.match(markup, /修改 · src\/update\.ts/u);
+  assert.match(markup, /-const oldValue = 1;/u);
+  assert.match(markup, /\+const oldValue = 2;/u);
+  assert.doesNotMatch(markup, /<details class="agent-command-step"[^>]*\bopen=""/u);
+});
+
 test('empty history stays absent and generation history retains its existing collapsed summary', () => {
   assert.equal(render(), '');
   for (const collapsible of [true, false]) {
@@ -83,6 +123,99 @@ test('empty history stays absent and generation history retains its existing col
     assertDetails(markup, 0);
     assert.ok(markup.includes(collapsible ? '处理过程 · 1 个阶段' : '查看生成过程（1 个阶段）'));
   }
+});
+
+test('the live composer stays compact and the settled reply retains its collapsed plan and verification receipt', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 2,
+    status: 'running',
+    objective: '修复入口并运行测试',
+    acceptanceCriteria: ['测试通过', '浏览器中的登录流程符合产品要求'],
+    currentStepId: 'test',
+    budget: { maxCostUsd: 99 },
+    steps: [
+      { id: 'inspect', kind: 'inspect', label: '检查项目', purpose: '读取相关文件', status: 'completed', lastFailure: 'private error' },
+      { id: 'test', kind: 'execute', label: '运行测试', purpose: '验证改动', status: 'running', lastToolName: 'internal_tool_name' },
+    ],
+  });
+  const props = {
+    executionPlan,
+    verificationSummary: {
+      planRevision: 2,
+      passed: ['test'], pending: ['build'], checks: { passed: 1, total: 2 },
+      verifiedReadbacks: 0, pendingReadbacks: 0, pendingRetests: 0, unconfirmed: false,
+      criteriaEvidence: [
+        { criterionIndex: 0, status: 'passed', checks: ['test'] },
+        { criterionIndex: 1, status: 'unlinked', checks: [] },
+      ],
+    },
+  };
+  const liveMarkup = render({ ...props, live: true });
+  assert.doesNotMatch(liveMarkup, /execution-plan-card/u, 'a live execution plan must not stretch the composer');
+  const markup = render(props);
+
+  assert.match(markup, /^<details><summary>/u);
+  assert.doesNotMatch(markup, /<details[^>]*\bopen(?:\s|=|>)/u, 'settled plans stay collapsed by default');
+  assert.match(markup, /修复入口并运行测试/);
+  assert.match(markup, /测试通过/);
+  assert.match(markup, /已由测试验证/);
+  assert.match(markup, /尚未关联可执行检查/);
+  assert.match(markup, /运行测试/);
+  assert.match(markup, /已完成 1\/2 项检查/);
+  assert.match(markup, /通过：测试/);
+  assert.match(markup, /待完成：构建/);
+  assert.doesNotMatch(markup, /private error|internal_tool_name|99/);
+});
+
+test('a live AgentRun shows its authoritative current plan step before any tool receipt exists', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 1,
+    status: 'running',
+    objective: '修复上传功能',
+    currentStepId: 'write-and-verify',
+    acceptanceCriteria: ['修复写入项目并通过测试'],
+    steps: [
+      { id: 'inspect', kind: 'inspect', label: '检查项目现状', purpose: '定位上传问题', status: 'completed' },
+      { id: 'write-and-verify', kind: 'execute', label: '写入修复并运行测试', purpose: '修复后复验', status: 'running' },
+    ],
+  });
+  const markup = render({ executionPlan, live: true, collapsible: true });
+
+  assert.match(markup, /当前步骤：写入修复并运行测试/u);
+  assert.doesNotMatch(markup, /修复上传功能|定位上传问题|execution-plan-card|<details/u);
+});
+
+test('a live plan step does not duplicate an existing command or workspace receipt', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 1,
+    status: 'running',
+    objective: '修复上传功能',
+    currentStepId: 'write-and-verify',
+    acceptanceCriteria: [],
+    steps: [{ id: 'write-and-verify', kind: 'execute', label: '写入修复并运行测试', purpose: '复验', status: 'running' }],
+  });
+  const markup = render({
+    executionPlan,
+    live: true,
+    commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
+  });
+
+  assert.doesNotMatch(markup, /当前步骤：/u);
+  assert.match(markup, /执行中 · 检查项目/u);
+});
+
+test('verification from another plan revision stays historical and does not mark new criteria', () => {
+  const executionPlan = readAgentExecutionPlanSummary({
+    revision: 2, status: 'running', objective: '更新登录体验', acceptanceCriteria: ['登录页符合新规范'],
+    steps: [{ id: 'inspect', kind: 'inspect', label: '检查项目', purpose: '读取文件', status: 'completed' }],
+  });
+  const markup = render({ executionPlan, verificationSummary: {
+    planRevision: 1, passed: ['test'], pending: [], verifiedReadbacks: 0, pendingReadbacks: 0,
+    pendingRetests: 0, unconfirmed: false, criteriaEvidence: [{ criterionIndex: 0, status: 'passed', checks: ['test'] }],
+  } });
+
+  assert.match(markup, /上一计划\/检查点的验收结果/);
+  assert.doesNotMatch(markup, /已由测试验证/);
 });
 
 
@@ -100,7 +233,7 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   ]);
   const markup = render({ commandSteps: steps });
 
-  assert.match(markup, /执行过程 · 1 条命令 · 1 次工具调用 · 1 次图像观察 · 1 个子智能体/);
+  assert.match(markup, /执行过程 · 1 条命令 · 其他工具 1 次 · 1 次图像观察 · 1 个子智能体/);
   assert.match(markup, /desktop__screenshot/);
   assert.match(markup, /智能体查看的图像 1/);
   assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
@@ -110,10 +243,60 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   assert.match(markup, /CLI 执行步骤 · 1/);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 4);
   assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 0);
-  assert.match(markup, /<details class="agent-progress-summary" open/);
+  assert.match(markup, /<details class="agent-progress-summary">/);
+  assert.doesNotMatch(markup, /<details class="agent-progress-summary"[^>]*open/u);
   const running = steps.map(step => step.agentRunId ? { ...step, state: 'running', exitCode: null } : step);
-  assertDetails(render({ commandSteps: running, live: true }), 4, [0, 3, 4]);
+  assertDetails(render({ commandSteps: running, live: true }), 4, [3, 4]);
   assert.match(renderToStaticMarkup(createElement(AgentCommandSteps, { steps })), /图像已随视觉模型请求发送；Provider 已返回响应/);
+});
+
+test('filesystem write receipts show scoped paths, edit evidence, and preview-only status', () => {
+  const steps = readCommandSteps([
+    { id: 'file-edit', kind: 'tool', label: 'MCP 调用', toolName: 'edit_file', state: 'succeeded', durationMs: 21,
+      filesystemWrite: {
+        operation: 'edit_file', mode: 'mutation', status: 'succeeded',
+        paths: [{ role: 'target', rootLabel: '项目', path: 'src/app.ts' }],
+        verification: 'readback_verified',
+        diff: '--- /private/project/src/app.ts\n+++ /private/project/src/app.ts\n@@ -1 +1 @@\n-old\n+new',
+      } },
+    { id: 'file-preview', kind: 'tool', label: 'MCP 调用', toolName: 'edit_file', state: 'succeeded', durationMs: 8,
+      filesystemWrite: {
+        operation: 'edit_file', mode: 'preview', status: 'succeeded',
+        paths: [{ role: 'target', rootLabel: '项目', path: 'src/next.ts' }],
+        verification: 'preview_only',
+      } },
+  ]);
+  const markup = render({ commandSteps: steps });
+
+  assert.match(markup, /编辑文件 · 项目\/src\/app\.ts/);
+  assert.match(markup, /写入后读回核验通过/);
+  assert.match(markup, /<dt>文件路径<\/dt><dd><code>项目\/src\/app\.ts<\/code><\/dd>/);
+  assert.match(markup, /--- 项目\/src\/app\.ts/);
+  assert.match(markup, /仅生成差异预览，未写入文件/);
+  assert.doesNotMatch(markup, /\/private\/project/u);
+});
+
+test('filesystem read receipts show the authorized relative path without retaining file content or digest values', () => {
+  const steps = readCommandSteps([
+    { id: 'file-read', kind: 'tool', label: '读取文件', toolName: 'read_text_file', state: 'succeeded', durationMs: 21,
+      filesystemReadReceipt: {
+        path: { role: 'target', rootLabel: '项目', path: 'src/agent.ts' },
+        status: 'succeeded', content_digest_recorded: true,
+      } },
+    { id: 'unsafe-read', kind: 'tool', label: '读取文件', toolName: 'read_file', state: 'succeeded', durationMs: 21,
+      filesystemReadReceipt: {
+        path: { role: 'target', rootLabel: '项目', path: '/private/project/secret.txt' },
+        status: 'succeeded', content_digest_recorded: true,
+      } },
+  ]);
+  const markup = render({ commandSteps: steps });
+
+  assert.equal(steps[0].filesystemReadReceipt?.path.path, 'src/agent.ts');
+  assert.equal(steps[1].filesystemReadReceipt, undefined);
+  assert.match(markup, /读取 · 项目\/src\/agent\.ts/u);
+  assert.match(markup, /<dt>文件路径<\/dt><dd><code>项目\/src\/agent\.ts<\/code><\/dd>/u);
+  assert.match(markup, /内容摘要回执<\/dt><dd>已记录（不含正文或摘要值）/u);
+  assert.doesNotMatch(markup, /private\/project|secret\.txt/u);
 });
 
 test('terminal receipts show uncertain and unstarted outcomes without a fabricated exit', () => {

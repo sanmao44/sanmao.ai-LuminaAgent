@@ -28,6 +28,45 @@ test('pending Agent reply omits the clock until the page supplies elapsed time',
   assert.doesNotMatch(markup, /message-pending-clock/);
 });
 
+test('a managed code task shows the current durable plan step without exposing command details', () => {
+  const markup = renderToStaticMarkup(createElement(AgentMessagePending, {
+    content: '正在处理…',
+    runStatus: {
+      state: 'running', completedToolCalls: 2,
+      executionPlan: {
+        revision: 3, status: 'running', objective: '修复上传失败并通过测试', acceptanceCriteria: [], currentStepId: 'verify',
+        steps: [
+          { id: 'inspect', kind: 'inspect', label: '检查上传路径', purpose: '定位失败原因', status: 'completed' },
+          { id: 'repair', kind: 'repair', label: '修复上传处理', purpose: '处理真实错误', status: 'completed' },
+          { id: 'verify', kind: 'execute', label: '运行相关测试', purpose: '确认修复有效', status: 'running' },
+        ],
+      },
+    },
+  }));
+  assert.match(markup, /当前步骤/);
+  assert.match(markup, /运行相关测试/);
+  assert.match(markup, /确认修复有效/);
+  assert.match(markup, /计划第 3 版 · 2\/3 步已完成/);
+  assert.doesNotMatch(markup, /<input|<button|命令输出|打开 D 盘/);
+});
+
+test('approval, pause and wait-for-input states appear in the existing run card', () => {
+  const executionPlan = {
+    revision: 1, status: 'running', objective: '更新项目', acceptanceCriteria: [],
+    steps: [{ id: 'edit', kind: 'repair', label: '编辑配置', purpose: '使用已授权的改动', status: 'running' }],
+  };
+  for (const [state, expected] of [
+    ['waiting_for_approval', '等待你批准下一步操作'],
+    ['paused', '任务已暂停'],
+    ['waiting_for_input', '等待你补充信息'],
+  ]) {
+    const markup = renderToStaticMarkup(createElement(AgentMessagePending, {
+      content: '处理中…', runStatus: { state, completedToolCalls: 0, executionPlan },
+    }));
+    assert.match(markup, new RegExp(expected));
+  }
+});
+
 test('HTML progress shows the current stage, previous outcomes and a separate elapsed clock', () => {
   const markup = renderToStaticMarkup(createElement(AgentMessagePending, {
     content: '校验 HTML（本轮已 12s）',
@@ -82,8 +121,8 @@ test('main chat displays real command receipts separately from ordinary processi
       state: 'failed', exitCode: 2, durationMs: 350, stdout: 'TAP version 13', stderr: 'TS2322', outputTruncated: true,
     }],
   }));
-  assert.match(markup, /^<details class="agent-progress-summary" open=""><summary>执行过程 · 1 条命令<\/summary><div class="agent-command-steps" aria-label="执行步骤"><details class="agent-command-step" data-state="failed"><summary/);
-  assert.match(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
+  assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 条命令<\/summary><div class="agent-command-steps" aria-label="执行步骤"><details class="agent-command-step" data-state="failed"><summary/);
+  assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.match(markup, /npm run test/);
   assert.match(markup, /工作目录<\/dt><dd>\/fixture<\/dd>/);
   assert.match(markup, /退出码<\/dt><dd>2<\/dd>/);
@@ -108,8 +147,8 @@ test('mixed live execution counts only received workspace steps, commands and fi
       { stage: 'answering', message: '整理回复', status: 'waiting' },
     ],
   }));
-  assert.match(markup, /^<details class="agent-progress-summary" open=""><summary>执行过程 · 1 条命令 · 1 次文件操作 · 2 个工作区步骤<\/summary>/);
-  assert.match(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
+  assert.match(markup, /^<details class="agent-progress-summary"><summary>等待中 · 整理回复 · 执行过程 · 1 条命令 · 1 次文件操作 · 2 个工作区步骤<\/summary>/);
+  assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.equal((markup.match(/class="agent-progress-summary"/g) || []).length, 1);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 2);
   assert.equal((markup.match(/class="agent-command-step"[^>]*\bopen=""/g) || []).length, 1);

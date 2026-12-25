@@ -6,11 +6,13 @@
  */
 
 import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
-import type { AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
+import type { AgentExecutionPlanSummary, AgentPlanProposal, AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
 import type { AgentCommandReceipt } from './local-command';
 import type { AgentExecutionStep } from './agent-execution-step';
+import type { AgentAssistantProjectMutationFingerprint, AgentAssistantProjectReadbackTarget, AgentAssistantToolRecoveryReceipt } from './agent-recovery';
+import type { AgentInteractionMode, AgentInteractionModeProvenance } from './planning';
 
 export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
@@ -26,6 +28,9 @@ export type AgentAssistantRunInputRequest = {
   questionId: string;
   prompt: string;
   placeholder?: string;
+  kind?: 'input' | 'plan_clarification' | 'plan_confirmation';
+  options?: AgentPlanProposal['questions'][number]['options'];
+  planProposal?: AgentPlanProposal;
   askedAt: string;
 };
 
@@ -52,6 +57,9 @@ export type AgentAssistantRunRecovery = 'safe_to_continue' | 'needs_review' | 'c
  */
 export type AgentAssistantRunInputSnapshot = AgentProjectContext & {
   version: 1;
+  /** Optional only to read legacy records; new resumable snapshots require both fields. */
+  interactionMode?: AgentInteractionMode;
+  interactionModeProvenance?: AgentInteractionModeProvenance;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   /** Non-secret workspace identity needed to resume the same project scope. */
   context?: {
@@ -91,7 +99,8 @@ export type AgentAssistantRunResumeCapability = 'text_only' | 'none';
 /** System-owned context passed only to an explicit interrupted-run resume. */
 export type AgentAssistantRunRecoveryContext = {
   resumed: true;
-  checkpoint: AgentAssistantRunCheckpoint;
+  /** Absent only when a text-only run failed before any tool was started. */
+  checkpoint?: AgentAssistantRunCheckpoint;
   instruction: string;
   completedToolCalls?: number;
   toolName?: string;
@@ -99,6 +108,11 @@ export type AgentAssistantRunRecoveryContext = {
   outputDigest?: string;
   /** Previous bounded decision context; current Tool Runtime authorization still wins. */
   executionContext?: AgentExecutionContext;
+  /** Private, bounded receipts from completed tools; never returned from the public run status API. */
+  toolReceipts?: AgentAssistantToolRecoveryReceipt[];
+  projectMutationFingerprints?: AgentAssistantProjectMutationFingerprint[];
+  projectReadbackRequired?: boolean;
+  projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
 };
 
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
@@ -108,17 +122,25 @@ export type AgentAssistantRunStatus = {
   completedToolCalls: number;
   updatedAt: string;
   checkpoint?: AgentAssistantRunCheckpoint;
+  /** Bounded presentation projection of the durable plan; never grants a capability. */
+  executionPlan?: AgentExecutionPlanSummary;
   recovery?: AgentAssistantRunRecovery;
   resumeCapability?: AgentAssistantRunResumeCapability;
   error?: string;
   verificationGap?: AgentVerificationGap;
   verificationSummary?: AgentVerificationSummary & { checkpointSequence: number };
+  /** The saved verification belongs to an earlier checkpoint of an interrupted run. */
+  verificationSummaryHistorical?: true;
   /** Explicit recovery can only run the original check in a read-only sandbox. */
   projectRetestAvailable?: true;
   /** Only a status lookup for the existing external job is possible. */
   mcpJobAvailable?: true;
   /** One automatic read-only continuation, claimed atomically on the server. */
   mcpJobAutoResumeAvailable?: true;
+  /** The interrupted run came from an explicit pause or user-input gate; never resume it automatically. */
+  automaticResumeBlocked?: true;
+  /** The server has queued a safe model continuation; users may stop the queued retry. */
+  automaticRecoveryPending?: true;
   /** Current live clarification; absent after the run is interrupted. */
   inputRequest?: AgentAssistantRunInputRequest;
   /** Safe-to-resume clarification retained after a service restart. */
@@ -382,7 +404,7 @@ export type AgentApprovalCall = {
   operation?:
     | { type: 'project-typecheck' | 'project-command'; directory: string; commandId?: AgentProjectCommandRequest['commandId'] }
     | { type: 'project-terminal'; directory: string; command: string }
-    | { type: 'install-package'; packageId: string; version: string }
+    | { type: 'install-package'; packageId: string; version: string; displayName?: string }
     | { type: 'hyperframes-render'; project: string; output: string };
 };
 

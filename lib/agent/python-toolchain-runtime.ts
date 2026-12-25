@@ -13,7 +13,9 @@ const RELEASE_URL = 'https://api.github.com/repos/astral-sh/python-build-standal
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const MIN_ARCHIVE_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
-const INSTALL_TIMEOUT_MS = 15 * 60_000;
+const INSTALL_TIMEOUT_MS = 2 * 60 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
+const METADATA_TIMEOUT_MS = 2 * 60_000;
 const LOCK_STALE_MS = 60 * 60_000;
 const LOCK_POLL_MS = 250;
 const DOWNLOAD_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com']);
@@ -163,7 +165,8 @@ async function acquireInstallLock(root: string, signal: AbortSignal) {
 }
 
 async function fetchRelease(fetchImpl: typeof fetch, signal: AbortSignal) {
-  const response = await fetchImpl(RELEASE_URL, { signal, redirect: 'follow', headers: {
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)]);
+  const response = await fetchImpl(RELEASE_URL, { signal: requestSignal, redirect: 'follow', headers: {
     accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'SANMAO.AI Python runtime setup',
   } });
   if (!response.ok) throw new Error(`读取 Python 稳定运行时清单失败（HTTP ${response.status}）。`);
@@ -176,7 +179,8 @@ async function fetchRelease(fetchImpl: typeof fetch, signal: AbortSignal) {
 }
 
 async function downloadVerifiedAsset(asset: PythonToolchainAsset, target: string, options: PythonToolchainOptions, fetchImpl: typeof fetch) {
-  const response = await fetchImpl(asset.url, { signal: options.signal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI Python runtime setup' } });
+  const downloadSignal = AbortSignal.any([options.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+  const response = await fetchImpl(asset.url, { signal: downloadSignal, redirect: 'follow', headers: { 'user-agent': 'SANMAO.AI Python runtime setup' } });
   if (!response.ok || !response.body) throw new Error(`下载 Python 运行时失败（HTTP ${response.status}）。`);
   if (response.url) {
     const finalUrl = new URL(response.url);
@@ -201,7 +205,7 @@ async function downloadVerifiedAsset(asset: PythonToolchainAsset, target: string
     try { while (true) { const item = await reader.read(); if (item.done) return; yield item.value; } }
     finally { reader.releaseLock(); }
   })());
-  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: options.signal });
+  await pipeline(source, meter, createWriteStream(target, { flags: 'wx' }), { signal: downloadSignal });
   if (downloadedBytes !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Python 运行时归档的大小或 SHA-256 校验失败。');
 }
 
@@ -310,7 +314,7 @@ async function adoptHostPythonRuntime(host: HostPythonRuntime, installTarget: st
 }
 async function extractArchive(archivePath: string, destination: string, signal: AbortSignal, run: RunProgram) {
   await mkdir(destination, { recursive: true, mode: 0o700 });
-  const result = await run('tar', ['-xzf', archivePath, '-C', destination], signal);
+  const result = await run('tar', ['-xzf', archivePath, '-C', destination], signal, INSTALL_TIMEOUT_MS);
   if (result.code !== 0) throw new Error(`Python 运行时归档展开失败（${safeFailureCode({ code: result.code === null ? 'ARCHIVE_EXTRACT_FAILED' : `EXIT_${result.code}` })}）。`);
 }
 

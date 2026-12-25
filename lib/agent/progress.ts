@@ -108,9 +108,9 @@ function advanceSteps(record: AgentProgressRecord, patch: AgentProgressPatch) {
   record.steps = [...steps, { stage: patch.stage, message: patch.message, status: "active" as const }].slice(-MAX_STEPS);
 }
 
-/** 先按 TTL 清掉没人再看的，再按更新时间只留最近 MAX_RUNS 条。 */
+/** 清理过期的已完成快照；在途快照保留到任务结束或被数量上限淘汰。 */
 function prune(records: AgentProgressRecord[], now: number) {
-  const alive = records.filter((record) => now - record.updatedAt <= PROGRESS_TTL_MS);
+  const alive = records.filter((record) => !record.done || now - record.updatedAt <= PROGRESS_TTL_MS);
   if (alive.length <= MAX_RUNS) return alive;
   return [...alive].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MAX_RUNS);
 }
@@ -177,7 +177,7 @@ export async function readAgentProgress(runId: unknown, now = Date.now()): Promi
   if (!id) return null;
   const record = await safeCall(() => store.find(id), null);
   if (!record) return null;
-  if (now - record.updatedAt > PROGRESS_TTL_MS) {
+  if (record.done && now - record.updatedAt > PROGRESS_TTL_MS) {
     await safeCall(() => store.remove(id), null);
     return null;
   }
@@ -202,6 +202,8 @@ export function mcpProgressToolLabel(name: unknown): string {
 export function agentToolProgress(kind: unknown, name: unknown, mcp?: { serverName: string; toolName: string }): AgentProgressPatch | null {
   if (kind === "web") return { stage: "web_search", message: "正在联网搜索…" };
   if (kind === "command" && name === "project_terminal") return { stage: "tool", message: "正在运行项目命令…" };
+  if (kind === "command" && name === "project_terminal_jobs") return { stage: "tool", message: "正在检查后台终端任务…" };
+  if (kind === "command" && name === "project_terminal_job_cancel") return { stage: "tool", message: "正在停止后台终端任务…" };
   if (kind === "file") return { stage: "tool", message: "正在准备文件内容…" };
   if (kind === "artifact") return { stage: "artifact", message: `正在生成${ARTIFACT_TOOL_LABELS[String(name || "")] || "文件"}…` };
   if (kind === "skill") return { stage: "skill", message: "正在准备技能…" };

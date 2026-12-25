@@ -1,10 +1,14 @@
 import type { AgentOrbState } from '@/components/AgentOrb';
 import AgentOrb from '@/components/AgentOrb';
 import AgentCreativeFlowIcon from '@/components/AgentCreativeFlowIcon';
+import AgentInteractionModeControl from '@/components/AgentInteractionModeControl';
+import type { AgentInteractionMode } from '@/packages/contracts/planning';
 
 type AgentWelcomeProps = {
   orbState: AgentOrbState;
   examples: string[];
+  interactionMode: AgentInteractionMode;
+  onInteractionModeChange: (mode: AgentInteractionMode) => void;
   recentDraft?: { title: string; prompt: string } | null;
   onSelectExample: (example: string, label: string) => void;
 };
@@ -37,7 +41,15 @@ const creativeFlows = [
 ] as const;
 
 /** Empty Agent conversation state; input state remains owned by Page. */
-export default function AgentWelcome({ orbState, examples, recentDraft, onSelectExample }: AgentWelcomeProps) {
+export default function AgentWelcome({ orbState, examples, interactionMode, onInteractionModeChange, recentDraft, onSelectExample }: AgentWelcomeProps) {
+  const modeDescription = interactionMode === 'conversation'
+    ? '讨论与查询，不会操作本地项目、命令或窗口。'
+    : interactionMode === 'plan'
+      ? '计划模式已开启：先澄清需求并生成可确认计划，确认后再执行。'
+    : interactionMode === 'work'
+      ? '处理并验证已授权项目中的任务。'
+      : '自动判断每条请求应该回答、联网还是执行。';
+
   return (
     <div className="agent-welcome">
       <div className="agent-welcome-heading">
@@ -46,6 +58,11 @@ export default function AgentWelcome({ orbState, examples, recentDraft, onSelect
           <h1>创作助手</h1>
           <p>直接提问、上传素材，或从下面的常用任务开始。</p>
         </div>
+      </div>
+      <div className="agent-welcome-mode">
+        <span className="agent-welcome-mode-label">本轮模式</span>
+        <AgentInteractionModeControl mode={interactionMode} onChange={onInteractionModeChange} compact />
+        <small aria-live="polite">{modeDescription}</small>
       </div>
       <div className="creative-flow-grid" aria-label="创作路线">
         {creativeFlows.map((flow) => (

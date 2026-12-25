@@ -9,6 +9,7 @@ import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
 const { createProjectCommandPort } = load('./lib/agent/project-command');
+const { AGENT_COMMAND_DEFAULT_TIMEOUT_MS } = load('./packages/contracts/local-command');
 
 function fixtureDirectory(t) {
   const parent = realpathSync.native(os.tmpdir());
@@ -48,6 +49,28 @@ test('runs the fixed project script with real stdout, stderr, and exit code', as
   assert.equal(result.timedOut, false);
   assert.equal(result.cancelled, false);
   assert.ok(result.durationMs >= 0);
+});
+
+test('fixed project scripts inherit the shared long-running command budget', async (t) => {
+  const root = fixtureDirectory(t);
+  const project = createProject(root, 'long-timeout', { test: 'node -e ""' });
+  let timeoutMs;
+  const timeoutLoad = createTsRequire(process.cwd(), {
+    './local-command-process': {
+      runLocalCommand: async (options) => {
+        timeoutMs = options.timeoutMs;
+        return { id: options.id, label: options.label, directory: options.directory, executable: options.executable,
+          args: options.args, started: true, state: 'succeeded', exitCode: 0, durationMs: 1,
+          stdout: '', stderr: '', outputTruncated: false };
+      },
+    },
+  });
+  const port = timeoutLoad('./lib/agent/project-command').createProjectCommandPort({ listAuthorizedRoots: () => [root] });
+
+  const result = await port.run({ commandId: 'test', directory: project });
+
+  assert.equal(result.exitCode, 0);
+  assert.equal(timeoutMs, AGENT_COMMAND_DEFAULT_TIMEOUT_MS);
 });
 
 test('returns a structured non-zero project result instead of pretending the tool was unavailable', async (t) => {
@@ -144,7 +167,9 @@ test('does not spawn after cancellation and maps a confirmed process timeout', a
 function useWindowsPlatform(t) {
   const platform = Object.getOwnPropertyDescriptor(globalThis.process, 'platform');
   Object.defineProperty(globalThis.process, 'platform', { ...platform, value: 'win32' });
-  t.after(() => Object.defineProperty(globalThis.process, 'platform', platform));
+  const restore = () => Object.defineProperty(globalThis.process, 'platform', platform);
+  t.after(restore);
+  return restore;
 }
 
 function controlledWindowsCommand(t) {
@@ -202,7 +227,7 @@ test('Windows command timeout requires a successful tree cleanup and closed comm
 });
 
 test('Windows command timeout keeps failed tree cleanup unconfirmed even after the command closes', async (t) => {
-  useWindowsPlatform(t);
+  const restorePlatform = useWindowsPlatform(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const process = controlledWindowsCommand(t);
   const pending = process.run({ id: 'timeout', label: 'slow', directory: 'C:\\project', executable: 'cmd.exe', args: [], timeoutMs: 1_000 });
@@ -216,6 +241,7 @@ test('Windows command timeout keeps failed tree cleanup unconfirmed even after t
   assert.match(result.error, /无法确认所有子进程均已退出/u);
   assert.deepEqual(process.command.kills, ['SIGKILL']);
 
+  restorePlatform();
   const root = fixtureDirectory(t);
   const project = createProject(root, 'unconfirmed', { test: 'node -e ""' });
   const unknownLoad = createTsRequire(globalThis.process.cwd(), {

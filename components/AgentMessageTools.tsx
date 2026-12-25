@@ -6,12 +6,13 @@ type AgentMessageToolsProps = {
   retryLabel: string;
   retryTitle: string;
   retryActivity?: string;
+  onContinueProjectTask?: () => void;
+  continueProjectTaskBusy?: boolean;
   videoPushTitle?: string;
   Icon: ComponentType<{ name: string; size?: number }>;
   onCopy: () => void;
   onFollowUp: () => void;
   onRetry?: () => void;
-  onPushImage: () => void;
   onPushVideo: () => void;
   onDelete: () => void;
 };
@@ -23,12 +24,13 @@ export default function AgentMessageTools({
   retryLabel,
   retryTitle,
   retryActivity,
+  onContinueProjectTask,
+  continueProjectTaskBusy = false,
   videoPushTitle,
   Icon,
   onCopy,
   onFollowUp,
   onRetry,
-  onPushImage,
   onPushVideo,
   onDelete,
 }: AgentMessageToolsProps) {
@@ -49,10 +51,10 @@ export default function AgentMessageTools({
             {retryLabel}
           </button>}
           {retryActivity ? <span className="message-retry-activity">{retryActivity}</span> : null}
-          <button type="button" onClick={onPushImage}>
-            <Icon name="image" size={14} />
-            整段推送生图
-          </button>
+          {onContinueProjectTask ? <button type="button" className="message-continue-project" disabled={continueProjectTaskBusy} title="沿用失败命令回执和原项目授权继续排查；会先检查现有改动，不会自动重放失败命令" onClick={onContinueProjectTask}>
+            <Icon name="retry" size={14} />
+            {continueProjectTaskBusy ? '正在继续…' : '继续修复'}
+          </button> : null}
           {videoPushTitle ? (
             <button type="button" className="message-video-push" title={videoPushTitle} onClick={onPushVideo}>
               <Icon name="video" size={14} />

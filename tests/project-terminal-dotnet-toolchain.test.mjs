@@ -53,8 +53,8 @@ test('private .NET SDK bootstrap verifies Microsoft SHA-512 metadata and reuses 
   const signal = new AbortController().signal;
   const processCalls = [];
   t.after(() => rm(root, { recursive: true, force: true }));
-  const runProcess = async (command, args, _signal, _timeout, cwd) => {
-    processCalls.push({ command, args, cwd });
+  const runProcess = async (command, args, _signal, timeoutMs, cwd) => {
+    processCalls.push({ command, args, timeoutMs, cwd });
     if (command === 'tar') {
       const destination = args[args.indexOf('-C') + 1];
       await mkdir(destination, { recursive: true });
@@ -69,6 +69,7 @@ test('private .NET SDK bootstrap verifies Microsoft SHA-512 metadata and reuses 
   assert.equal(installed.version, sdkVersion);
   assert.ok(installed.rootDirectory.startsWith(dataDir));
   assert.equal(processCalls.filter((call) => call.command === 'tar').length, 1);
+  assert.equal(processCalls.find((call) => call.command === 'tar')?.timeoutMs, 2 * 60 * 60_000, '.NET archive extraction gets a two-hour stage budget');
   const reused = await ensureDotnetToolchain(options);
   assert.equal(reused.executable, installed.executable);
   assert.equal(processCalls.filter((call) => call.command === 'tar').length, 1, 'cached SDK is version-probed and reused');

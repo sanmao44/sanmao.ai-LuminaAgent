@@ -12,6 +12,7 @@ import type { UpscaleOutputFormat } from './types';
 import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
 import type { ProvenanceEdge } from './provenance/types';
+import type { ImageLayerSet } from '@/packages/contracts/creative';
 
 export type GallerySource = 'generate' | 'agent' | 'edit' | 'canvas' | 'upscale';
 
@@ -30,6 +31,8 @@ export type GalleryItem = {
   presetId?: string;
   presetName?: string;
   revisedPrompt?: string;
+  thoughtSummary?: string;
+  layerSet?: ImageLayerSet;
   modelId?: string;
   modelName?: string;
   providerName?: string;

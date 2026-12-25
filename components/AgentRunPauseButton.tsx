@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import type { AgentAssistantRunImageDeliveryStatus } from "@/packages/contracts/agent-image-delivery";
 import type { AgentAssistantRunAction, AgentAssistantRunInputRequest } from "@/packages/contracts/agent";
 import { assistantRunGuidance, assistantRunStatusLabel, canControlAssistantRun } from "@/lib/agent-client";
+import AgentExecutionPlanCard from "./AgentExecutionPlanCard";
 import styles from "./AgentRunPauseButton.module.css";
 
 type AgentRunPauseStatus = AgentAssistantRunImageDeliveryStatus & {
@@ -23,31 +24,43 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   const [submission, setSubmission] = useState<"idle" | "sending" | "accepted">("idle");
   const questionId = request?.questionId;
 
+  const submitText = async (text: string) => {
+    if (!questionId || submitted.current || submission !== "idle") return;
+    const value = text.trim();
+    if (!value) return;
+    submitted.current = true;
+    setError("");
+    setSubmission("sending");
+    try {
+      await onSubmitGuidance(runId, questionId, value);
+      setSubmission("accepted");
+    } catch (error: unknown) {
+      submitted.current = false;
+      setSubmission("idle");
+      setError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
+    }
+  };
+
   return (
     <form
       className={styles.guidance}
       onSubmit={async (event) => {
         event.preventDefault();
-        if (!questionId || submitted.current) return;
         const text = guidance.trim();
         if (!text) {
           setError("请先补充信息。");
           return;
         }
-        submitted.current = true;
-        setError("");
-        setSubmission("sending");
-        try {
-          await onSubmitGuidance(runId, questionId, text);
-          setSubmission("accepted");
-        } catch (error: unknown) {
-          submitted.current = false;
-          setSubmission("idle");
-          setError(error instanceof Error ? error.message : "补充信息提交失败，请重试。");
-        }
+        await submitText(text);
       }}
     >
-      <label htmlFor={inputId} className={styles.guidancePrompt}>{request?.prompt || "请补充必要信息后继续。"}</label>
+      <label htmlFor={inputId} className={styles.guidancePrompt}>
+        {request?.planProposal
+          ? request.planProposal.state === "ready"
+            ? "也可以补充或修改计划；确认后才会开始执行。"
+            : "也可以直接补充你的想法。"
+          : request?.prompt || "请补充必要信息后继续。"}
+      </label>
       <div className={styles.guidanceRow}>
         <input
           id={inputId}
@@ -61,7 +74,7 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
           }}
         />
         <button type="submit" className={styles.guidanceSubmit} disabled={!questionId || submission !== "idle"}>
-          {submission === "sending" ? "提交中…" : submission === "accepted" ? "已提交" : "补充并继续"}
+          {submission === "sending" ? "提交中…" : submission === "accepted" ? "已提交" : request?.planProposal?.state === "ready" ? "调整计划" : "补充并继续"}
         </button>
       </div>
       {error ? <span className={styles.guidanceError} role="alert">{error}</span> : null}
@@ -69,7 +82,7 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   );
 }
 
-export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true, onStop }: {
+export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true, showExecutionPlan = false, onStop }: {
   status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
@@ -77,6 +90,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   onSubmitGuidance?: SubmitGuidance;
   showWaitingStop?: boolean;
   showLifecycleControls?: boolean;
+  showExecutionPlan?: boolean;
   onStop?: () => void;
 }) {
   const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
@@ -86,11 +100,24 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
       <span>{connectionIssue}</span>
     </div>
   ) : null;
+  const active = ["running", "pausing", "paused", "waiting_for_input", "waiting_for_approval", "executing_approval", "cancelling"].includes(status.state);
+  const executionPlan = showExecutionPlan && status.executionPlan
+    ? <AgentExecutionPlanCard plan={status.executionPlan} verificationSummary={status.verificationSummary} verificationHistorical={status.verificationSummaryHistorical} live={active} />
+    : null;
+  const activeStatusLabel = ["running", "pausing", "paused", "cancelling"].includes(status.state)
+    ? assistantRunStatusLabel(status)
+    : "";
+  const activeStatus = activeStatusLabel ? (
+    <div className={styles.activeStatus} role="status" aria-live="polite">
+      <strong className={styles.activeStatusLabel}>{activeStatusLabel}</strong>
+    </div>
+  ) : null;
 
-  if (status.state === "cancelling") return connectionNotice;
+  if (status.state === "cancelling") return <>{executionPlan}{activeStatus}{connectionNotice}</>;
   if (status.state === "waiting_for_input") {
     return (
-      <div className={onSubmitGuidance ? styles.waitingPanel : styles.waiting}>
+      <div className={onSubmitGuidance || executionPlan ? styles.waitingPanel : styles.waiting}>
+        {executionPlan}
         {connectionNotice}
         {onSubmitGuidance && (
           <AssistantGuidanceForm
@@ -110,13 +137,18 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   }
   if (status.state === "interrupted") {
     const resumable = canControlAssistantRun(status, "resume_interrupted");
+    const automaticRecoveryPending = status.automaticRecoveryPending === true;
     const guidance = assistantRunGuidance(status);
     return (
-      <div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
-        {resumable ? (
+        {automaticRecoveryPending ? (
+          <button type="button" className={styles.button} disabled={busy} onClick={() => onAction("cancel")}>
+            停止自动续跑
+          </button>
+        ) : resumable ? (
           <button
             type="button"
             className={styles.button}
@@ -127,18 +159,18 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
             {status.mcpJobAvailable ? "继续查询进度" : status.projectRetestAvailable ? "只复测，不重做修复" : status.savedImageDeliveryAvailable ? "继续交付已保存的图片" : "从检查点继续"}
           </button>
         ) : null}
-      </div>
+      </div></>
     );
   }
-  if (status.state === "succeeded") return connectionNotice;
+  if (status.state === "succeeded") return <>{executionPlan}{connectionNotice}</>;
   if (["failed", "cancelled", "waiting_for_approval", "executing_approval"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
-      <div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
-      </div>
+      </div></>
     );
   }
   const pauseAvailable = status.state === "running" || status.state === "paused";
@@ -157,7 +189,8 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
       {paused ? "继续任务" : "暂停任务"}
     </button>
   ) : null;
-  return stopButton || (connectionNotice && pauseButton)
+  const controls = stopButton || (connectionNotice && pauseButton)
     ? <div className={styles.controls}>{connectionNotice}{pauseButton}{stopButton}</div>
     : pauseButton || connectionNotice;
+  return <>{executionPlan}{activeStatus}{controls}</>;
 }

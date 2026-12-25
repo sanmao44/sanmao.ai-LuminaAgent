@@ -1,6 +1,7 @@
 'use client';
 
 import WorkspaceIcon from '@/components/WorkspaceIcon';
+import { AGENT_APPROVAL_POLICIES, confirmAgentFullAccess } from '@/components/agent-approval-policy';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { deriveMcpServerName, headersToText, parseMcpConfigText } from '@/lib/mcp/config-import';
@@ -254,16 +255,6 @@ function browserDisplayName(runtime: RuntimeView | null | undefined, bridge?: Br
   }
   return '未检测到 Chrome 或 Edge，需要先装一个';
 }
-
-/**
- * 审批档位（与 lib/agent/approval.ts 的取值一一对应）。
- * 第一档是 v1 的老行为，第二档是默认值，第三档等价 Codex 的「完全访问」。
- */
-const APPROVAL_POLICIES = [
-  { id: 'always', label: '每次确认', summary: '非只读的 MCP 调用都要你点一次「允许」。' },
-  { id: 'trusted', label: '必要时确认', summary: '查看网页、读取文件这类操作直接进行；修改、提交、删除等操作仍会先问你。' },
-  { id: 'full', label: '不再询问', summary: '助手直接执行已启用的操作，包括修改、提交和删除。只建议对完全信任的服务使用。' },
-] as const;
 
 const EMPTY_DRAFT: Draft = { paste: '', name: '', url: '', headers: '', allowWrite: false };
 
@@ -858,12 +849,12 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
   }
 
   /**
-   * 审批档位：全局设置，写在设置里，本机所有 MCP 服务共用。
-   * 权限档位一次点击即生效；完全访问的影响范围在当前区块常驻展示。
+   * 审批档位是本机全局设置，影响授权项目的 Agent 终端和已连接的外部工具。
    */
   async function changeApprovalPolicy(next: string) {
-    const known = APPROVAL_POLICIES.find((item) => item.id === next);
+    const known = AGENT_APPROVAL_POLICIES.find((item) => item.id === next);
     if (!known) return;
+    if (next === 'full' && approvalPolicy !== 'full' && !confirmAgentFullAccess()) return;
     await run(async () => {
       const data = await requestJson('/api/settings', {
         method: 'PATCH',
@@ -873,10 +864,10 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
       applyPayload(data);
       setApprovalPolicy(next);
       setNotice(next === 'full'
-        ? '已切到「完全访问」：MCP 调用不再询问，风险由你承担。想收回随时切回上面两档。'
+        ? '已启用「完全访问」：新任务中的授权项目命令可在系统沙箱内自动运行，已连接工具不再逐次询问。已开始的任务沿用原审批方式。'
         : next === 'always'
           ? '已切到「每次确认」：非只读的 MCP 调用都会先问你一次。'
-          : '已切到「标准信任」：不改动外部数据的浏览器动作不再打扰你，不可逆操作仍然会问。');
+          : '已切到「必要时确认」：普通读取与低风险浏览自动继续，写入和高风险操作仍会先确认。');
     });
   }
 
@@ -990,7 +981,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
             <div className={styles.statusBar}>
               <span className={enabledCount > 0 ? styles.statusPillOn : styles.statusPill}><b>{enabledCount}</b> 项能力已启用</span>
               <span className={styles.statusPill}>已连接 {servers.length} / {limit || '—'}</span>
-              {approvalPolicy === 'full' && <span className={styles.warnBadge}>保护：不再询问</span>}
+              {approvalPolicy === 'full' && <span className={styles.warnBadge}>完全访问</span>}
             </div>
           </div>
           <div className={styles.headerAside}>
@@ -1005,7 +996,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
           {([
             ['connectors', '开始使用', `${catalog.filter((item) => CATALOG_STATE_TONE[item.state] === 'on').length} 项已就绪`],
             ['servers', '我的连接', customServers.length ? `${customServers.length} 个已添加` : '还没有手动连接'],
-            ['security', '安全保护', approvalPolicy === 'full' ? '不再询问' : '默认保护'],
+            ['security', '安全保护', approvalPolicy === 'full' ? '完全访问' : '默认保护'],
             ['advanced', '高级设置', '技术配置'],
           ] as const).map(([view, label, summary]) => (
             <button
@@ -1046,12 +1037,12 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
             open={!collapsed.approval}
             onToggle={() => toggleSection('approval')}
             summary={approvalPolicy === 'full'
-              ? <span className={styles.warnBadge}>不再询问</span>
-              : <span className={styles.badgeMuted}>{APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.label || approvalPolicy}</span>}
+              ? <span className={styles.warnBadge}>完全访问</span>
+              : <span className={styles.badgeMuted}>{AGENT_APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.label || approvalPolicy}</span>}
           >
-            <p className={styles.hint}>只影响这里连接的浏览器、文件夹、GitHub 等外部能力；生成图片、文件等内置功能不受影响。</p>
+            <p className={styles.hint}>这是本机全局设置，每个任务开始时读取，会影响已授权项目中的 Agent 终端命令和已连接 MCP / 浏览器工具的操作审批。项目授权、工具阻止策略和系统沙箱仍有效。</p>
             <div className={styles.segments}>
-              {APPROVAL_POLICIES.map((item) => <button
+              {AGENT_APPROVAL_POLICIES.map((item) => <button
                 key={item.id}
                 type="button"
                 className={approvalPolicy === item.id ? styles.segmentOn : styles.segment}
@@ -1061,8 +1052,8 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                 onClick={() => void changeApprovalPolicy(item.id)}
               >{approvalPolicy === item.id && <WorkspaceIcon name="check" size={14} />} {item.label}</button>)}
             </div>
-            <p className={styles.meta}>{APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.summary || ''}</p>
-            {approvalPolicy === 'full' && <p className={styles.hint}>「完全访问」允许助手在已授权项目的系统沙箱中自动执行终端命令、修改文件。部分 MCP 操作（包括提交、付款、删除）也可能不再询问。请只对信任的项目和服务开启。</p>}
+            <p className={styles.meta}>{AGENT_APPROVAL_POLICIES.find((item) => item.id === approvalPolicy)?.summary || ''}</p>
+            {approvalPolicy === 'full' && <p className={styles.hint}>完全访问会让新任务跳过操作确认，可能执行提交、付款或删除。它不会授权未选中的项目，也不会解除沙箱或“阻止”策略。只对信任的项目和服务开启。</p>}
           </PanelSection>
 
           <PanelSection
@@ -1304,7 +1295,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
                     <input type="text" aria-label="授权文件夹路径" value={rootDraft} disabled={rowBusy} placeholder="或手填绝对路径，例如 D:\文档（只能填文件夹）" onChange={(event) => setRootDraft(event.target.value)} />
                     <button type="button" disabled={busy || picking || !rootDraft.trim()} onClick={() => void addRoot()}>添加授权文件夹</button>
                   </div>
-                  <p className={styles.hint}>「选择文件夹…」由本机弹出系统选择框，选完直接加入授权；远程访问时弹不出来，手填绝对路径即可。</p>
+                  <p className={styles.hint}>「选择文件夹…」会在运行 SANMAO.AI 的主机上弹出系统选择框；远程操作时请确认主机有人可以完成选择，也可以直接填写主机绝对路径。</p>
                   {rootSuggestions.length > 0 && <div className={styles.inline}>
                     <span className={styles.meta}>常用位置：</span>
                     {rootSuggestions.map((suggestion) => <button key={suggestion} type="button" disabled={rowBusy} title={`授权 ${suggestion}`} onClick={() => void addRootPath(suggestion)}>+ {suggestion}</button>)}

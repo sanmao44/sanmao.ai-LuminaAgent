@@ -7,49 +7,38 @@ $root = Split-Path -Parent $PSScriptRoot
 $iconRoot = Join-Path $root 'assets\launcher-icons'
 $launchPrefix = -join ([char[]](0x542f, 0x52a8))
 $lanMode = -join ([char[]](0x5c40, 0x57df, 0x7f51, 0x5171, 0x4eab))
-$localTarget = "$launchPrefix SANMAO.AI - Windows.cmd"
-$lanTarget = "$launchPrefix SANMAO.AI - $lanMode.cmd"
 $localShortcut = "$launchPrefix SANMAO.AI - Windows.lnk"
-$lanShortcut = "$launchPrefix SANMAO.AI - $lanMode.lnk"
-
-$shortcuts = @(
-  [pscustomobject]@{
-    Name = $localShortcut
-    Target = $localTarget
-    Icon = 'sanmao-windows-blue.ico'
-    Description = 'SANMAO.AI local launcher (blue)'
-  },
-  [pscustomobject]@{
-    Name = $lanShortcut
-    Target = $lanTarget
-    Icon = 'sanmao-lan-green.ico'
-    Description = 'SANMAO.AI LAN launcher (green)'
-  }
-)
+$obsoleteLanShortcut = Join-Path $root "$launchPrefix SANMAO.AI - $lanMode.lnk"
+$launcherPath = Join-Path $PSScriptRoot 'desktop-launcher.ps1'
+$powerShellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$iconPath = Join-Path $iconRoot 'sanmao-windows-blue.ico'
 
 try {
-  foreach ($item in $shortcuts) {
-    $targetPath = Join-Path $root $item.Target
-    $iconPath = Join-Path $iconRoot $item.Icon
-    if (-not (Test-Path -LiteralPath $targetPath)) { throw "Launcher target not found: $targetPath" }
-    if (-not (Test-Path -LiteralPath $iconPath)) { throw "Launcher icon not found: $iconPath" }
+  foreach ($requiredPath in @($launcherPath, $powerShellPath, $iconPath)) {
+    if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) { throw "Required launcher file not found: $requiredPath" }
+  }
 
-    $shortcutPath = Join-Path $root $item.Name
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $targetPath
-    $shortcut.WorkingDirectory = $root
-    $shortcut.IconLocation = "$iconPath,0"
-    $shortcut.Description = $item.Description
-    $shortcut.Save()
+  $shortcutPath = Join-Path $root $localShortcut
+  $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+  $quotedLauncherPath = [string]([char]34) + $launcherPath + [char]34
+  $shortcut.TargetPath = $powerShellPath
+  $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File ' + $quotedLauncherPath
+  $shortcut.WorkingDirectory = $root
+  $shortcut.IconLocation = "$iconPath,0"
+  $shortcut.Description = 'SANMAO.AI desktop launcher'
+  $shortcut.Save()
+
+  if (Test-Path -LiteralPath $obsoleteLanShortcut -PathType Leaf) {
+    [System.IO.File]::Delete($obsoleteLanShortcut)
   }
 
   if (-not $Quiet) {
-    Write-Host 'SANMAO.AI launcher shortcuts created.' -ForegroundColor Green
+    Write-Host 'SANMAO.AI desktop launcher shortcut created.' -ForegroundColor Green
   }
   exit 0
 } catch {
   if (-not $Quiet) {
-    Write-Host "Launcher shortcut creation failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "Desktop launcher shortcut creation failed: $($_.Exception.Message)" -ForegroundColor Yellow
   }
   exit 1
 }

@@ -15,11 +15,13 @@ import { providerStateRepository } from './repositories/server-provider-reposito
 import { isIntentClassifierEnabledByDefault, isIntentClassifierModel, isInternalIntentModel } from './intent-classifier';
 import { isRetiredAgnesModel } from './agnes';
 import { isCangyuanProvider, usesCangyuanVideoProtocol } from './cangyuan-provider';
+import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';
+import { isCangyuanDeprecatedPublicModel } from '../packages/contracts/cangyuan-model-catalog';
 import { prepareImageStoragePath } from './image-storage';
 import { prepareMediaLibraryRoot } from './media-storage-settings';
 import { resolveMediaStoragePaths, usesLegacyMediaStoragePaths } from './media-paths';
 import { defaultResponsesPath, normalizeResponsesPath } from './provider-presets';
-import { chatReasoningEfforts } from './providers';
+import { chatReasoningEfforts, is65535Provider } from './providers';
 import type { ProviderTransferBundle } from '@/packages/contracts/provider-transfer';
 import type { ManualModelAudioTask, ManualProviderModelInput } from '@/packages/contracts/model-library';
 import { classifyAudioModelPurpose } from './audio-model-classification';
@@ -203,6 +205,7 @@ function maskKey(secret: string) {
 }
 
 export function inferModel(rawId: string, platform?: ProviderPlatform, nativeSearchProtocol?: NativeSearchProtocol, hints: { displayName?: string; capabilities?: ModelCapability[]; classification?: AudioModelClassification } = {}): { kind: ModelKind; capabilities: ModelCapability[]; classification?: AudioModelClassification; nativeSearchProtocol?: NativeSearchProtocol; nativeSearchDetection?: NativeSearchDetection } {
+  if (platform === 'cangyuan' && isCangyuanDeprecatedPublicModel(rawId)) return { kind: 'unknown', capabilities: [] };
   const id = rawId.toLowerCase();
   const inferredKind = inferModelKind({ rawId, displayName: hints.displayName, capabilities: hints.capabilities });
   // 与 inferModelKind 共用同一套判据，避免两边正则各自漂移导致「模型库认、弹窗不认」。
@@ -274,7 +277,10 @@ export function inferModel(rawId: string, platform?: ProviderPlatform, nativeSea
   return { kind: 'unknown', capabilities: [], ...(audioClassification.purposes.length || audioClassification.requiresReview ? { classification: audioClassification } : {}) };
 }
 
-function normalizeModel(model: RegistryModel, platform?: ProviderPlatform): RegistryModel {
+function normalizeModel(model: RegistryModel, platform?: ProviderPlatform, cangyuanProvider = platform === 'cangyuan'): RegistryModel {
+  if (cangyuanProvider && isCangyuanDeprecatedPublicModel(model.rawId)) {
+    return { ...model, kind: 'unknown', enabled: false, published: false, capabilities: [] };
+  }
   const inferred = inferModel(model.rawId, platform, model.nativeSearchProtocol, { displayName: model.displayName, capabilities: model.capabilities, classification: model.classification });
   const editOnly = isImageEditOnlyModel({ rawId: model.rawId, displayName: model.displayName });
   const nativeEnabled = inferred.capabilities.includes('web-search') || model.capabilities?.includes('web-search');
@@ -298,13 +304,69 @@ function normalizeModel(model: RegistryModel, platform?: ProviderPlatform): Regi
   return { ...model, kind: normalizedKind, capabilities, ...(classification ? { classification } : {}), ...(nativeSearchProtocol ? { nativeSearchProtocol } : {}), ...(nativeSearchDetection ? { nativeSearchDetection } : {}) };
 }
 
+function normalizeModelForProvider(model: RegistryModel, provider?: StoredProvider) {
+  return normalizeModel(model, provider?.platform, isCangyuanProvider(provider));
+}
+
+function normalizeModelForState(model: RegistryModel, providers: readonly StoredProvider[]) {
+  return normalizeModelForProvider(model, providers.find((provider) => provider.id === model.providerId));
+}
+
+type ExplicitModelSelection = {
+  candidate?: RegistryModel;
+  sourceId?: string;
+  isSourceSelection: boolean;
+};
+
+function resolveExplicitModelSelection(
+  allModels: readonly RegistryModel[],
+  compatibleModels: readonly RegistryModel[],
+  providers: readonly StoredProvider[],
+  id: string | null | undefined,
+  preferredProviderId: string | null | undefined,
+  allowCangyuanSourceSelection: boolean,
+): ExplicitModelSelection {
+  const value = typeof id === 'string' ? id.trim() : '';
+  if (!value || value === 'auto') return { isSourceSelection: false };
+  const routed = parseCangyuanRoutedModelName(value);
+  if (!routed.sourceId) {
+    return { candidate: compatibleModels.find((model) => model.id === value), isSourceSelection: false };
+  }
+  if (!allowCangyuanSourceSelection) return { isSourceSelection: true };
+
+  const storedById = allModels.find((model) => model.id === routed.publicModel);
+  if (storedById) {
+    const provider = providers.find((candidate) => candidate.id === storedById.providerId);
+    if (!isCangyuanProvider(provider)) return { isSourceSelection: true };
+    return {
+      candidate: compatibleModels.find((model) => model.id === storedById.id),
+      sourceId: routed.sourceId,
+      isSourceSelection: true,
+    };
+  }
+
+  const publicNameMatches = compatibleModels.filter((model) => {
+    const provider = providers.find((candidate) => candidate.id === model.providerId);
+    return isCangyuanProvider(provider)
+      && parseCangyuanRoutedModelName(model.rawId).publicModel === routed.publicModel;
+  });
+  const candidate = publicNameMatches.find((model) => model.providerId === preferredProviderId) || publicNameMatches[0];
+  return { candidate, sourceId: routed.sourceId, isSourceSelection: true };
+}
+
+function withCangyuanSourceSelection(model: RegistryModel, provider: StoredProvider, sourceId?: string): RegistryModel {
+  if (!sourceId || !isCangyuanProvider(provider)) return model;
+  const publicModel = parseCangyuanRoutedModelName(model.rawId).publicModel;
+  return { ...model, rawId: publicModel + '@ID' + sourceId };
+}
+
 export async function getPublicState(): Promise<PublicState> {
   const state = await readState();
   const mediaPaths = resolveMediaStoragePaths(state.settings);
-  const normalizedModels = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const normalizedModels = state.models.map((model) => normalizeModelForState(model, state.providers));
   if (normalizedModels.some((model, index) => JSON.stringify(model) !== JSON.stringify(state.models[index]))) {
     await mutateState((latest) => {
-      latest.models = latest.models.map((model) => normalizeModel(model, latest.providers.find((provider) => provider.id === model.providerId)?.platform));
+      latest.models = latest.models.map((model) => normalizeModelForState(model, latest.providers));
     });
   }
   state.models = normalizedModels;
@@ -374,8 +436,14 @@ export async function getPublicState(): Promise<PublicState> {
     providers,
     models: state.models.map((model) => {
       const provider = providers.find((item) => item.id === model.providerId);
+      const modelWithProviderPlatform = provider
+        ? { ...model, providerPlatform: provider.platform || 'custom' }
+        : model;
+      const platformModel = provider && (provider.platform === '65535-claude-code' || is65535Provider(provider))
+        ? { ...modelWithProviderPlatform, providerPlatform: '65535' as const }
+        : modelWithProviderPlatform;
       const agentReasoningEfforts = model.kind === 'chat' && provider ? chatReasoningEfforts(provider, model.rawId) : [];
-      return agentReasoningEfforts.length ? { ...model, agentReasoningEfforts } : model;
+      return agentReasoningEfforts.length ? { ...platformModel, agentReasoningEfforts } : platformModel;
     }),
     upscaleConnections,
     upscaleModels: buildPublicUpscaleModels(connectedProviders),
@@ -732,7 +800,7 @@ export async function mergeProviderTransferConfiguration(bundle: Pick<ProviderTr
         ...(model.nativeSearchOverride ? { nativeSearchOverride: model.nativeSearchOverride as NativeSearchOverride } : {}),
         ...(model.nativeSearchDetection ? { nativeSearchDetection: model.nativeSearchDetection as NativeSearchDetection } : {}),
       };
-      return normalizeModel(next, provider.platform as ProviderPlatform);
+      return normalizeModel(next, provider.platform as ProviderPlatform, isCangyuanProvider(provider));
     });
 
     state.providers = [...state.providers.filter((provider) => !providerById.has(provider.id)), ...providerById.values()];
@@ -778,12 +846,15 @@ export async function setProviderModelLibraryEnabled(id: string, enabled: boolea
 
 export async function replaceProviderModels(providerId: string, providerName: string, rawModels: Array<{ id: string; name?: string; capabilities?: ReadonlyArray<ModelCapability>; classification?: AudioModelClassification; nativeSearchProtocol?: NativeSearchProtocol; nativeSearchDetection?: NativeSearchDetection; billing?: ModelBilling; enabledByDefault?: boolean; contextWindow?: number; maxInputTokens?: number; maxOutputTokens?: number }>) {
   return mutateState((state) => {
-    const providerModels = state.models.filter((m) => m.providerId === providerId);
+    const provider = state.providers.find((candidate) => candidate.id === providerId);
+    const platform = provider?.platform;
+    const isCangyuan = isCangyuanProvider(provider);
+    const providerModels = state.models.filter((model) => model.providerId === providerId
+      && !(isCangyuan && isCangyuanDeprecatedPublicModel(model.rawId)));
     const existing = new Map(providerModels.map((m) => [m.rawId, m]));
     const seenRawIds = new Set<string>();
-    const platform = state.providers.find((provider) => provider.id === providerId)?.platform;
     const next = rawModels.filter((raw) => {
-      if (!raw.id || seenRawIds.has(raw.id)) return false;
+      if (!raw.id || seenRawIds.has(raw.id) || isCangyuan && isCangyuanDeprecatedPublicModel(raw.id)) return false;
       seenRawIds.add(raw.id);
       return true;
     }).map((raw) => {
@@ -791,7 +862,7 @@ export async function replaceProviderModels(providerId: string, providerName: st
       if (previous) {
         const inferred = inferModel(raw.id, platform, raw.nativeSearchProtocol, { displayName: raw.name, capabilities: raw.capabilities ? [...raw.capabilities] : undefined, classification: raw.classification });
         const latestCapabilities = reconcileDiscoveredModelCapabilities(previous, [...(raw.capabilities || []), ...inferred.capabilities]);
-        return normalizeModel({ ...previous, providerName, displayName: raw.name?.split('/').pop() || previous.displayName, classification: previous.source === 'manual' ? previous.classification : inferred.classification, ...(raw.billing ? { billing: raw.billing } : {}), ...(raw.enabledByDefault !== undefined ? { enabledByDefault: raw.enabledByDefault } : {}), ...(raw.contextWindow !== undefined ? { contextWindow: raw.contextWindow } : {}), ...(raw.maxInputTokens !== undefined ? { maxInputTokens: raw.maxInputTokens } : {}), ...(raw.maxOutputTokens !== undefined ? { maxOutputTokens: raw.maxOutputTokens } : {}), ...(raw.nativeSearchProtocol ? { nativeSearchProtocol: raw.nativeSearchProtocol } : {}), ...(raw.nativeSearchDetection ? { nativeSearchDetection: raw.nativeSearchDetection } : {}), capabilities: latestCapabilities }, platform);
+        return normalizeModel({ ...previous, providerName, displayName: raw.name?.split('/').pop() || previous.displayName, classification: previous.source === 'manual' ? previous.classification : inferred.classification, ...(raw.billing ? { billing: raw.billing } : {}), ...(raw.enabledByDefault !== undefined ? { enabledByDefault: raw.enabledByDefault } : {}), ...(raw.contextWindow !== undefined ? { contextWindow: raw.contextWindow } : {}), ...(raw.maxInputTokens !== undefined ? { maxInputTokens: raw.maxInputTokens } : {}), ...(raw.maxOutputTokens !== undefined ? { maxOutputTokens: raw.maxOutputTokens } : {}), ...(raw.nativeSearchProtocol ? { nativeSearchProtocol: raw.nativeSearchProtocol } : {}), ...(raw.nativeSearchDetection ? { nativeSearchDetection: raw.nativeSearchDetection } : {}), capabilities: latestCapabilities }, platform, isCangyuan);
       }
       const inferred = inferModel(raw.id, platform, raw.nativeSearchProtocol, { displayName: raw.name, capabilities: raw.capabilities ? [...raw.capabilities] : undefined, classification: raw.classification });
       const enabledByDefault = isIntentClassifierEnabledByDefault(raw.id, raw.enabledByDefault);
@@ -807,7 +878,7 @@ export async function replaceProviderModels(providerId: string, providerName: st
         ...(raw.maxOutputTokens !== undefined ? { maxOutputTokens: raw.maxOutputTokens } : {}),
         ...(raw.nativeSearchProtocol ? { nativeSearchProtocol: raw.nativeSearchProtocol } : {}),
         ...(raw.nativeSearchDetection ? { nativeSearchDetection: raw.nativeSearchDetection } : {}),
-      } satisfies RegistryModel, platform);
+      } satisfies RegistryModel, platform, isCangyuan);
     });
     const merged = mergeProviderModelRecords(providerModels, next);
     state.models = [...state.models.filter((m) => m.providerId !== providerId), ...merged];
@@ -822,6 +893,7 @@ export async function addManualProviderModel(providerId: string, input: ManualPr
     if (provider.type !== 'openai-compatible' && provider.type !== 'google-gemini') throw new Error('该服务商不支持手动登记模型');
     const rawId = typeof input.rawId === 'string' ? input.rawId.trim() : '';
     if (!rawId) throw new Error('请填写模型 ID');
+    if (isCangyuanProvider(provider) && isCangyuanDeprecatedPublicModel(rawId)) throw new Error('该沧元公共模型名已下架，不能登记或启用。');
     if (state.models.some((model) => model.providerId === providerId && model.rawId === rawId)) throw new Error('该服务商已存在相同模型 ID');
     const displayName = typeof input.displayName === 'string' ? input.displayName.trim() || rawId : rawId;
     const selectedKind = input.kind === undefined || input.kind === 'auto' ? undefined : input.kind;
@@ -863,7 +935,7 @@ export async function addManualProviderModel(providerId: string, input: ManualPr
       displayName,
       kind: selectedKind || inferred.kind,
       inferred: selectedInference,
-    }), provider.platform);
+    }), provider.platform, isCangyuanProvider(provider));
     state.models.push(model);
     return model;
   });
@@ -885,7 +957,12 @@ export async function removeManualModel(id: string) {
 
 export async function patchModel(id: string, patch: Partial<Pick<RegistryModel, 'displayName' | 'kind' | 'enabled' | 'published' | 'capabilities' | 'nativeSearchOverride'>>) {
   return mutateState((state) => {
-    state.models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+    const existing = state.models.find((model) => model.id === id);
+    const provider = existing ? state.providers.find((candidate) => candidate.id === existing.providerId) : undefined;
+    if (existing && isCangyuanProvider(provider) && isCangyuanDeprecatedPublicModel(existing.rawId)) {
+      throw new Error('该沧元公共模型名已下架，不能启用或修改。');
+    }
+    state.models = state.models.map((model) => normalizeModelForState(model, state.providers));
     state.models = state.models.map((m) => {
       if (m.id !== id) return m;
       const next = { ...m, ...patch };
@@ -910,8 +987,12 @@ export async function setModelsEnabled(ids: string[], enabled: boolean) {
     const requestedIds = new Set(uniqueIds);
     const existingModels = state.models.filter((model) => requestedIds.has(model.id));
     if (existingModels.length !== uniqueIds.length) throw new Error('部分模型不存在或已被移除，请刷新后重试');
+    if (enabled && existingModels.some((model) => {
+      const provider = state.providers.find((candidate) => candidate.id === model.providerId);
+      return isCangyuanProvider(provider) && isCangyuanDeprecatedPublicModel(model.rawId);
+    })) throw new Error('该沧元公共模型名已下架，不能启用。');
     state.models = state.models.map((model) => requestedIds.has(model.id)
-      ? { ...normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform), enabled, published: enabled }
+      ? { ...normalizeModelForState(model, state.providers), enabled, published: enabled }
       : model);
     if (!enabled && requestedIds.has(state.settings.intentClassifierModelId || '')) state.settings.intentClassifierModelId = null;
     return { updatedCount: uniqueIds.length };
@@ -922,7 +1003,7 @@ export async function patchSettings(patch: Partial<AppSettings>) {
   return mutateState(async (state) => {
     // 兼容旧配置：历史上部分带生图能力的模型可能仍保存为 chat/unknown，
     // 但前端和运行时已经按能力把它们展示为 image。设置默认模型时必须使用同一套归类。
-    state.models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+    state.models = state.models.map((model) => normalizeModelForState(model, state.providers));
     if ('agentModelId' in patch) {
       const id = patch.agentModelId;
       if (id) {
@@ -998,39 +1079,52 @@ export async function getRuntimeModel(id: string | null | undefined, kind: Model
  */
 export async function getRuntimeModelCandidates(id: string | null | undefined, kind: ModelKind) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
-  const explicitCandidate = id && id !== 'auto' ? models.find((model) => model.id === id) : undefined;
-  const explicitId = explicitCandidate && !isInternalIntentModel(explicitCandidate) ? id : null;
-  const compatible = models.filter((m) => {
-    const provider = state.providers.find((item) => item.id === m.providerId);
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
+  const compatible = models.filter((model) => {
+    const provider = state.providers.find((item) => item.id === model.providerId);
     return isProviderModelLibraryEnabled(provider)
-      && m.kind === kind
-      && m.enabled
-      && m.published
-      && (kind !== 'chat' || !isInternalIntentModel(m));
+      && model.kind === kind
+      && model.enabled
+      && model.published
+      && (kind !== 'chat' || !isInternalIntentModel(model));
   });
-  let model = explicitId ? compatible.find((m) => m.id === explicitId) : undefined;
+  const selection = resolveExplicitModelSelection(
+    models,
+    compatible,
+    state.providers,
+    id,
+    state.settings.defaultProviderId,
+    true,
+  );
+  if (selection.isSourceSelection && (!selection.candidate || isInternalIntentModel(selection.candidate))) return [];
+
+  const explicitId = selection.candidate && !isInternalIntentModel(selection.candidate) ? selection.candidate.id : null;
+  let model = explicitId ? compatible.find((candidate) => candidate.id === explicitId) : undefined;
   if (!explicitId) {
     const configuredDefaultId = kind === 'chat' ? state.settings.agentModelId : kind === 'video' ? state.settings.defaultVideoModelId : state.settings.defaultImageModelId;
-    const providerModels = state.settings.defaultProviderId ? compatible.filter((m) => m.providerId === state.settings.defaultProviderId) : [];
-    model = providerModels.find((m) => m.id === configuredDefaultId) || providerModels[0]
-      || compatible.find((m) => m.id === configuredDefaultId)
+    const providerModels = state.settings.defaultProviderId ? compatible.filter((candidate) => candidate.providerId === state.settings.defaultProviderId) : [];
+    model = providerModels.find((candidate) => candidate.id === configuredDefaultId) || providerModels[0]
+      || compatible.find((candidate) => candidate.id === configuredDefaultId)
       || compatible[0];
   }
   if (!model || !model.enabled || !model.published || model.kind !== kind) return [];
-  const ordered = explicitId ? [model] : [model, ...compatible.filter((candidate) => candidate.id !== model!.id)];
+  const ordered = selection.isSourceSelection
+    ? [model]
+    : explicitId ? [model] : [model, ...compatible.filter((candidate) => candidate.id !== model!.id)];
   const runtimes = await Promise.all(ordered.map(async (candidate) => {
     const provider = state.providers.find((item) => item.id === candidate.providerId);
     if (!provider) return null;
-    return { model: candidate, provider: { ...provider, responsesPath: normalizeResponsesPath(provider.platform || 'custom', provider.responsesPath || defaultResponsesPath(provider.platform || 'custom')), apiKey: await decryptSecret(provider.encryptedApiKey), videoApiKey: provider.encryptedVideoApiKey ? await decryptSecret(provider.encryptedVideoApiKey) : undefined } };
+    return {
+      model: withCangyuanSourceSelection(candidate, provider, selection.isSourceSelection ? selection.sourceId : undefined),
+      provider: { ...provider, responsesPath: normalizeResponsesPath(provider.platform || 'custom', provider.responsesPath || defaultResponsesPath(provider.platform || 'custom')), apiKey: await decryptSecret(provider.encryptedApiKey), videoApiKey: provider.encryptedVideoApiKey ? await decryptSecret(provider.encryptedVideoApiKey) : undefined },
+    };
   }));
   return runtimes.filter((runtime): runtime is NonNullable<typeof runtime> => Boolean(runtime));
 }
-
 /** Resolve the optional internal intent classifier without changing the chat model order. */
 export async function getRuntimeIntentClassifierModel() {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((model) => {
     const provider = state.providers.find((candidate) => candidate.id === model.providerId);
     return isProviderModelLibraryEnabled(provider)
@@ -1058,17 +1152,23 @@ export async function getRuntimeIntentClassifierModel() {
 
 export async function getRuntimeVideoModel(id: string | null | undefined) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
     return isProviderModelLibraryEnabled(provider) && item.kind === 'video' && item.enabled && item.published && (item.capabilities.includes('video-generate') || item.capabilities.some((capability) => capability.startsWith('video-')));
   });
-  const explicit = id && id !== 'auto' ? compatible.find((item) => item.id === id) : undefined;
-  const model = explicit || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultVideoModelId);
+  const selection = resolveExplicitModelSelection(models, compatible, state.providers, id, state.settings.defaultProviderId, true);
+  if (selection.isSourceSelection && !selection.candidate) return null;
+  const model = selection.isSourceSelection
+    ? selection.candidate
+    : selection.candidate || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultVideoModelId);
   if (!model) return null;
   const provider = state.providers.find((item) => item.id === model.providerId);
   if (!provider) return null;
-  return { model, provider: { ...provider, apiKey: await decryptSecret(provider.encryptedApiKey), videoApiKey: provider.encryptedVideoApiKey ? await decryptSecret(provider.encryptedVideoApiKey) : undefined } };
+  return {
+    model: withCangyuanSourceSelection(model, provider, selection.isSourceSelection ? selection.sourceId : undefined),
+    provider: { ...provider, apiKey: await decryptSecret(provider.encryptedApiKey), videoApiKey: provider.encryptedVideoApiKey ? await decryptSecret(provider.encryptedVideoApiKey) : undefined },
+  };
 }
 
 /**
@@ -1085,7 +1185,7 @@ export async function getRuntimeCloneVideoModel(id: string | null | undefined) {
     return runtime?.model.capabilities.includes('video-generate') ? runtime : null;
   }
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
     return isProviderModelLibraryEnabled(provider)
@@ -1123,7 +1223,7 @@ export async function getRuntimeCloneVideoModel(id: string | null | undefined) {
  */
 export async function getRuntimeVisionModel(id: string | null | undefined) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
     return isProviderModelLibraryEnabled(provider)
@@ -1144,8 +1244,7 @@ export async function getRuntimeVisionModel(id: string | null | undefined) {
 
 export async function getRuntimeImageModelForCapabilities(id: string | null | undefined, capabilities: readonly ModelCapability[]) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
-  const targetId = id && id !== 'auto' ? id : undefined;
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
     return isProviderModelLibraryEnabled(provider)
@@ -1154,34 +1253,43 @@ export async function getRuntimeImageModelForCapabilities(id: string | null | un
       && item.published
       && modelSupportsCapabilities(item, capabilities);
   });
-  const model = targetId
-    ? compatible.find((item) => item.id === targetId)
-    : selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
+  const selection = resolveExplicitModelSelection(models, compatible, state.providers, id, state.settings.defaultProviderId, true);
+  if (selection.isSourceSelection && !selection.candidate) return null;
+  const model = selection.isSourceSelection
+    ? selection.candidate
+    : selection.candidate || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
   if (!model || !model.enabled || !model.published || model.kind !== 'image' || !modelSupportsCapabilities(model, capabilities)) return null;
-  const provider = state.providers.find((item) => item.id === model!.providerId);
+  const provider = state.providers.find((item) => item.id === model.providerId);
   if (!provider) return null;
-  return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+  return {
+    model: withCangyuanSourceSelection(model, provider, selection.isSourceSelection ? selection.sourceId : undefined),
+    provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) },
+  };
 }
-
 export async function getRuntimeImageModelForCapability(id: string | null | undefined, capability: ModelCapability) {
   return getRuntimeImageModelForCapabilities(id, [capability]);
 }
 
 export async function getRuntimeImageGenerationModel(id: string | null | undefined) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
     return isProviderModelLibraryEnabled(provider) && item.kind === 'image' && item.enabled && item.published && item.capabilities.includes('generate');
   });
-  const explicit = id && id !== 'auto' ? compatible.find((item) => item.id === id) : undefined;
-  const model = explicit || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
+  const selection = resolveExplicitModelSelection(models, compatible, state.providers, id, state.settings.defaultProviderId, true);
+  if (selection.isSourceSelection && !selection.candidate) return null;
+  const model = selection.isSourceSelection
+    ? selection.candidate
+    : selection.candidate || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
   if (!model || !model.enabled || !model.published || model.kind !== 'image' || !model.capabilities.includes('generate')) return null;
   const provider = state.providers.find((item) => item.id === model.providerId);
   if (!provider) return null;
-  return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+  return {
+    model: withCangyuanSourceSelection(model, provider, selection.isSourceSelection ? selection.sourceId : undefined),
+    provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) },
+  };
 }
-
 /**
  * Return the automatic image-model order used by the runtime, with the
  * configured default first. Callers try remaining candidates only when the
@@ -1194,7 +1302,7 @@ export async function getRuntimeImageModelCandidates(
   capability?: ModelCapability | readonly ModelCapability[],
 ) {
   const state = await readState();
-  const models = state.models.map((model) => normalizeModel(model, state.providers.find((provider) => provider.id === model.providerId)?.platform));
+  const models = state.models.map((model) => normalizeModelForState(model, state.providers));
   const capabilities = capability === undefined ? [] : typeof capability === 'string' ? [capability] : capability;
   const compatible = models.filter((item) => {
     const provider = state.providers.find((candidate) => candidate.id === item.providerId);
@@ -1204,14 +1312,20 @@ export async function getRuntimeImageModelCandidates(
       && item.published
       && modelSupportsCapabilities(item, capabilities);
   });
-  const explicit = id && id !== 'auto' ? compatible.find((item) => item.id === id) : undefined;
-  const first = explicit || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
+  const selection = resolveExplicitModelSelection(models, compatible, state.providers, id, state.settings.defaultProviderId, true);
+  if (selection.isSourceSelection && !selection.candidate) return [];
+  const first = selection.isSourceSelection
+    ? selection.candidate
+    : selection.candidate || selectAutomaticModel(compatible, state.settings.defaultProviderId, state.settings.defaultImageModelId);
   if (!first) return [];
-  const ordered = [first, ...compatible.filter((item) => item.id !== first.id)];
+  const ordered = selection.isSourceSelection ? [first] : [first, ...compatible.filter((item) => item.id !== first.id)];
   const runtimes = await Promise.all(ordered.map(async (model) => {
     const provider = state.providers.find((item) => item.id === model.providerId);
     if (!provider) return null;
-    return { model, provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) } };
+    return {
+      model: withCangyuanSourceSelection(model, provider, selection.isSourceSelection ? selection.sourceId : undefined),
+      provider: { ...provider, imageStoragePath: resolveMediaStoragePaths(state.settings).image, apiKey: await decryptSecret(provider.encryptedApiKey) },
+    };
   }));
   return runtimes.filter((runtime): runtime is NonNullable<typeof runtime> => Boolean(runtime));
 }

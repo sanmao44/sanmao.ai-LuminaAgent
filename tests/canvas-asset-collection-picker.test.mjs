@@ -71,12 +71,14 @@ test("asset registration preserves existing collections and rejects smart views 
 
 test("asset drawer makes new collection creation a clear primary action", () => {
   assert.match(drawer, /export default function CanvasAssetDrawer/);
-  assert.match(drawer, /className="canvas-asset-new-collection" aria-label="新建资产合集"/);
-  assert.match(drawer, /className="canvas-asset-new-collection-head"/);
+  assert.match(drawer, /canvas-asset-new-collection \$\{newCollectionOpen \? "is-open" : ""\}/);
+  assert.match(drawer, /className="canvas-asset-new-collection-toggle"/);
+  assert.match(drawer, /aria-expanded=\{newCollectionOpen\}/);
+  assert.match(drawer, /aria-controls="canvas-asset-new-collection-form"/);
   assert.match(drawer, />新建合集<\/b>/);
   assert.match(drawer, /创建后自动切换到新合集/);
   assert.match(drawer, /placeholder="输入合集名称，例如：灵感参考"/);
-  assert.match(drawer, /disabled=\{!newCollectionName\.trim\(\)\}/);
+  assert.match(drawer, /disabled=\{!newCollectionName\.trim\(\) \|\| savingCollection\}/);
   assert.match(assetStyles, /\.canvas-asset-new-collection\{display:grid;[^}]*border:1px solid color-mix/);
   assert.match(assetStyles, /\.canvas-asset-new-collection-form button\{[^}]*background:linear-gradient/);
 });

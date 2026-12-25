@@ -115,10 +115,17 @@ import { assessToolApproval, normalizeMcpApprovalPolicy, toolApprovalPolicy } fr
 import { projectTerminalTool } from '@/lib/tools/terminal';
 import { runProjectRetest } from './agent-project-retest';
 import type { AgentManagedExecutionControl } from './agent-assistant-runs';
+import type { ModelBilling } from '@/lib/types';
 import type { AgentProjectCommandPort } from '@/packages/contracts/project-command';
 import { createProjectCommandPort } from '@/lib/agent/project-command';
 import type { AgentProjectTerminalPort } from '@/packages/contracts/project-terminal';
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
+import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
+import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
+import type { AgentProjectWorktreePort } from '@/packages/contracts/project-worktree';
+import { createProjectWorktreePort } from '@/lib/agent/project-worktree';
+import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
+import { createAgentProjectFilesystemPort } from '@/lib/agent/project-filesystem';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
 import { reviewCreativeVisualsLocally } from '@/lib/creative-review/local-vision';
 import type { CreativeVisualReviewer } from '@/packages/contracts/creative-review-visual';
@@ -138,6 +145,7 @@ export type AgentCompositionRuntime = ProviderRuntime & {
     contextWindow?: number;
     maxInputTokens?: number;
     maxOutputTokens?: number;
+    billing?: ModelBilling;
     capabilities: readonly string[];
   };
 };
@@ -170,6 +178,8 @@ export type AgentApplicationInfrastructure = {
   projectTypecheck: AgentProjectTypecheckPort;
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
+  projectTerminalJobs?: AgentProjectTerminalJobsPort;
+  projectWorktree?: AgentProjectWorktreePort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
@@ -263,6 +273,7 @@ export type AgentApplicationInfrastructure = {
   };
   browser: { isTabbitCliAvailable: typeof isTabbitCliAvailable; runTabbitBrowserAction: typeof runTabbitBrowserAction };
   filesystem: {
+    projectFiles: AgentProjectFilesystemPort;
     persistImageBuffer: typeof persistImageBuffer;
     importLocalImage: typeof importLocalImage;
     isLocalImageRead: typeof isLocalImageRead;
@@ -356,10 +367,13 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     parseGithubSkillTarget: (source) => parseGithubSkillTarget(source),
     fetchSkillFilesFromGithub: (target, options) => fetchSkillFilesFromGithub({ ...target, ref: target.ref || '', dir: target.dir || '' }, options),
   });
+  const projectTerminal = createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots });
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
-    projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectTerminal,
+    projectWorktree: createProjectWorktreePort({ terminal: projectTerminal }),
+    projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,
     assetDiscovery: createAssetDiscoveryPort({
@@ -459,7 +473,8 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     web: { planSearch, searchWeb },
     mcp: { callMcpTool, MCP_CALL_TIMEOUT_MS, MCP_TOOL_MAX_CALLS_PER_TURN, MCP_TURN_TIME_BUDGET_MS, MCP_TOOL_SEPARATOR, lazyMcpGroupKeywords, loadMcpToolRuntime, mcpServersForTurn, listMcpServers, BROWSER_TOOL_GUIDE, TABBIT_BROWSER_TOOL_GUIDE, BROWSER_EXECUTION_LIMITS, browserExternalBlocker, browserTextNeedsContinuation, browserTextSubmissionGap, guardMcpServerCall, importBrowserArtifacts, shouldImportBrowserArtifacts, noteRemoteCatalogCallFailure, noteRemoteCatalogCallSuccess, listFilesystemRoots, listFilesystemWriteRoots, recordMcpCall, summarizeMcpAuditText, runMcpManageAction, isMcpRuntimeAction, runMcpRuntimeAction, prepareAgentDesktopRuntime, discoverMcpForRequest },
     browser: { isTabbitCliAvailable, runTabbitBrowserAction },
-    filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall },
+    filesystem: { persistImageBuffer, importLocalImage, isLocalImageRead, verifyFilesystemMove, prepareFilesystemEdit, callFilesystemEdit, isFilesystemEditCall, searchFilesystemText, isFilesystemTextSearchCall,
+      projectFiles: createAgentProjectFilesystemPort({ listAuthorizedRoots: listFilesystemRoots, listAuthorizedWriteRoots: listFilesystemWriteRoots, dataDir: resolveLocalDataDir() }) },
     skills: { buildAgentSkillContext, routeSkillRequest, createCapabilityPorts: createSkillCapabilityPorts, SKILL_TOOL_MAX_CALLS, stripToolCallMarkup },
     search: { nativeSearchIsEnabled, runNativeWebSearch, stripNativeSearchProcess },
     data: { resolveLocalDataDir },
@@ -478,6 +493,8 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   signal: AbortSignal;
   operationIdPrefix: string;
   nextAttempt: () => number;
+  allowManualFailover?: boolean;
+  forceFailoverOnError?: (error: unknown) => boolean;
   reportFallback?: (from: TRuntime, to: TRuntime) => void;
   reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
@@ -540,6 +557,8 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
     operationIdPrefix: options.operationIdPrefix,
     observer,
     nextAttempt: options.nextAttempt,
+    allowManualFailover: options.allowManualFailover,
+    forceFailoverOnError: options.forceFailoverOnError,
     reportFallback: options.reportFallback,
     reportRetry: options.reportRetry,
     isCancelled: options.isCancelled,

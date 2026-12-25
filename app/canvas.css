@@ -3179,7 +3179,7 @@ html:not([data-theme="light"]) .canvas-group-label-layer>.canvas-group-world-lab
   display:none;
 }
 .canvas-node-editor-popover.is-image-dock .canvas-node-editor-dock-params-wrap>.canvas-node-editor-dock-popover.canvas-node-editor-dock-drawer.is-params .canvas-node-editor-dock-drawer-body{
-  overflow:auto;
+  overflow:visible;
 }
 @keyframes canvas-dock-params-in{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:none}}
 @media(max-width:720px){
@@ -4564,3 +4564,32 @@ html:not([data-theme="light"]) .canvas-group-label-layer>.canvas-group-world-lab
 .canvas-node-editor-popover[data-placement="left"]>.canvas-node-editor-surface{border-top-right-radius:inherit;border-bottom-right-radius:inherit}
 .canvas-node-editor-popover[data-placement="bottom"]>.canvas-node-editor-surface{border-top-left-radius:inherit;border-top-right-radius:inherit}
 .canvas-node-editor-popover[data-placement="top"]>.canvas-node-editor-surface{border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
+
+/* The editor is already positioned under its node; show it at that location without sliding. */
+.canvas-workspace .canvas-node-editor-popover{animation:none!important;transition:none!important}
+/* Expanded global asset center panel. */
+.canvas-asset-drawer-expanded-backdrop {
+  position: fixed;
+  z-index: calc(var(--canvas-z-asset-drawer) - 1);
+  inset: var(--canvas-panel-top) 0 var(--canvas-panel-bottom);
+  background: rgba(5, 7, 12, 0.42);
+  backdrop-filter: blur(2px);
+}
+.canvas-asset-drawer.is-expanded {
+  left: 16px;
+  right: 16px;
+  top: var(--canvas-panel-top);
+  bottom: var(--canvas-panel-bottom);
+  width: auto;
+  border-radius: 24px;
+}
+@media (max-width: 720px) {
+  .canvas-asset-drawer-expanded-backdrop { inset: 0; }
+  .canvas-asset-drawer.is-expanded {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    bottom: 8px;
+    border-radius: 18px;
+  }
+}

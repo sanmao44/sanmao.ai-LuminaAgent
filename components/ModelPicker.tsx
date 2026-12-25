@@ -13,6 +13,10 @@ import { useBodyScrollLock } from '@/lib/use-body-scroll-lock';
 import { CANVAS_Z_INDEX } from '@/lib/canvas/layers';
 import { isInternalIntentModel } from '@/lib/intent-classifier';
 import { CANVAS_NODE_EDITOR_OVERLAY_POSITION_EVENT } from '@/components/canvas/overlay-events';
+import { findCangyuanPricingModel, getCangyuanModelPriceDisplay, isCangyuanProviderModel } from '@/lib/cangyuan-pricing-display';
+import { CANGYUAN_PRICING_REFRESH_INTERVAL_MS, type CangyuanPricingSnapshot } from '@/packages/contracts/cangyuan-pricing';
+import { findPlatform65535PricingModel, getPlatform65535ModelPriceDisplay, isPlatform65535Model } from '@/lib/65535-pricing-display';
+import { PLATFORM_65535_PRICING_REFRESH_INTERVAL_MS, type Platform65535PricingSnapshot } from '@/packages/contracts/65535-pricing';
 
 type ModelPickerProps = {
   models: RegistryModel[];
@@ -148,6 +152,8 @@ export default function ModelPicker({
   const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
   const [quickOpen, setQuickOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [pricingSnapshot, setPricingSnapshot] = useState<CangyuanPricingSnapshot | null>(null);
+  const [platform65535PricingSnapshot, setPlatform65535PricingSnapshot] = useState<Platform65535PricingSnapshot | null>(null);
   const [dialogQuery, setDialogQuery] = useState('');
   const [dialogProviderId, setDialogProviderId] = useState('all');
   const [favorites, setFavorites] = useState<string[]>([]);
@@ -155,6 +161,7 @@ export default function ModelPicker({
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({ visibility: 'hidden' });
   const [quickActiveChoice, setQuickActiveChoice] = useState('__auto__');
   const [dialogActiveChoice, setDialogActiveChoice] = useState('__auto__');
+  const pickerOpen = quickOpen || dialogOpen;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const quickPanelRef = useRef<HTMLDivElement | null>(null);
@@ -171,6 +178,10 @@ export default function ModelPicker({
   useBodyScrollLock(dialogOpen);
 
   const availableModels = useMemo(() => models.filter((model) => modelPickerModelIsAvailable(model, requiredCapabilities, isInternalIntentModel)), [models, capability]);
+  const hasCangyuanAvailableModels = useMemo(() => availableModels.some(isCangyuanProviderModel), [availableModels]);
+  const hasPlatform65535AvailableModels = useMemo(() => availableModels.some(isPlatform65535Model), [availableModels]);
+  const pricingByName = useMemo(() => new Map((pricingSnapshot?.models || []).map((model) => [model.modelName.trim().toLocaleLowerCase(), model])), [pricingSnapshot]);
+  const platform65535PricingById = useMemo(() => new Map((platform65535PricingSnapshot?.models || []).map((model) => [model.id.trim().toLocaleLowerCase(), model])), [platform65535PricingSnapshot]);
   const healthByModel = useMemo(() => new Map(health.map((item) => [item.modelId, item])), [health]);
   const selected = value !== 'auto' ? availableModels.find((model) => model.id === value) : null;
   const unavailableSelectedModel = value && value !== 'auto' && !selected
@@ -218,6 +229,70 @@ export default function ModelPicker({
     sync();
     return subscribeModelPreferences(sync);
   }, []);
+
+  useEffect(() => {
+    if (!pickerOpen || !hasCangyuanAvailableModels) return;
+    let active = true;
+    const markPricesStale = () => {
+      if (!active) return;
+      setPricingSnapshot((current) => current
+        ? { ...current, stale: true, refreshWarning: current.refreshWarning || '价格服务暂时不可用' }
+        : current);
+    };
+    const refreshPrices = async () => {
+      try {
+        const response = await fetch('/api/cangyuan/pricing', { method: 'GET', cache: 'no-store' });
+        if (!response.ok) {
+          markPricesStale();
+          return;
+        }
+        const snapshot = await response.json() as CangyuanPricingSnapshot;
+        if (active && Array.isArray(snapshot.models)) setPricingSnapshot(snapshot);
+        else markPricesStale();
+      } catch {
+        // Price lookup is supplementary and must never block model selection.
+        markPricesStale();
+      }
+    };
+    void refreshPrices();
+    const interval = window.setInterval(() => void refreshPrices(), CANGYUAN_PRICING_REFRESH_INTERVAL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [hasCangyuanAvailableModels, pickerOpen]);
+
+  useEffect(() => {
+    if (!pickerOpen || !hasPlatform65535AvailableModels) return;
+    let active = true;
+    const markPricesStale = () => {
+      if (!active) return;
+      setPlatform65535PricingSnapshot((current) => current
+        ? { ...current, stale: true, refreshWarning: current.refreshWarning || '价格服务暂时不可用' }
+        : current);
+    };
+    const refreshPrices = async () => {
+      try {
+        const response = await fetch('/api/65535/pricing', { method: 'GET', cache: 'no-store' });
+        if (!response.ok) {
+          markPricesStale();
+          return;
+        }
+        const snapshot = await response.json() as Platform65535PricingSnapshot;
+        if (active && Array.isArray(snapshot.models)) setPlatform65535PricingSnapshot(snapshot);
+        else markPricesStale();
+      } catch {
+        // Price lookup is supplementary and must never block model selection.
+        markPricesStale();
+      }
+    };
+    void refreshPrices();
+    const interval = window.setInterval(() => void refreshPrices(), PLATFORM_65535_PRICING_REFRESH_INTERVAL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [hasPlatform65535AvailableModels, pickerOpen]);
 
   function updateQuickPosition() {
     const trigger = triggerRef.current;
@@ -360,6 +435,13 @@ export default function ModelPicker({
     const isFavorite = favorites.includes(model.id);
     const isSelected = model.id === value;
     const activeChoice = scope === 'quick' ? effectiveQuickActiveChoice : effectiveDialogActiveChoice;
+    const cangyuanPricingModel = findCangyuanPricingModel(model, pricingByName);
+    const platform65535PricingModel = findPlatform65535PricingModel(model, platform65535PricingById);
+    const priceDisplay = getCangyuanModelPriceDisplay(model, cangyuanPricingModel, pricingSnapshot?.stale || false)
+      || getPlatform65535ModelPriceDisplay(model, platform65535PricingModel, {
+        stale: platform65535PricingSnapshot?.stale || false,
+        catalogLoaded: Boolean(platform65535PricingSnapshot),
+      });
     const modelHealth = healthByModel.get(model.id);
     const healthLabel = modelHealth?.state === 'cooldown'
       ? '暂时跳过'
@@ -370,7 +452,7 @@ export default function ModelPicker({
           : '';
     return <div className={`model-picker-option ${isSelected ? 'selected' : ''}`} key={model.id} role={scope === 'dialog' ? 'listitem' : 'group'}>
       <button type="button" className="model-picker-option-main" onClick={() => choose(model.id)} aria-pressed={isSelected} data-model-picker-choice={model.id} tabIndex={activeChoice === model.id ? 0 : -1} onFocus={() => scope === 'quick' ? setQuickActiveChoice(model.id) : setDialogActiveChoice(model.id)}>
-        <span className="model-picker-option-copy"><strong>{model.displayName}</strong><small>{model.providerName} · {model.rawId}</small><span className="model-picker-capabilities">{model.capabilities.filter((item) => modelCapabilityLabel(item)).slice(0, 4).map((item) => <em className={capabilityClasses[item] || ''} key={item}>{modelCapabilityLabel(item)}</em>)}{healthLabel && <em className={`model-picker-health ${modelHealth?.state || ''}`}>{healthLabel}</em>}</span></span>
+        <span className="model-picker-option-copy"><strong>{model.displayName}</strong><small>{model.providerName} · {model.rawId}</small><span className="model-picker-capabilities">{model.capabilities.filter((item) => modelCapabilityLabel(item)).slice(0, 4).map((item) => <em className={capabilityClasses[item] || ''} key={item}>{modelCapabilityLabel(item)}</em>)}{healthLabel && <em className={`model-picker-health ${modelHealth?.state || ''}`}>{healthLabel}</em>}{priceDisplay && <em className="model-picker-price" title={priceDisplay.title}>{priceDisplay.label}</em>}</span></span>
         {isSelected && <b className="model-picker-check"><WorkspaceIcon name="check" size={16} /></b>}
       </button>
       <button type="button" className={`model-picker-favorite ${isFavorite ? 'active' : ''}`} aria-label={isFavorite ? `取消收藏 ${model.displayName}` : `收藏 ${model.displayName}`} aria-pressed={isFavorite} data-model-picker-favorite onClick={() => toggleFavorite(model.id)}><WorkspaceIcon name="star" size={16} /></button>

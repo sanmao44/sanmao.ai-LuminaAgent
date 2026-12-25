@@ -4,7 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTsRequire } from './ts-require.mjs';
 
-const load = createTsRequire(process.cwd(), { './AgentRunPauseButton.module.css': { default: {} } });
+const load = createTsRequire(process.cwd(), {
+  './AgentRunPauseButton.module.css': { __esModule: true, default: { activeStatus: 'active-status', activeStatusLabel: 'active-status-label' } },
+  './AgentExecutionPlanCard.module.css': { __esModule: true, default: { card: 'execution-plan-card' } },
+});
 const RunPauseButton = load('./components/AgentRunPauseButton').default;
 const render = (state, options = {}) => renderToStaticMarkup(createElement(RunPauseButton, {
   status: { runId: 'run-test', state, completedToolCalls: 0, updatedAt: '2026-12-02T00:00:00Z' },
@@ -29,6 +32,20 @@ test('a busy run that asks a question still presents an enabled, labeled form', 
   assert.doesNotMatch(html, /\bdisabled\b|停止任务/);
 });
 
+test('plan guidance stays compact in the composer while its proposal is rendered in the conversation', () => {
+  const html = render('waiting_for_input', {
+    status: {
+      runId: 'run-plan-wait', state: 'waiting_for_input', completedToolCalls: 0, updatedAt: '2026-12-19T00:00:00Z',
+      inputRequest: { questionId: 'plan-question', prompt: '计划已整理。', askedAt: '2026-12-19T00:00:00Z',
+        planProposal: { version: 1, state: 'ready', revision: 1, objective: '修复上传问题', summary: '计划摘要。', assumptions: [],
+          questions: [], steps: [{ id: 'fix', title: '修复', details: '修改上传逻辑', outputs: [] }], acceptanceCriteria: ['上传成功'], risks: [] } },
+    },
+    async onSubmitGuidance() {},
+  });
+  assert.match(html, /也可以补充或修改计划/);
+  assert.doesNotMatch(html, /计划摘要|修改上传逻辑|待确认的执行计划/);
+});
+
 test('a surface with its own answer editor still has a stop control', () => {
   const html = render('waiting_for_input', { busy: true });
   assert.match(html, /停止任务/);
@@ -49,6 +66,19 @@ test('a successful run has no redundant card and other task controls remain', ()
   assert.match(render('cancelled'), /role="status"/);
   assert.match(render('paused'), /继续任务/);
   assert.match(render('running'), /暂停任务/);
+});
+
+test('the fixed composer can keep run controls without expanding to show the full plan', () => {
+  const status = {
+    runId: 'run-plan', state: 'running', completedToolCalls: 0, updatedAt: '2026-12-16T00:00:00Z',
+    executionPlan: { revision: 1, status: 'running', objective: '打开 D 盘', acceptanceCriteria: [], steps: [
+      { id: 'interpret', kind: 'interpret', label: '确认意图与边界', purpose: '确认范围', status: 'completed' },
+      { id: 'execute', kind: 'execute', label: '执行授权动作', purpose: '按授权执行', status: 'running' },
+    ] },
+  };
+  const html = render('running', { status, showLifecycleControls: false, onStop() {} });
+  assert.doesNotMatch(html, /打开 D 盘|执行计划/);
+  assert.match(html, /停止任务/);
 });
 
 test('an interrupted run shows only checkpoint-bound verification information and the safe recovery action', () => {
@@ -89,4 +119,27 @@ test('interrupted job offers status-only recovery, including non-replayable requ
   const status = { runId: 'remote', state: 'interrupted', recovery: 'safe_to_continue', resumeCapability: 'none', mcpJobAvailable: true };
   assert.match(render('interrupted', { status }), /只查询原任务进度.*<button.*继续查询进度/u);
   assert.doesNotMatch(render('interrupted', { status: { ...status, recovery: 'needs_review' } }), /<button/u);
+});
+
+test('active AgentRun states expose a compact live lifecycle status', () => {
+  for (const state of ['running', 'pausing', 'paused']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.match(html, /role="status" aria-live="polite"/u);
+    assert.doesNotMatch(html, /execution-plan-card|<details/u);
+  }
+});
+
+test('approval lifecycle states expose status while the composer stays compact', () => {
+  for (const state of ['waiting_for_approval', 'executing_approval']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.equal((html.match(/role="status" aria-live="polite"/gu) || []).length, 1);
+    assert.doesNotMatch(html, /execution-plan-card|<details/u);
+  }
+});
+
+test('settled AgentRun states do not retain the active lifecycle status line', () => {
+  for (const state of ['succeeded', 'failed', 'cancelled']) {
+    const html = render(state, { showLifecycleControls: false });
+    assert.doesNotMatch(html, /class="active-status"/u);
+  }
 });

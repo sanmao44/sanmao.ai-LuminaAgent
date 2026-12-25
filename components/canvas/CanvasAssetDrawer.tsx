@@ -77,9 +77,11 @@ export default function CanvasAssetDrawer({
   const [sort, setSort] = useState<"newest" | "oldest" | "name">("newest");
   const [preview, setPreview] = useState<AssetRecord | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [collections, setCollections] = useState<AssetCollection[]>(DEFAULT_ASSET_COLLECTIONS);
   const [collection, setCollection] = useState(collectionSelection || "all");
   const [newCollectionName, setNewCollectionName] = useState("");
+  const [newCollectionOpen, setNewCollectionOpen] = useState(false);
   const [tagFilter, setTagFilter] = useState("");
   const [nodeDropActive, setNodeDropActive] = useState(false);
   const [selectedAssetIds, setSelectedAssetIds] = useState<Set<string>>(new Set());
@@ -114,6 +116,19 @@ export default function CanvasAssetDrawer({
     window.addEventListener("keydown", handleEscape, true);
     return () => window.removeEventListener("keydown", handleEscape, true);
   }, [assetActionDialog, savingAssetAction]);
+
+  useEffect(() => {
+    if (!expanded || preview || assetActionDialog) return;
+    const handleExpandedEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector(".select-menu.open,.select-menu-popover,.model-picker-panel,.model-picker-dialog-backdrop")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
+    };
+    window.addEventListener("keydown", handleExpandedEscape, true);
+    return () => window.removeEventListener("keydown", handleExpandedEscape, true);
+  }, [expanded, preview, assetActionDialog]);
 
   useEffect(() => {
     if (assetActionDialog) {
@@ -195,6 +210,7 @@ export default function CanvasAssetDrawer({
   }, []);
 
   const setDrawerCollapsed = (value: boolean) => {
+    if (value) setExpanded(false);
     setCollapsed(value);
   };
 
@@ -270,6 +286,7 @@ export default function CanvasAssetDrawer({
       setNewCollectionName("");
       setCollection(item.id);
       onCollectionSelectionChange(item.id);
+      setNewCollectionOpen(false);
     } catch (error) {
       onNotify(error instanceof Error ? error.message : "资产集合创建失败。", "error");
     } finally {
@@ -456,8 +473,15 @@ export default function CanvasAssetDrawer({
 
   return (
     <>
+      {expanded && (
+        <div
+          className="canvas-asset-drawer-expanded-backdrop"
+          aria-hidden="true"
+          onClick={() => setExpanded(false)}
+        />
+      )}
       <aside
-        className={`canvas-asset-drawer ${nodeDropActive ? "is-node-drop-target" : ""}`}
+        className={`canvas-asset-drawer ${expanded ? "is-expanded" : ""} ${nodeDropActive ? "is-node-drop-target" : ""}`}
         aria-label="全局资产中心"
         onDragOver={handleCanvasNodeDragOver}
         onDragLeave={handleCanvasNodeDragLeave}
@@ -477,10 +501,22 @@ export default function CanvasAssetDrawer({
               onClick={() => setDrawerCollapsed(true)}
               aria-label="收起资产中心"
               title="收起为窄轨"
+              data-global-tooltip-placement="top"
             >
               <WorkspaceIcon name="minus" size={16} />
             </button>
-            <button type="button" onClick={onClose} aria-label="关闭资产中心">
+            <button
+              type="button"
+              className="canvas-asset-expand-toggle"
+              onClick={() => setExpanded((value) => !value)}
+              aria-label={expanded ? "还原资产中心" : "展开资产中心"}
+              aria-pressed={expanded}
+              title={expanded ? "还原面板" : "展开资产中心"}
+              data-global-tooltip-placement="top"
+            >
+              <WorkspaceIcon name={expanded ? "shrink" : "full"} size={16} />
+            </button>
+            <button type="button" onClick={onClose} aria-label="关闭资产中心" data-global-tooltip-disabled>
               <WorkspaceIcon name="close" size={16} />
             </button>
           </div>
@@ -599,17 +635,31 @@ export default function CanvasAssetDrawer({
         <div className={`canvas-asset-collection-dropzone ${isAssignableCanvasAssetCollection(collection) ? "" : "needs-collection"}`}>
           <span><WorkspaceIcon name="folder" size={21} /></span><b>{isAssignableCanvasAssetCollection(collection) ? "把画布节点拖到这里归类" : "先选择未分类或自定义集合"}</b><small>{isAssignableCanvasAssetCollection(collection) ? "从节点右上角拖入，不会移除原节点" : "智能筛选视图不能作为归类目标"}</small>
         </div>
-        <div className="canvas-asset-new-collection" aria-label="新建资产合集">
-          <div className="canvas-asset-new-collection-head">
+        <div className={`canvas-asset-new-collection ${newCollectionOpen ? "is-open" : ""}`}>
+          <button
+            type="button"
+            className="canvas-asset-new-collection-toggle"
+            aria-expanded={newCollectionOpen}
+            aria-controls="canvas-asset-new-collection-form"
+            disabled={savingCollection}
+            onClick={() => setNewCollectionOpen((value) => !value)}
+          >
             <span className="canvas-asset-new-collection-icon" aria-hidden="true"><WorkspaceIcon name="folder" size={17} /></span>
-            <span>
+            <span className="canvas-asset-new-collection-copy">
               <b>新建合集</b>
               <small>创建后自动切换到新合集</small>
             </span>
-          </div>
-          <div className="canvas-asset-new-collection-form">
+            <span className="canvas-asset-new-collection-toggle-icon" aria-hidden="true">
+              <WorkspaceIcon name={newCollectionOpen ? "minus" : "plus"} size={16} />
+            </span>
+          </button>
+          <div
+            id="canvas-asset-new-collection-form"
+            className="canvas-asset-new-collection-form"
+            hidden={!newCollectionOpen}
+          >
             <input value={newCollectionName} onChange={(event) => setNewCollectionName(event.target.value)} placeholder="输入合集名称，例如：灵感参考" aria-label="新合集名称" onKeyDown={(event) => { if (event.key === "Enter") void createCollection(); }} />
-            <button type="button" onClick={() => void createCollection()} disabled={!newCollectionName.trim()} aria-busy={savingCollection}><span aria-hidden="true"><WorkspaceIcon name="plus" size={16} /></span>{savingCollection ? "保存中" : "创建"}</button>
+            <button type="button" onClick={() => void createCollection()} disabled={!newCollectionName.trim() || savingCollection} aria-busy={savingCollection}><span aria-hidden="true"><WorkspaceIcon name="plus" size={16} /></span>{savingCollection ? "保存中" : "创建"}</button>
           </div>
         </div>
         {selectedAssetIds.size > 0 && <div className="canvas-asset-bulk-bar">
@@ -688,7 +738,7 @@ export default function CanvasAssetDrawer({
                       aria-label={`将${asset.name}添加到画布`}
                       onClick={() => onAdd(asset)}
                     >
-                      <WorkspaceIcon name="plus" size={14} /> 画布
+                      <WorkspaceIcon name="plus" size={14} />
                     </button>
                     <button
                       type="button"
@@ -697,16 +747,16 @@ export default function CanvasAssetDrawer({
                       aria-label={canReference ? `将${asset.name}作为参考素材` : "添加参考前请先选择节点或对象组"}
                       onClick={() => onReference(asset)}
                     >
-                      <WorkspaceIcon name="link" size={14} /> 参考
+                      <WorkspaceIcon name="link" size={14} />
                     </button>
                     {asset.kind === "image" && <button
                       type="button"
                       className={isProjectReference ? "active" : ""}
-                      title="设为项目默认参考"
+                      title={isProjectReference ? "从项目默认参考中移除" : "设为项目默认参考"}
                       aria-pressed={isProjectReference}
                       aria-label={`${isProjectReference ? "移除" : "设为"}${asset.name}的项目默认参考`}
                       onClick={() => onSetProjectReference(asset)}
-                    ><WorkspaceIcon name="star" size={14} /> 项目</button>}
+                    ><WorkspaceIcon name="star" size={14} /></button>}
                     <button
                       type="button"
                       title="在画布中定位此资产"

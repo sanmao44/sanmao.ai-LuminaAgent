@@ -8,8 +8,22 @@ const load = createTsRequire(process.cwd(), {
   '@/lib/skills': { SKILL_TOOL_MAX_CALLS: 24, stripToolCallMarkup: (text) => text },
   '@/lib/agent/inline-tool-calls': { parseInlineToolCalls: () => [] },
 });
-const { runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
+const { pendingProjectTerminalCompletionPrompt, runMcpCapabilityFollowup } = load('./apps/api/agent-execution');
 const { runToolLoop } = load('./packages/tool-runtime/tool-loop');
+
+test('only active, non-detached terminal jobs block an AgentRun final answer', () => {
+  const prompt = pendingProjectTerminalCompletionPrompt([
+    { id: 'finite-running', state: 'running', detached: false },
+    { id: 'service-detached', state: 'running', detached: true },
+    { id: 'already-done', state: 'succeeded', detached: false },
+  ]);
+  assert.match(prompt, /finite-running/u);
+  assert.doesNotMatch(prompt, /service-detached|already-done/u);
+  assert.equal(pendingProjectTerminalCompletionPrompt([
+    { id: 'service-detached', state: 'running', detached: true },
+    { id: 'already-done', state: 'succeeded' },
+  ]), false);
+});
 
 function toolCall(id, name, args) {
   return { id, function: { name, arguments: JSON.stringify(args) } };
@@ -36,6 +50,41 @@ function invalidArgumentFailure(call) {
     evidence: [{ kind: 'arguments', detail: '路径参数无效', signal: 'validation_code', value: 'INVALID_ARGUMENTS' }],
   };
 }
+
+test('项目命令超过旧十分钟预算后仍能继续读取结果并回复', async () => {
+  let now = 0;
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        now += 11 * 60_000;
+        return {
+          results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })),
+          deferredCalls: [],
+          stalled: false,
+          failures: [],
+        };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'project_terminal' } }],
+    maxSteps: 3,
+    maxCalls: 3,
+    now: () => now,
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      return modelCalls === 1
+        ? { content: null, tool_calls: [toolCall('long-command', 'project_terminal', { command: 'npm test' })] }
+        : { content: '命令结果已读取，复测完成。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '命令结果已读取，复测完成。');
+  assert.equal(modelCalls, 2);
+});
 
 test('批量调用里多个参数失败时保留成功结果并逐个恢复', async () => {
   const firstFailed = toolCall('bad-1', 'filesystem_read', { path: '' });
@@ -370,7 +419,179 @@ function terminalExitFailure(call, exitCode = 2) {
   };
 }
 
-test('full-access terminal recovery rejects success prose after a different command without a passing retest', async () => {
+test('full-access missing dependencies trigger one fixed sandbox restore before retesting', async () => {
+  const failed = toolCall('dependency-check', 'project_terminal', { command: 'npm run check' });
+  const retest = toolCall('dependency-retest', 'project_terminal', { command: 'npm run check' });
+  const restoreCommand = process.platform === 'win32'
+    ? 'npm.cmd ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/'
+    : 'npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/';
+  const executions = [];
+  let modelCalls = 0;
+  const failure = { ...terminalExitFailure(failed), projectFailureKind: 'missing_dependency' };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2, failureKind: 'missing_dependency',
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => JSON.parse(call.function.arguments)));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    automaticProjectRecovery: ({ failure: observed, failedCall, callId }) => {
+      assert.equal(observed.projectFailureKind, 'missing_dependency');
+      assert.equal(failedCall.id, failed.id);
+      return { call: toolCall(callId, 'project_terminal', { command: restoreCommand }), kind: 'repair' };
+    },
+    maxSteps: 6,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 npm run check', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 2 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: '依赖已恢复，正在复测原检查。', tool_calls: [] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '依赖已自动恢复，原检查复测通过。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '依赖已自动恢复，原检查复测通过。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions, [{ command: restoreCommand }, { command: 'npm run check' }]);
+  assert.equal(outcome.recoveredCalls.length, 1);
+});
+
+test('full-access missing executables trigger a bounded project observation before repair and retest', async () => {
+  const failed = toolCall('missing-cli-check', 'project_terminal', { command: 'npm run check' });
+  const repair = toolCall('missing-cli-repair', 'project_terminal', { command: 'node prepare-cli.cjs' });
+  const retest = toolCall('missing-cli-retest', 'project_terminal', { command: 'npm run check' });
+  const observation = 'node -e "console.log(JSON.stringify({markers:[],scripts:[]}))"';
+  const executions = [];
+  let modelCalls = 0;
+  const failure = { ...terminalExitFailure(failed), projectFailureKind: 'missing_executable' };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 127, failureKind: 'missing_executable',
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => ({ id: call.id, ...JSON.parse(call.function.arguments) })));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    automaticProjectRecovery: ({ failure: observed, failedCall, callId }) => {
+      assert.equal(observed.projectFailureKind, 'missing_executable');
+      assert.equal(failedCall.id, failed.id);
+      return { call: toolCall(callId, 'project_terminal', { command: observation }), kind: 'observation' };
+    },
+    maxSteps: 8,
+    maxCalls: 7,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 npm run check', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 127 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '已盘点可用 CLI，完成修复并复测原命令。', tool_calls: [] };
+    },
+  });
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已盘点可用 CLI，完成修复并复测原命令。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions.map(({ command }) => command), [observation, 'node prepare-cli.cjs', 'npm run check']);
+});
+
+test('a read-only filesystem failure does not suppress recovery for a confirmed terminal exit in the same batch', async () => {
+  const failedRead = toolCall('mixed-read-failure', 'list_directory', { path: '.' });
+  const failedCommand = toolCall('mixed-terminal-failure', 'project_terminal', { command: 'npm test' });
+  const repair = toolCall('mixed-terminal-repair', 'project_terminal', { command: 'node --version' });
+  const retest = toolCall('mixed-terminal-retest', 'project_terminal', { command: 'npm test' });
+  const executed = [];
+  const offered = [];
+  let modelCalls = 0;
+  const readFailure = {
+    callId: failedRead.id, toolName: 'list_directory', category: 'unclassified', code: 'FILESYSTEM_PATH_INVALID',
+    message: '路径参数无效', retryable: false, recovery: 'stop', readOnly: true,
+    evidence: [{ kind: 'result', detail: 'invalid project-relative path', signal: 'validation_code', value: 'FILESYSTEM_PATH_INVALID' }],
+  };
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failedRead, failedCommand] },
+      toolReceipt(failedRead, false, { errorCode: 'FILESYSTEM_PATH_INVALID' }),
+      toolReceipt(failedCommand, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executed.push(...calls.map((call) => ({ name: call.function.name, ...JSON.parse(call.function.arguments) })));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'list_directory' } }],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    readOnlyToolNames: ['list_directory'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 5,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { projectWork: true, plan: { objective: '运行 npm test', acceptanceCriteria: [] }, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failedRead, failedCommand],
+      execution: {
+        results: [toolReceipt(failedRead, false, { errorCode: 'FILESYSTEM_PATH_INVALID' }),
+          toolReceipt(failedCommand, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+        deferredCalls: [], stalled: false, failures: [readFailure, terminalExitFailure(failedCommand, 1)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (_messages, toolOptions) => {
+      modelCalls += 1;
+      offered.push(toolOptions?.toolNames || null);
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '已根据真实命令回执完成复测。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已根据真实命令回执完成复测。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(offered[0], ['project_terminal']);
+  assert.deepEqual(executed, [
+    { name: 'project_terminal', command: 'node --version' },
+    { name: 'project_terminal', command: 'npm test' },
+  ]);
+});
+
+test('full-access terminal recovery requires evidence before classifying a dependency failure and rejects unverified success prose', async () => {
   const failed = toolCall('terminal-first', 'project_terminal', { command: 'npm test' });
   const recovery = toolCall('terminal-recovery', 'project_terminal', { command: 'npm run check' });
   const executions = [];
@@ -396,6 +617,8 @@ test('full-access terminal recovery rejects success prose after a different comm
       if (modelCalls === 1) {
         assert.deepEqual(toolOptions?.toolNames, ['project_terminal']);
         assert.match(modelPrompts[0], /不同的、最小必要/u);
+        assert.doesNotMatch(modelPrompts[0], /Node 模块缺失|npm ci --ignore-scripts/u,
+          'a generic ELIFECYCLE exit does not prove a missing dependency or authorize package installation');
         return { content: null, tool_calls: [recovery] };
       }
       return { content: '核验命令成功，任务完成。', tool_calls: [] };
@@ -553,6 +776,67 @@ test('full-access terminal recovery repeats repair and verification until the co
   assert.deepEqual(executedCommands, ['npm.cmd --version', 'npm test', 'node --version', 'npm test']);
   assert.equal(prompts.some((prompt) => /依据新输出继续/u.test(prompt)), true);
   assert.equal(outcome.recoveredCalls.some((call) => call.successfulCallId === 'terminal-loop-verify-2'), true);
+});
+
+test('confirmed project command failures can repair through the authorized project writer, then retest', async () => {
+  const failed = toolCall('writer-recovery-check', 'project_terminal', { command: 'node check.cjs' });
+  const repair = toolCall('writer-recovery-edit', 'project_files_write', {
+    operation: 'create', path: '.repair-marker', content: 'fixed',
+  });
+  const retest = toolCall('writer-recovery-retest', 'project_terminal', { command: 'node check.cjs' });
+  const executions = [];
+  let modelCalls = 0;
+  const failure = terminalExitFailure(failed, 1);
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [{ role: 'assistant', tool_calls: [failed] }, toolReceipt(failed, false, {
+      errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1,
+    })],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        executions.push(...calls.map((call) => ({ name: call.function.name, args: JSON.parse(call.function.arguments) })));
+        return {
+          results: calls.map((call) => call.function.name === 'project_files_write'
+            ? toolReceipt(call, true, { verified: true })
+            : toolReceipt(call, true, { exitCode: 0 })),
+          deferredCalls: [], stalled: false, failures: [],
+        };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [{ function: { name: 'project_files_write' } }],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    projectWriteToolName: 'project_files_write',
+    maxSteps: 6,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '运行 node check.cjs', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [] },
+    priorBatch: {
+      calls: [failed],
+      execution: {
+        results: [toolReceipt(failed, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+        deferredCalls: [], stalled: false, failures: [failure],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async () => {
+      modelCalls += 1;
+      if (modelCalls === 1) return { content: null, tool_calls: [repair] };
+      if (modelCalls === 2) return { content: null, tool_calls: [retest] };
+      return { content: '项目文件已修复，原检查复测通过。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '项目文件已修复，原检查复测通过。');
+  assert.equal(modelCalls, 3);
+  assert.deepEqual(executions, [
+    { name: 'project_files_write', args: { operation: 'create', path: '.repair-marker', content: 'fixed' } },
+    { name: 'project_terminal', args: { command: 'node check.cjs' } },
+  ]);
+  assert.equal(outcome.recoveredCalls.length, 1);
 });
 
 test('a resolved terminal failure can be checked again after a later edit invalidates its pass', async () => {
@@ -757,6 +1041,75 @@ test('no new evidence stops verification nudges; read-only questions and cancell
   const cancelled = await verificationFixture({ initial, replies: [], signal: AbortSignal.abort() });
   assert.equal(cancelled.stopReason, 'signal');
   assert.equal(cancelled.prompts.length, 0);
+});
+
+test('full-access project edits run a fresh discovered check, while other policies keep the approval path', async () => {
+  const observationCommand = 'node -e "read known project scripts"';
+  const oldObservation = toolCall('old-project-observation', 'project_terminal', { command: observationCommand });
+  const edit = toolCall('verified-project-edit', 'edit_file', { path: '/project/src/fix.ts', oldText: 'wrong', newText: 'right' });
+  const scripts = { markers: ['package.json', 'package-lock.json'], scripts: ['test'] };
+  const initialResults = [
+    toolReceipt(oldObservation, true, { exitCode: 0, observation: scripts }),
+    toolReceipt(edit, true, { editVerified: true, editBaseSha256: 'before' }),
+  ];
+  const options = {
+    messages: [],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => ({
+        results: calls.map((call) => {
+          const command = JSON.parse(call.function.arguments).command;
+          if (command === observationCommand) return toolReceipt(call, true, { exitCode: 0, observation: scripts });
+          if (command === 'npm run test') return toolReceipt(call, true, { exitCode: 0, observation: { tests: { total: 3, passed: 3, failed: 0 } } });
+          throw new Error(`Unexpected automatic command: ${command}`);
+        }),
+        deferredCalls: [], stalled: false, failures: [],
+      }),
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 5,
+    maxCalls: 5,
+    failureRecovery: true,
+    verification: { plan: { objective: '修复项目代码', acceptanceCriteria: [] }, projectWork: true, terminalName: 'project_terminal', tools: [
+      { name: 'edit_file', serverId: 'local', operation: 'edit_file', readOnly: false, filesystem: true },
+    ] },
+    projectObservationCommand: observationCommand,
+    priorBatch: { calls: [oldObservation, edit], execution: { results: initialResults, deferredCalls: [], stalled: false, failures: [] } },
+    shouldContinue: () => true,
+  };
+  const executed = [];
+  const auto = await runMcpCapabilityFollowup({
+    ...options,
+    allowAutomaticProjectChecks: () => true,
+    toolRuntime: {
+      ...options.toolRuntime,
+      executeCalls: async (calls) => {
+        for (const call of calls) executed.push(JSON.parse(call.function.arguments).command);
+        return options.toolRuntime.executeCalls(calls);
+      },
+    },
+    callModel: async () => ({ content: '修复并测试完成。', tool_calls: [] }),
+  });
+  assert.deepEqual(executed, [observationCommand, 'npm run test'], JSON.stringify({ auto, executed }));
+  assert.equal(auto.verificationGap, undefined);
+  assert.equal(auto.text, '修复并测试完成。');
+
+  let blockedExecutions = 0;
+  const approval = await runMcpCapabilityFollowup({
+    ...options,
+    allowAutomaticProjectChecks: () => false,
+    toolRuntime: {
+      ...options.toolRuntime,
+      executeCalls: async () => { blockedExecutions += 1; return { results: [], deferredCalls: [], stalled: false, failures: [] }; },
+    },
+    callModel: async () => ({ content: '已修复。', tool_calls: [] }),
+  });
+  assert.equal(blockedExecutions, 0, 'the execution policy prevents automatic command execution');
+  assert.equal(approval.verificationGap, 'project_check');
 });
 
 test('verified local writes are checked automatically through the same runtime without echoing file bodies', async () => {

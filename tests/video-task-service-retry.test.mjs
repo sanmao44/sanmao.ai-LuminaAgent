@@ -166,7 +166,7 @@ function createHarness(submissionErrors, videoTransport = 'openai-videos', rawMo
   };
 }
 
-for (const rawModelId of ['kl1-kling-3.0', 'kl2-kling-3.0', 'kling-3.0-omni', 've1-veo-3.1-fast', 'veo-3.1-fast']) {
+for (const rawModelId of ['ve1-veo-3.1-fast', 'veo-3.1-fast']) {
   test(`${rawModelId} accepts documented first/last frames without treating them as reference images`, async () => {
     for (const lastFrame of [undefined, 'https://assets.example/last.png']) {
       const harness = createHarness([], 'cangyuan-videos', rawModelId, undefined, {}, true);
@@ -201,36 +201,18 @@ for (const rawModelId of ['kl1-kling-3.0', 'kl2-kling-3.0', 'kling-3.0-omni', 'v
   });
 }
 
-test('Cangyuan podcast preserves its documented 30–1800 second duration without truncating it to a short video', async () => {
-  for (const seconds of [30, 120, 1800]) {
-    const harness = createHarness([], 'cangyuan-videos', 'mu1-muse-podcast', undefined, {}, true);
-    const task = await harness.service.createVideoGeneration({
-      modelId: 'model-1', idempotencyKey: `podcast-duration-${seconds}`, input: { prompt: 'discuss creativity', seconds },
-    });
-    assert.equal(task.input.seconds, seconds);
-    assert.equal(harness.submittedInput().seconds, seconds);
-    assert.equal(buildCangyuanVideoPayload('mu1-muse-podcast', harness.submittedInput()).duration, seconds);
-    assert.equal(harness.submitCount(), 1);
-  }
-});
-
-test('Cangyuan podcast rejects out-of-range durations before submission and keeps omitted duration optional', async () => {
-  for (const seconds of [29, 1801]) {
-    const harness = createHarness([], 'cangyuan-videos', 'mu1-muse-podcast', undefined, {}, true);
+test('rejects Cangyuan video identifiers no longer present in the official model catalog', async () => {
+  for (const rawModelId of ['kl1-kling-3.0', 'kl2-kling-3.0', 'kling-3.0-omni', 'mu1-muse-podcast', 'mu1-muse-video']) {
+    const harness = createHarness([], 'cangyuan-videos', rawModelId, undefined, {}, true);
     await assert.rejects(() => harness.service.createVideoGeneration({
-      modelId: 'model-1', idempotencyKey: `invalid-podcast-duration-${seconds}`, input: { prompt: 'discuss creativity', seconds },
-    }), /30–1800/);
+      modelId: 'model-1',
+      idempotencyKey: 'removed-model-' + rawModelId,
+      input: { prompt: 'an unavailable model', seconds: 30 },
+    }), /未出现在当前官方目录/);
     assert.equal(harness.task(), undefined);
     assert.equal(harness.submitCount(), 0);
   }
-  const harness = createHarness([], 'cangyuan-videos', 'mu1-muse-podcast', undefined, {}, true);
-  const task = await harness.service.createVideoGeneration({
-    modelId: 'model-1', idempotencyKey: 'podcast-default-duration', input: { prompt: 'discuss creativity' },
-  });
-  assert.equal(task.input.seconds, undefined);
-  assert.equal(harness.submittedInput().seconds, undefined);
 });
-
 test('generic video submission retains the existing sixty second safety limit', async () => {
   const harness = createHarness([]);
   const task = await harness.service.createVideoGeneration({
@@ -700,7 +682,7 @@ test('preserves disabled Cangyuan audio generation through task input cleaning a
 });
 
 test('preserves documented Cangyuan advanced parameters in task state and provider input', async () => {
-  const harness = createHarness([], 'cangyuan-videos', 'mu1-muse-video');
+  const harness = createHarness([], 'cangyuan-videos', 'muse-video-2.0');
   await harness.service.createVideoGeneration({
     modelId: 'model-1',
     idempotencyKey: 'cangyuan-advanced-parameters',
@@ -712,7 +694,7 @@ test('preserves documented Cangyuan advanced parameters in task state and provid
 
   assert.deepEqual(harness.task().input.modelParameters, { camera_movement: 'slow orbit', negative_prompt: 'watermark' });
   assert.deepEqual(harness.submittedInput().modelParameters, { camera_movement: 'slow orbit', negative_prompt: 'watermark' });
-  assert.deepEqual(buildCangyuanVideoPayload('mu1-muse-video', harness.submittedInput()).camera_movement, 'slow orbit');
+  assert.deepEqual(buildCangyuanVideoPayload('muse-video-2.0', harness.submittedInput()).camera_movement, 'slow orbit');
 });
 
 test('validates Seedance Fast duration and line-specific frame constraints before task creation', async () => {

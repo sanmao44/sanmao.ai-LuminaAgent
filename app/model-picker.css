@@ -44,6 +44,7 @@
 
 .model-picker-capabilities em.music{background:#e2f5e8;color:#25814a}
 .model-picker-capabilities em.three-dimensional{background:#e5edff;color:#335fc7}
+.model-picker-capabilities em.model-picker-price{background:color-mix(in srgb,var(--accent) 12%,var(--panel-2));color:var(--accent-text);font-size:7px;font-variant-numeric:tabular-nums;font-weight:800;line-height:1.2;white-space:normal}
 .manual-model-kind{grid-template-columns:repeat(6,minmax(0,1fr))}
 
 /* Shared Agent model-type control; selection never changes the task mode. */

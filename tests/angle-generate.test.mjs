@@ -32,21 +32,32 @@ test('model capability matching requires every capability and rejects incomplete
 });
 
 function harness(options = {}) {
-  const calls = { edits: [], generations: [], composites: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
+  const calls = { edits: [], generations: [], generationSubmissions: [], composites: [], layerCompositions: [], logs: [], finishes: [], persisted: [], releases: 0, modelLookups: [], generationLookups: [], capabilityLookups: [], candidateLookups: [], intentInputs: [] };
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
     '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
     '@/lib/65535-image-capabilities': image65535Capabilities,
+    '@/lib/65535-image-layer-results': {
+      compose65535LayeredImage: async (images, task) => {
+        calls.layerCompositions.push({ images, task });
+        if (options.layerCompositionError) throw options.layerCompositionError;
+        return options.layeredOutput
+          ? options.layeredOutput(images, task)
+          : {
+              url: 'data:image/png;base64,Y29tcG9zaXRl',
+              layerSet: { task, width: 2, height: 2, layers: images.map((image, index) => ({
+                id: `layer-${index + 1}`, name: `图层 ${index + 1}`, url: image.url, mimeType: 'image/png',
+              })) },
+            };
+      },
+    },
     '@/apps/api/image-intent-composition': {
       resolveCanvasImageRequestIntent: async input => {
         calls.intentInputs.push(input);
-        if (options.intentResolution) return options.intentResolution;
         return input.hasMask
-          ? { operation: 'edit', classifierStatus: 'used' }
-          : input.isCanvasRequest
-          ? { operation: 'reference-generate', classifierStatus: 'used', classifierModelId: 'jev-runtime', classifierMs: 12 }
-          : { operation: input.imageReferenceCount ? 'reference-generate' : 'generate', ...(input.imageReferenceCount ? { classifierStatus: 'unavailable' } : {}) };
+          ? { operation: 'edit' }
+          : { operation: input.imageReferenceCount ? 'reference-generate' : 'generate' };
       },
     },
     '@/lib/providers': {
@@ -55,8 +66,9 @@ function harness(options = {}) {
         if (options.editError) throw options.editError;
         return options.editImages || [];
       },
-      generateImage: async (_provider, _model, input) => { calls.generations.push(input); return options.generationImages || []; },
+      generateImage: async (_provider, _model, input, _signal, submission) => { calls.generations.push(input); calls.generationSubmissions.push(submission); return options.generationImages || []; },
       imageDownloadAuth: () => undefined,
+      is65535Provider: provider => provider?.platform === "65535" || /65535\.space/i.test(provider?.baseUrl || "") || /65535\.space/i.test(provider?.videoBaseUrl || ""),
       isProviderEndpointNotFound: error => error?.providerFailureKind === 'http' && error?.providerStatus === 404,
     },
     '@/lib/store': {
@@ -79,7 +91,7 @@ function harness(options = {}) {
       markProviderCredentialFailure: async () => {},
     },
     '@/lib/generation-log': {
-      startGenerationLog: async input => { calls.logs.push(input); return 'test-log'; },
+      startGenerationLog: async (input, requestedId) => { calls.logs.push(input); return requestedId || 'test-log'; },
       finishGenerationLog: async (_id, patch) => { calls.finishes.push(patch); },
       appendGenerationLog: async () => {},
     },
@@ -239,7 +251,7 @@ test('legacy camera and ordinary generation keep their existing paths', async ()
   assert.equal(ordinary.calls.edits.length, 0);
 });
 
-test('Canvas auto intent keeps linked references on the reference-capable generation path', async () => {
+test('Canvas auto operation routes linked references to generation without JEV metadata', async () => {
   const api = harness({ generationImages: [{ url: '/generated-shandong.png' }] });
   const response = await api.post({
     source: 'canvas',
@@ -261,11 +273,11 @@ test('Canvas auto intent keeps linked references on the reference-capable genera
   assert.deepEqual(api.calls.modelLookups, []);
   assert.equal(api.calls.logs[0].mode, 'generate');
   assert.equal(api.calls.logs[0].operation, 'reference-generate');
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'used');
-  assert.equal(api.calls.logs[0].intentClassifierModelId, 'jev-runtime');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierModelId, undefined);
 });
 
-test('Canvas generation reuses a preflight JEV decision without classifying twice', async () => {
+test('Canvas generation ignores stale preflight JEV metadata', async () => {
   const api = harness({ generationImages: [{ url: '/generated-from-reference.png' }] });
   const response = await api.post({
     source: 'canvas',
@@ -286,13 +298,13 @@ test('Canvas generation reuses a preflight JEV decision without classifying twic
   assert.equal(api.calls.intentInputs.length, 0);
   assert.equal(api.calls.generations.length, 1);
   assert.deepEqual(api.calls.generations[0].references, [reference]);
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'used');
-  assert.equal(api.calls.logs[0].intentClassifierModelId, 'jev-runtime');
-  assert.equal(api.calls.logs[0].intentClassifierMs, 21);
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierModelId, undefined);
+  assert.equal(api.calls.logs[0].intentClassifierMs, undefined);
 });
 
-test('Canvas JEV edit decision routes linked image to edit capability and endpoint', async () => {
-  const api = harness({ editImages: [{ url: '/edited.png' }], intentResolution: { operation: 'edit', classifierStatus: 'used' } });
+test('Canvas node prompt uses reference generation even when its wording sounds like an edit', async () => {
+  const api = harness({ generationImages: [{ url: '/generated-from-reference.png' }] });
   const response = await api.post({
     source: 'canvas',
     imageOperation: 'auto',
@@ -301,12 +313,32 @@ test('Canvas JEV edit decision routes linked image to edit capability and endpoi
   });
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
-  assert.equal(body.operation, 'edit');
-  assert.equal(api.calls.generations.length, 0);
-  assert.equal(api.calls.edits.length, 1);
-  assert.deepEqual(api.calls.modelLookups, ['auto']);
-  assert.equal(api.calls.capabilityLookups.length, 0);
-  assert.equal(api.calls.logs[0].operation, 'edit');
+  assert.equal(body.operation, 'reference-generate');
+  assert.equal(api.calls.generations.length, 1);
+  assert.equal(api.calls.edits.length, 0);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
+  assert.equal(api.calls.logs[0].operation, 'reference-generate');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
+});
+
+test('Canvas outpaint routes padded reference generation to generate and never to edit', async () => {
+  const api = harness({ generationImages: [{ url: '/generated-outpaint.png' }] });
+  const response = await api.post({
+    source: 'canvas',
+    imageOperation: 'reference-generate',
+    prompt: '把参考图中新增白色区域填成和已有画面连续的场景',
+    references: [reference],
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.mode, 'generate');
+  assert.equal(body.operation, 'reference-generate');
+  assert.equal(api.calls.edits.length, 0);
+  assert.equal(api.calls.generations.length, 1);
+  assert.deepEqual(api.calls.generations[0].references, [reference]);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
+  assert.deepEqual(api.calls.candidateLookups, [{ id: 'auto', capabilities: ['generate', 'reference'] }]);
 });
 
 test('automatic image operation treats a Cangyuan transparent markup image as an edit input', async () => {
@@ -348,18 +380,15 @@ test('image generation forwards parsed Cangyuan-only controls to the provider bo
   }, { seed: '42', style: '柔和电影光', negativePrompt: '文字、水印' });
 });
 
-test('uncertain JEV decisions conservatively use connected references for a new image', async () => {
-  const api = harness({
-    generationImages: [{ url: '/fallback-reference.png' }],
-    intentResolution: { operation: 'reference-generate', classifierStatus: 'fallback', classifierMs: 2000 },
-  });
+test('Canvas auto operation uses references without an uncertainty fallback', async () => {
+  const api = harness({ generationImages: [{ url: '/fallback-reference.png' }] });
   const response = await api.post({ source: 'canvas', imageOperation: 'auto', prompt: 'Create a new scene', references: [reference] });
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.operation, 'reference-generate');
   assert.equal(api.calls.generations.length, 1);
   assert.deepEqual(api.calls.generations[0].references, [reference]);
-  assert.equal(api.calls.logs[0].intentClassifierStatus, 'fallback');
+  assert.equal(api.calls.logs[0].intentClassifierStatus, undefined);
 });
 
 test('reference-generation rejects a selected model that lacks the required capabilities', async () => {
@@ -418,12 +447,8 @@ test('references without an explicit operation use the reference-generation capa
   assert.deepEqual(api.calls.logs[0].references, [{ id: 'reference-1', name: '原图', url: '/source.png', kind: 'image' }]);
 });
 
-test('an explicitly selected model is not silently replaced when JEV chooses an unsupported operation', async () => {
-  const api = harness({
-    intentResolution: { operation: 'edit', classifierStatus: 'used' },
-    incompatibleModelId: 'selected-model',
-    incompatibleCapability: 'edit',
-  });
+test('an explicitly selected model must support the node reference-generation operation', async () => {
+  const api = harness({ noReferenceModel: true });
   const response = await api.post({
     source: 'canvas',
     imageOperation: 'auto',
@@ -433,8 +458,9 @@ test('an explicitly selected model is not silently replaced when JEV chooses an 
   });
   const body = await response.json();
   assert.equal(response.status, 400);
-  assert.match(body.error, /当前选中的图片模型不支持改图/);
-  assert.deepEqual(api.calls.modelLookups, ['selected-model', 'selected-model']);
+  assert.match(body.error, /当前选中的图片模型不支持参考图生成/);
+  assert.deepEqual(api.calls.capabilityLookups, [{ id: 'selected-model', capabilities: ['generate', 'reference'] }]);
+  assert.deepEqual(api.calls.modelLookups, ['selected-model']);
   assert.deepEqual(api.calls.candidateLookups, []);
   assert.equal(api.calls.edits.length + api.calls.generations.length, 0);
 });
@@ -451,12 +477,91 @@ test('65535 Banana 3 layer settings reach the selected generation runtime withou
     prompt: 'A layered scene',
     imageTask: 'RASTER_LAYERING',
     thinkingLevel: 'high',
+    includeThoughts: true,
   });
   assert.equal(response.status, 200);
   assert.equal(api.calls.generations.length, 1);
   assert.equal(api.calls.generations[0].imageTask, 'RASTER_LAYERING');
   assert.equal(api.calls.generations[0].thinkingLevel, 'high');
+  assert.equal(api.calls.generations[0].includeThoughts, true);
   assert.deepEqual(api.calls.generations[0].references, undefined);
+  const result = await response.json();
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].layerSet.task, 'RASTER_LAYERING');
+  assert.equal(result.images[0].layerSet.layers.length, 1);
+  assert.equal(api.calls.persisted[0].length, 1);
+});
+
+test('layered image post-processing fallback still returns one composite with editable layers', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({
+    runtime,
+    generationImages: [{ url: 'https://provider.example/background.png' }, { url: 'https://provider.example/foreground.png' }],
+    normalizeError: new Error('ordinary image normalization failed'),
+  });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'Layered scene', imageTask: 'RASTER_LAYERING',
+  });
+
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(api.calls.layerCompositions.length, 1);
+  assert.equal(api.calls.layerCompositions[0].images.length, 2);
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].layerSet.layers.length, 2);
+  assert.equal(api.calls.persisted.at(-1).length, 1);
+});
+
+test('a failed layer composition never returns raw provider layers as scattered images', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({
+    runtime,
+    generationImages: [{ url: 'https://provider.example/background.png' }, { url: 'https://provider.example/foreground.png' }],
+    layerCompositionError: new Error('layer merge failed'),
+  });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'Layered scene', imageTask: 'RASTER_LAYERING',
+  });
+
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /layer merge failed/);
+  assert.equal(api.calls.layerCompositions.length, 1);
+  assert.equal(api.calls.persisted.length, 0);
+});
+
+test('65535 image submissions reuse the generation log id as their persisted idempotency key', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime, generationImages: [{ url: 'https://provider.example/layer.png' }] });
+  const response = await api.post({
+    taskId: 'canvas-task-stable-01',
+    model: 'banana3',
+    imageOperation: 'generate',
+    prompt: 'A layered scene',
+    imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(response.status, 200);
+  const retriedResponse = await api.post({
+    taskId: 'canvas-task-stable-01',
+    model: 'banana3',
+    imageOperation: 'generate',
+    prompt: 'A layered scene',
+    imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(retriedResponse.status, 200);
+  assert.deepEqual(api.calls.generationSubmissions.map(item => item.idempotencyKey), [
+    'sanmao-image-canvas-task-stable-01',
+    'sanmao-image-canvas-task-stable-01',
+  ]);
+  assert.ok(api.calls.finishes.some(patch => patch.idempotencyKey === 'sanmao-image-canvas-task-stable-01'));
 });
 
 test('65535 Banana 3 SVG layering rejects sizes above 2K before provider submission', async () => {
@@ -471,6 +576,20 @@ test('65535 Banana 3 SVG layering rejects sizes above 2K before provider submiss
   });
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /最高支持 2K/);
+  assert.equal(api.calls.generations.length, 0);
+});
+
+test('65535 Banana 3 ordinary generation rejects more than four outputs before provider submission', async () => {
+  const runtime = {
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+    model: { id: 'banana3', rawId: 'gemini-nano-banana-3', displayName: 'Banana 3', capabilities: ['generate', 'reference'] },
+  };
+  const api = harness({ runtime });
+  const response = await api.post({
+    model: 'banana3', imageOperation: 'generate', prompt: 'A scene', count: 5,
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /最多生成 4 张/);
   assert.equal(api.calls.generations.length, 0);
 });
 
@@ -700,7 +819,7 @@ test('canvas single-source continuation falls back to generation when the edit r
   assert.match(body.warning, /普通生图/);
 });
 
-test('post-processing recovery returns the JEV-selected operation with the preserved image', async () => {
+test('post-processing recovery returns the node-selected operation with the preserved image', async () => {
   const api = harness({
     generationImages: [{ url: 'https://provider.example/result.png' }],
     normalizeError: new Error('本地方向处理失败'),

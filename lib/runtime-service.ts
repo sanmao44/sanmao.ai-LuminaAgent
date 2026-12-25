@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fingerprintRuntimeSources } from './runtime-source-fingerprint';
 import path from 'node:path';
 import packageInfo from '../package.json';
-import { getRuntimeDrainStatus } from './runtime-operation';
+import { getRuntimeDrainStatus, recoverUnclaimedRuntimeRestart } from './runtime-operation';
 import { resolveLocalDataDir } from './data-paths';
 
 const root = process.cwd();
@@ -49,6 +49,10 @@ async function readRestartStatus() {
   } catch { return null; }
 }
 
+export async function recoverStaleRuntimeRestart() {
+  return recoverUnclaimedRuntimeRestart(restartStatusPath);
+}
+
 async function dependenciesChangedSinceBuild() {
   const build = await stat(buildIdPath).catch(() => null);
   if (!build) return false;
@@ -57,6 +61,7 @@ async function dependenciesChangedSinceBuild() {
 }
 
 export async function getRuntimeStatus() {
+  await recoverStaleRuntimeRestart();
   const [diskBuildId, builtFingerprint, sourceFingerprint, drain, restartStatus, dependenciesChanged] = await Promise.all([
     readTrimmed(buildIdPath),
     readTrimmed(builtFingerprintPath),

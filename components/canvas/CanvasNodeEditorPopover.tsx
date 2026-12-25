@@ -239,6 +239,12 @@ function CanvasNodeEditorPopover({
 }: CanvasNodeEditorPopoverProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const promptRef = useRef<HTMLDivElement | null>(null);
+  const data = node.data;
+  const isOutpaintSource = data.imageOperation?.operation === "outpaint" && !maskState?.url;
+  const canUseCurrentImageAsReference = node.type === "media"
+    && data.kind === "image"
+    && Boolean(data.url)
+    && !branchDraft;
   const [position, setPosition] = useState({
     left: 18,
     top: 86,
@@ -253,7 +259,7 @@ function CanvasNodeEditorPopover({
   const [oneTakeDurationOpen, setOneTakeDurationOpen] = useState(false);
   const [useCurrentImageAsReference, setUseCurrentImageAsReference] = useState(
     (node.data.imageOperation?.operation === "outpaint" && !maskState?.url)
-      || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+      || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url), canUseCurrentImageAsReference),
   );
   const [excludedProjectReferenceAssetIds, setExcludedProjectReferenceAssetIds] = useState<string[]>([]);
   const projectReferenceAssetKey = projectVisualReferences.map((reference) => reference.assetId).join("\n");
@@ -261,8 +267,6 @@ function CanvasNodeEditorPopover({
   const [imageDockPanel, setImageDockPanel] = useState<"params" | "variant" | null>(null);
   const imageDockParamsRef = useRef<HTMLDivElement | null>(null);
   const imageDockFileRef = useRef<HTMLInputElement | null>(null);
-  const data = node.data;
-  const isOutpaintSource = data.imageOperation?.operation === "outpaint" && !maskState?.url;
   const audioNode = node.type === "media" && data.kind === "audio";
   const threeDNode = node.type === "media" && data.kind === "3d";
   const isUpscaleNode = node.type === "upscale";
@@ -294,11 +298,6 @@ function CanvasNodeEditorPopover({
   const readyOneTakeReferences = editorReferences.filter(isCanvasReadyImageSource);
   const inPlaceVideo = canvasVideoTargetHasImageReference(document, node);
   const branchReferences = branchDraft?.references || [];
-  const canUseCurrentImageAsReference =
-    node.type === "media" &&
-    data.kind === "image" &&
-    Boolean(data.url) &&
-    !branchDraft;
   const variantRequirements = node.type === "generator" ? variantRequirementsFor(node) : [];
   const imageParams = isImageNode && editorParams && editorParams.kind === "image" ? editorParams : null;
   const imageQualityLabel = imageParams
@@ -369,9 +368,11 @@ function CanvasNodeEditorPopover({
   const imageRequestOperation = imageParams
     ? isOutpaintSource
       ? "reference-generate"
-      : canUseCurrentImageAsReference
-      ? canvasImageRequestOperation(imageParams, { useCurrentImageAsReference })
-      : canvasImageRequestOperation(imageParams)
+      : canvasImageRequestOperation(imageParams, {
+          useCurrentImageAsReference: canUseCurrentImageAsReference ? useCurrentImageAsReference : undefined,
+          imageReferenceCount: imageReferenceIds.size,
+          models: runtime?.models,
+        })
     : "auto";
   const imageRequiredCapabilities: ModelCapability[] = imageParams
     ? canvasImageRequestCapabilities(imageRequestOperation, imageReferenceIds.size)
@@ -399,20 +400,20 @@ function CanvasNodeEditorPopover({
   const dockHint = isUpscaleNode && !isUpscaleResultDraft
     ? (upscaleMissingInput ? "请连接一张已完成的图片" : "连接图片后提交超分")
     : isAgentNode
-      ? "Enter 发送 · Shift + Enter 换行"
+      ? "Enter 生成文字 · Shift + Enter 换行"
       : inPlaceVideo
         ? "引用图片 · 生成新视频"
         : isVideoNode
           ? "右侧生成新视频"
           : isOutpaintSource
-            ? "扩图填充 · 原图区已锁定"
+            ? "扩图填充 · 蒙版补全，主体受保护"
           : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
             ? "当前图片作参考 · 右侧生成新图"
             : node.type === "generator"
               ? "共同提示词 + 逐条编辑、回车新增"
               : "";
   const promptPlaceholder = isAgentNode
-    ? "输入要交给 Agent 的任务"
+    ? "描述画面，或输入要整理的提示词 / 文案"
     : isVideoNode
       ? "描述动作、镜头和声音"
       : "描述画面主体、环境和光线";
@@ -428,7 +429,7 @@ function CanvasNodeEditorPopover({
       : isUpscaleResultDraft
         ? "生成新图"
       : isAgentNode
-        ? "发送"
+        ? "生成文字"
         : inPlaceVideo
           ? "生成新视频"
           : node.type === "generator"
@@ -613,7 +614,7 @@ function CanvasNodeEditorPopover({
           : isUpscaleNode && !isUpscaleResultDraft
             ? (upscaleMissingInput ? "超分节点 · 请连接一张已完成的图片" : "超分节点 · 已连接图片")
             : isOutpaintSource
-              ? "扩图填充 · 原图区已锁定"
+              ? "扩图填充 · 蒙版补全，主体受保护"
             : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft
               ? "当前图片作参考 · 右侧生成新图"
               : "图片节点";
@@ -626,9 +627,9 @@ function CanvasNodeEditorPopover({
 
   useEffect(() => {
     setUseCurrentImageAsReference(
-      isOutpaintSource || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url)),
+      isOutpaintSource || canvasCurrentImageReferenceDefault(currentImageReference, Boolean(maskState?.url), canUseCurrentImageAsReference),
     );
-  }, [currentImageReference, isOutpaintSource, maskState?.url, node.id]);
+  }, [canUseCurrentImageAsReference, currentImageReference, isOutpaintSource, maskState?.url, node.id]);
 
   async function optimizeEditorPrompt() {
     if (!visibleEditorPrompt.trim()) return;
@@ -830,9 +831,11 @@ function CanvasNodeEditorPopover({
       { width: popoverRef.current?.offsetWidth || popoverWidth },
       14,
     );
+    const pixelRatio = window.devicePixelRatio || 1;
+    const snapToDevicePixel = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
     const nextPosition = {
-      left: editorPosition.left + stageRect.left - workspaceRect.left,
-      top: editorPosition.top + stageRect.top - workspaceRect.top,
+      left: snapToDevicePixel(editorPosition.left + stageRect.left - workspaceRect.left),
+      top: snapToDevicePixel(editorPosition.top + stageRect.top - workspaceRect.top),
       placement: "bottom" as const,
     };
     setPosition((current) =>
@@ -1026,10 +1029,10 @@ function CanvasNodeEditorPopover({
                     <i />
                   </span>
                   <span className="canvas-current-image-reference-copy">
-                    <b>{isOutpaintSource ? "扩图底图已锁定" : "当前图片作参考"}</b>
+                    <b>{isOutpaintSource ? "扩图底图已固定" : "当前图片作参考"}</b>
                     <small>
                       {isOutpaintSource
-                        ? "生成后原图区域按原像素还原"
+                        ? "原图中央主体受保护，宽幅边界带用于连续补全"
                         : useCurrentImageAsReference
                         ? "本次会把当前图片作为参考图"
                         : maskState
@@ -1090,7 +1093,7 @@ function CanvasNodeEditorPopover({
             {(!isUpscaleNode || isUpscaleResultDraft) && (
             <div className="canvas-node-editor-prompt-wrap">
               <div className="canvas-node-editor-prompt-label">
-                <span>{isAgentNode ? "Agent 任务" : "提示词"}</span>
+                <span>{isAgentNode ? "提示词 / 文案" : "提示词"}</span>
                 <small>{promptLabelSmall}</small>
                 {promptOptimizationActions}
               </div>
@@ -1193,6 +1196,8 @@ function CanvasNodeEditorPopover({
                       <CreationParameterEditor
                         key={node.id}
                         settings={editorParams}
+                        prompt={editorPrompt}
+                        onPromptChange={(value) => onEditorPromptChange(node, value)}
                         runtime={runtime}
                         modelCapabilities={imageRequiredCapabilities}
                         referenceCount={branchDraft ? branchReferences.length : editorReferences.length}
@@ -1325,6 +1330,8 @@ function CanvasNodeEditorPopover({
               <CreationParameterEditor
                 key={node.id}
                 settings={editorParams}
+                prompt={editorPrompt}
+                onPromptChange={(value) => onEditorPromptChange(node, value)}
                 runtime={runtime}
                 modelCapabilities={imageRequiredCapabilities}
                 referenceCount={branchDraft ? branchReferences.length : editorReferences.length}
@@ -1340,7 +1347,7 @@ function CanvasNodeEditorPopover({
          </div>}
        </div>
         {!promptExpanded && editorAction && <div className="canvas-node-editor-actions">
-          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 发送 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
+          <span>{isUpscaleNode && !isUpscaleResultDraft ? "连接图片后提交超分" : node.type === "prompt" ? "Enter 生成文字 · Shift + Enter 换行" : inPlaceVideo ? "引用图片 · 生成新视频" : (node.type === "media" && data.kind === "image" && data.url) || isUpscaleResultDraft ? "当前图片作参考 · 右侧生成新图" : "Ctrl/Cmd + Enter 生成"}</span>
           <div className="canvas-node-editor-action-buttons">
             {isAgentNode && !promptExpanded && readyOneTakeReferences.length >= 2 && (
               <div className="one-take-duration-control canvas-agent-one-take-control">

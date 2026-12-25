@@ -12,6 +12,7 @@ import type { AgentIntentPreview } from '../../packages/contracts/planning';
 import type { CreativeReviewReport } from '../../packages/contracts/creative-review';
 import type { AgentParallelReviewResult } from '../../packages/contracts/agent-parallel-review';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import { safeTransientModelFailureSignal } from '@/packages/model-runtime/provider-recovery';
 
 export type GeneratedFile = AgentGeneratedFile;
 
@@ -273,17 +274,18 @@ export function createAgentStream(upstream: AgentUpstreamResponse | null | (() =
         const modelId = typeof metadata.modelId === 'function' ? metadata.modelId() : metadata.modelId;
         const providerName = typeof metadata.providerName === 'function' ? metadata.providerName() : metadata.providerName;
         const fallbackFrom = typeof metadata.fallbackFrom === 'function' ? metadata.fallbackFrom() : metadata.fallbackFrom;
-        send(controller, { type: 'final', ...(metadata.emptyMessage && !hasResult ? { ok: false } : {}), message: finalText, ...(metadata.parallelReviews?.length ? { parallelReviews: metadata.parallelReviews } : {}), ...(metadata.commandSteps ? { commandSteps: typeof metadata.commandSteps === 'function' ? metadata.commandSteps() : metadata.commandSteps } : {}), images: metadata.images, ...(metadata.batchItems ? { batchItems: metadata.batchItems } : {}), files: metadata.files, generations: metadata.generations, ...(followUps.length ? { followUps } : {}), model, ...(modelId ? { modelId } : {}), ...(providerName ? { providerName } : {}), ...(fallbackFrom ? { fallbackFrom } : {}), deliverable: metadata.deliverable, ...(needsInput ? { needsInput: true } : {}), ...(metadata.intentPreview ? { intentPreview: metadata.intentPreview } : {}), ...(metadata.durationSeconds !== undefined ? { durationSeconds: metadata.durationSeconds } : {}), ...(metadata.canvasPatch ? { canvasPatch: metadata.canvasPatch } : {}), ...(metadata.progressSteps ? { progressSteps: metadata.progressSteps } : {}), ...(metadata.resultState ? { resultState: metadata.resultState } : {}), ...(metadata.verificationGap ? { verificationGap: metadata.verificationGap } : {}), ...(metadata.mcpJobPending ? { mcpJobPending: true } : {}), ...(metadata.remoteDelivery ? { remoteDelivery: metadata.remoteDelivery } : {}), webSearch: metadata.webSearch || null, webSearchDecision: metadata.webSearchDecision || null, skills: metadata.skills || [], mcpTools: metadata.mcpTools || [], toolTrace: metadata.toolTrace || [], ...(metadata.approval ? { approval: metadata.approval, needsApproval: true } : {}) });
+        send(controller, { type: 'final', ...(metadata.emptyMessage && !hasResult ? { ok: false } : {}), message: finalText, ...(metadata.parallelReviews?.length ? { parallelReviews: metadata.parallelReviews } : {}), ...(metadata.commandSteps ? { commandSteps: typeof metadata.commandSteps === 'function' ? metadata.commandSteps() : metadata.commandSteps } : {}), images: metadata.images, ...(metadata.batchItems ? { batchItems: metadata.batchItems } : {}), files: metadata.files, generations: metadata.generations, ...(followUps.length || metadata.images.length ? { followUps } : {}), model, ...(modelId ? { modelId } : {}), ...(providerName ? { providerName } : {}), ...(fallbackFrom ? { fallbackFrom } : {}), deliverable: metadata.deliverable, ...(needsInput ? { needsInput: true } : {}), ...(metadata.intentPreview ? { intentPreview: metadata.intentPreview } : {}), ...(metadata.durationSeconds !== undefined ? { durationSeconds: metadata.durationSeconds } : {}), ...(metadata.canvasPatch ? { canvasPatch: metadata.canvasPatch } : {}), ...(metadata.progressSteps ? { progressSteps: metadata.progressSteps } : {}), ...(metadata.resultState ? { resultState: metadata.resultState } : {}), ...(metadata.verificationGap ? { verificationGap: metadata.verificationGap } : {}), ...(metadata.mcpJobPending ? { mcpJobPending: true } : {}), ...(metadata.remoteDelivery ? { remoteDelivery: metadata.remoteDelivery } : {}), webSearch: metadata.webSearch || null, webSearchDecision: metadata.webSearchDecision || null, skills: metadata.skills || [], mcpTools: metadata.mcpTools || [], toolTrace: metadata.toolTrace || [], ...(metadata.approval ? { approval: metadata.approval, needsApproval: true } : {}) });
         settlement = hasResult
           ? { status: 'success', responseChars: finalText.length, ...streamUsage }
           : { status: 'error', responseChars: finalText.length, error: finalText, ...streamUsage };
         controller.close();
       } catch (error) {
         const inputError = publicModelInputError(error);
+        const safeRecoverySignal = inputError || signal?.aborted ? null : safeTransientModelFailureSignal(error);
         const message = inputError?.message || describeProviderFailure(error);
         settlement = { status: 'error', responseChars: text.length, error: signal?.aborted ? '本轮 Agent 已停止。' : message, ...streamUsage };
         if (signal?.aborted) return;
-        send(controller, { type: 'error', message, ...(inputError ? { errorCode: inputError.errorCode } : {}) });
+        send(controller, { type: 'error', message, ...(inputError ? { errorCode: inputError.errorCode } : safeRecoverySignal || {}) });
         controller.close();
       } finally {
         signal?.removeEventListener('abort', cancel);

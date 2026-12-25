@@ -684,6 +684,94 @@ test('late generated images go to their original canvas after switching, preserv
   assert.deepEqual(reloaded.loadCanvasDocument('a').nodes.map((node) => node.id), ['other-tab', 'one', 'two', 'three']);
 });
 
+test('late generated media rebases over a cross-tab save before canvas persistence', async () => {
+  const h = await fixture();
+  const { scope, session, open } = capturedTask(h);
+  await h.storage.createCanvasProject(h.project('b'), h.empty);
+  open('b');
+  await h.storage.saveCanvasActiveProject('b');
+  const remote = h.imageDocument('other-tab');
+  h.indexedDB.beforeNextReadWrite = () => {
+    h.indexedDB.seed('canvas-state', 'canvas:document:a', remote);
+  };
+
+  const update = scope.updateDoc((document) => ({
+    ...document,
+    nodes: [...document.nodes, ...h.imageDocument('generated-image').nodes],
+  }));
+  assert.equal(update, true);
+  assert.equal(await session.waitForPersistence(scope.projectId), true);
+  assert.deepEqual(h.storage.loadCanvasDocument('a').nodes.map((node) => node.id), ['other-tab', 'generated-image']);
+
+  const reloaded = h.reloadStorage();
+  await reloaded.ensureCanvasStorage();
+  assert.deepEqual(reloaded.loadCanvasDocument('a').nodes.map((node) => node.id), ['other-tab', 'generated-image']);
+});
+
+test('canvas conflict rebase compares normalized IndexedDB documents and keeps both tabs’ edits', async () => {
+  const h = await fixture();
+  const base = h.imageDocument('unchanged', 'same-row', 'delete-row', 'remote-deleted-row', 'remote-edited-row');
+  assert.equal(await h.storage.saveCanvasDocument('a', base, h.empty), true);
+  const session = new h.CanvasProjectSession();
+  session.open('a');
+  await h.storage.saveCanvasActiveProject('a');
+  const replaceUrl = (document, id, url) => ({
+    ...document,
+    nodes: document.nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, url } } : node),
+  });
+  let local = replaceUrl(base, 'same-row', '/api/storage/file?name=local.png');
+  local = replaceUrl(local, 'remote-deleted-row', '/api/storage/file?name=local-edit.png');
+  const localAdd = { ...h.imageDocument('local-add').nodes[0], zIndex: 35 };
+  local = { ...local, nodes: [...local.nodes.filter((node) => node.id !== 'delete-row'), localAdd] };
+  let remote = replaceUrl(base, 'same-row', '/api/storage/file?name=remote.png');
+  remote = replaceUrl(remote, 'delete-row', '/api/storage/file?name=remote-delete-edit.png');
+  remote = replaceUrl(remote, 'remote-edited-row', '/api/storage/file?name=remote-edit.png');
+  const remoteAdd = { ...h.imageDocument('remote-add').nodes[0], zIndex: 35 };
+  remote = { ...remote, nodes: [...remote.nodes.filter((node) => node.id !== 'remote-deleted-row'), remoteAdd] };
+  h.indexedDB.beforeNextReadWrite = () => h.indexedDB.seed('canvas-state', 'canvas:document:a', remote);
+
+  const result = await session.saveRecoveringConflict(local);
+  assert.equal(result.saved, true);
+  assert.equal(result.rebased, true);
+  const saved = h.storage.loadCanvasDocument('a');
+  const byId = new Map(saved.nodes.map((node) => [node.id, node.data.url]));
+  assert.equal(byId.get('unchanged'), '/api/storage/file?name=unchanged.png');
+  assert.equal(byId.get('same-row'), '/api/storage/file?name=local.png');
+  assert.equal(byId.get('remote-edited-row'), '/api/storage/file?name=remote-edit.png');
+  assert.equal(byId.has('delete-row'), false);
+  assert.equal(byId.get('remote-deleted-row'), '/api/storage/file?name=local-edit.png');
+  assert.equal(byId.has('local-add'), true);
+  assert.equal(byId.has('remote-add'), true);
+});
+
+test('bounded canvas conflict failure returns the latest remote document and keeps the local draft unsaved', async () => {
+  const h = await fixture();
+  const base = h.imageDocument('base');
+  assert.equal(await h.storage.saveCanvasDocument('a', base, h.empty), true);
+  const session = new h.CanvasProjectSession();
+  session.open('a');
+  await h.storage.saveCanvasActiveProject('a');
+  const localDraft = { ...base, nodes: [...base.nodes, ...h.imageDocument('local-draft').nodes] };
+  let remote = h.imageDocument('remote-1');
+  let conflictIndex = 0;
+  const injectConflict = () => {
+    conflictIndex += 1;
+    remote = h.imageDocument(`remote-${conflictIndex}`);
+    h.indexedDB.seed('canvas-state', 'canvas:document:a', remote);
+    if (conflictIndex < 4) h.indexedDB.beforeNextReadWrite = injectConflict;
+  };
+  h.indexedDB.beforeNextReadWrite = injectConflict;
+
+  const result = await session.saveRecoveringConflict(localDraft);
+  assert.equal(conflictIndex, 4);
+  assert.equal(result.saved, false);
+  assert.equal(result.reason, 'conflict');
+  assert.deepEqual(result.document.nodes.map((node) => node.id), ['remote-4']);
+  assert.deepEqual(h.storage.loadCanvasDocument('a').nodes.map((node) => node.id), ['remote-4']);
+  assert.deepEqual(result.pendingDocument.nodes.map((node) => node.id), ['remote-4', 'local-draft']);
+  assert.equal(session.hasUnsavedChanges(result.pendingDocument), true);
+});
+
 test('task callbacks use the active Core after switching back, retaining unsaved edits and undo', async () => {
   const h = await fixture();
   const { scope, session, core, open } = capturedTask(h);

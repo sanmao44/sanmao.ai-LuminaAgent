@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
+import { downloadResumable } from './resumable-download';
+import { downloadLocalFile, ensureProjectDownloadsDirectory } from './local-file-download';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, realpath, statfs } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, homedir, release, totalmem, type, uptime } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
-import { localPackageName, matchesInstalledPackage, validPackageVersion } from '@/packages/agent-core/local-device-request';
+import { matchesInstalledPackage, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
 import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
-import type { LocalDevicePort, LocalPackageDownload } from '@/packages/contracts/local-device';
+import type { LocalDevicePort, LocalInstallerDownloader, LocalPackageDownload } from '@/packages/contracts/local-device';
+import type { PinnedPublicHttpsRequestFactory } from '@/lib/mcp/public-remote';
 
 // Select the Microsoft App Installer alias explicitly, never a project executable on PATH.
 function winget(args: string[], signal: AbortSignal, timeout = 22_000, platform: NodeJS.Platform = process.platform): Promise<{ code: number; output: string }> {
@@ -15,9 +18,11 @@ function winget(args: string[], signal: AbortSignal, timeout = 22_000, platform:
   if (platform !== 'win32' || !base || !isAbsolute(base)) throw new Error('WINGET_UNAVAILABLE');
   const executable = join(base, 'Microsoft', 'WindowsApps', 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe', 'winget.exe');
   return new Promise((resolve, reject) => {
-    execFile(executable, args, { shell: false, windowsHide: true, timeout, signal, maxBuffer: 256 * 1024, encoding: 'utf8' }, (error, stdout) => {
+    execFile(executable, args, { shell: false, windowsHide: true, timeout, signal, maxBuffer: 256 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (error?.code === 'ENOENT') return reject(new Error('WINGET_UNAVAILABLE'));
       if (error && (error.killed || typeof error.code !== 'number')) return reject(new Error('WINGET_UNCONFIRMED'));
-      resolve({ code: Number(error?.code ?? 0) >>> 0, output: stdout });
+      const code = Number(error?.code ?? 0) >>> 0;
+      resolve({ code, output: code === 0 ? stdout : `${stdout}\n${stderr}` });
     });
   });
 }
@@ -32,6 +37,31 @@ async function verifySource(signal: AbortSignal, runWinget: WingetRunner) {
 }
 
 export type WingetRunner = (args: string[], signal: AbortSignal, timeout?: number) => Promise<{ code: number; output: string }>;
+export type WingetRepairRunner = (signal: AbortSignal) => Promise<void>;
+const WINGET_REPAIR_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  'Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null',
+  'Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser | Out-Null',
+  'Import-Module Microsoft.WinGet.Client -Force',
+  'Repair-WinGetPackageManager -Force -Latest | Out-Null',
+].join('\n');
+
+function repairWingetPackageManager(signal: AbortSignal, platform: NodeJS.Platform) {
+  signal.throwIfAborted();
+  const windowsRoot = process.env.SystemRoot || process.env.WINDIR;
+  if (platform !== 'win32' || !windowsRoot || !isAbsolute(windowsRoot)) throw new Error('WINGET_REPAIR_FAILED');
+  const executable = join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise<void>((resolve, reject) => {
+    execFile(executable, ['-NoProfile', '-NonInteractive', '-Command', WINGET_REPAIR_SCRIPT], {
+      shell: false, windowsHide: true, timeout: 300_000, signal, maxBuffer: 256 * 1024, encoding: 'utf8',
+    }, (error) => {
+      if (signal.aborted) return reject(signal.reason);
+      if (error) return reject(new Error(error.killed ? 'WINGET_REPAIR_UNCONFIRMED' : 'WINGET_REPAIR_FAILED'));
+      resolve();
+    });
+  });
+}
+
 // Fixed, read-only scripts. No prompt content or package names enter the command.
 const windowsQueries = {
   desktop: 'ConvertTo-Json -InputObject ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) -Compress',
@@ -53,7 +83,16 @@ const windowsQueries = {
   ].join('\n'),
 };
 type WindowsQuery = (query: keyof typeof windowsQueries, signal: AbortSignal) => Promise<unknown>;
-type LocalDeviceDependencies = { platform?: NodeJS.Platform; homeDirectory?: string; runWinget?: WingetRunner; readWindows?: WindowsQuery };
+type LocalDeviceDependencies = {
+  platform?: NodeJS.Platform;
+  homeDirectory?: string;
+  runWinget?: WingetRunner;
+  repairWingetPackageManager?: WingetRepairRunner;
+  readWindows?: WindowsQuery;
+  useResumableDownload?: boolean;
+  resumableDownload?: LocalInstallerDownloader;
+  requestPublicHttps?: PinnedPublicHttpsRequestFactory;
+};
 
 const readWindows: WindowsQuery = async (query, signal) => {
   signal.throwIfAborted();
@@ -133,18 +172,35 @@ async function listDownloadedFiles(root: string, signal: AbortSignal) {
   return files;
 }
 
+/** Remove only a fresh, adapter-created staging directory after a confirmed failure. */
+async function removeFailedDownloadDirectory(directory: string) {
+  try {
+    const parent = await realpath(parse(directory).dir);
+    const details = await lstat(directory);
+    if (!details.isDirectory() || details.isSymbolicLink()) return false;
+    const resolved = await realpath(directory);
+    if (!isChildPath(parent, resolved)) return false;
+    await rm(resolved, { recursive: true, force: false, maxRetries: 2, retryDelay: 100 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function createDownloadDirectory(
   homeDirectory: string,
   packageId: string,
   version: string,
-  destination: 'downloads' | 'desktop',
+  destination: 'downloads' | 'desktop' | 'project',
   signal: AbortSignal,
   query: WindowsQuery,
+  stable = false,
+  projectDirectory?: string,
 ) {
   if (!isAbsolute(homeDirectory)) throw new Error('DOWNLOAD_HOME_UNAVAILABLE');
   const baseDirectory = destination === 'desktop'
     ? await resolveDesktopDirectory(signal, query)
-    : join(homeDirectory, 'Downloads');
+    : destination === 'project' ? await ensureProjectDownloadsDirectory(projectDirectory) : join(homeDirectory, 'Downloads');
   if (destination === 'downloads') await mkdir(baseDirectory, { recursive: true });
   const realBaseDirectory = await realpath(baseDirectory);
   const applicationRoot = join(realBaseDirectory, 'SANMAO.AI');
@@ -157,8 +213,9 @@ async function createDownloadDirectory(
   const root = await realpath(applicationRoot);
   if (!isChildPath(realBaseDirectory, root)) throw new Error('DOWNLOAD_ROOT_UNSAFE');
   const safeId = packageId.replace(/[^A-Za-z0-9._-]/gu, '_');
-  const directory = join(root, safeId + '_' + version + '_' + randomUUID());
-  await mkdir(directory);
+  const directory = join(root, safeId + '_' + version + (stable ? '_resumable' : '_' + randomUUID()));
+  if (stable) await mkdir(directory, { recursive: true });
+  else await mkdir(directory);
   const resolved = await realpath(directory);
   if (!isChildPath(root, resolved)) throw new Error('DOWNLOAD_DIRECTORY_UNSAFE');
   return resolved;
@@ -166,8 +223,52 @@ async function createDownloadDirectory(
 
 
 function exactArgs(packageId: string) {
-  if (!localPackageName(packageId)) throw new Error('UNKNOWN_PACKAGE');
+  if (!validLocalPackageId(packageId)) throw new Error('INVALID_PACKAGE_ID');
   return ['--source', 'winget', '--id', packageId, '--exact', '--disable-interactivity'];
+}
+
+const normalizedPackageName = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US');
+const packageSearchLimit = 50;
+
+/** Fail closed if WinGet changes its table shape or localizes the column headers. */
+function readWingetSearchRows({ code, output }: { code: number; output: string }) {
+  if (code !== 0) {
+    const localeFlagRejected = /(?:unknown|unrecognized|not recognized|unsupported|not supported|invalid|不支持|不受支持|无法识别|无效)[\s\S]{0,120}--output-locale|--output-locale[\s\S]{0,120}(?:unknown|unrecognized|not recognized|unsupported|not supported|invalid|不支持|不受支持|无法识别|无效)/iu.test(output);
+    throw new Error(localeFlagRejected ? 'WINGET_OUTPUT_LOCALE_UNSUPPORTED' : 'WINGET_SEARCH_FAILED');
+  }
+  const lines = output.split(/\r?\n/u);
+  const headerIndex = lines.findIndex(line => /^\s*Name\s+Id\s+Version(?:\s+|$)/iu.test(line));
+  if (headerIndex < 0) {
+    if (/no package found matching input criteria|没有找到匹配的软件包|找不到匹配的软件包/iu.test(output)) return { rows: [], complete: true };
+    throw new Error('WINGET_SEARCH_UNCONFIRMED');
+  }
+  const header = lines[headerIndex];
+  const idStart = header.search(/\bId\b/iu);
+  if (idStart < 1 || !/^\s*-{3,}/u.test(lines[headerIndex + 1] ?? '')) throw new Error('WINGET_SEARCH_UNCONFIRMED');
+  const rows: Array<{ name: string; packageId: string }> = [];
+  for (const line of lines.slice(headerIndex + 2)) {
+    if (!line.trim()) continue;
+    const name = line.slice(0, idStart).trim();
+    const idField = /^([A-Za-z0-9][A-Za-z0-9._-]+)\s+([^\s]+)/u.exec(line.slice(idStart).trimStart());
+    const packageId = idField?.[1];
+    if (!name || !validLocalPackageId(packageId)) throw new Error('WINGET_SEARCH_UNCONFIRMED');
+    rows.push({ name, packageId });
+  }
+  return { rows, complete: rows.length < packageSearchLimit };
+}
+
+export function readWingetPackageNameMatches(query: string, result: { code: number; output: string }) {
+  const search = readWingetSearchRows(result);
+  const matches = search.rows.filter(row => normalizedPackageName(row.name) === normalizedPackageName(query))
+    .map(row => ({ packageId: row.packageId, name: row.name.slice(0, 160) }));
+  return { matches: matches.slice(0, 5), complete: search.complete };
+}
+
+export function readWingetPackageIdMatches(query: string, result: { code: number; output: string }) {
+  const search = readWingetSearchRows(result);
+  const matches = search.rows.filter(row => row.packageId.toLocaleLowerCase('en-US') === query.toLocaleLowerCase('en-US'))
+    .map(row => ({ packageId: row.packageId, name: row.name.slice(0, 160) }));
+  return { matches: matches.slice(0, 5), complete: search.complete };
 }
 
 // Exit 0 alone is insufficient. Refuse localized banners, truncated IDs, duplicate rows and unknown versions.
@@ -179,12 +280,48 @@ export function readExactPackageVersion(packageId: string, { code, output }: { c
   return version;
 }
 
+export function readWingetInstallerMetadata(output: string) {
+  const urls = [...output.matchAll(/^\s*Installer Url:\s*(https:\/\/\S+)\s*$/gimu)].map(match => match[1]);
+  const hashes = [...output.matchAll(/^\s*Installer SHA256:\s*([a-f0-9]{64})\s*$/gimu)].map(match => match[1]);
+  if (urls.length !== 1 || hashes.length !== 1) throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED');
+  const url = urls[0];
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED');
+  let rawName: string;
+  try { rawName = decodeURIComponent(parsed.pathname.split('/').pop() || '').trim(); }
+  catch { throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED'); }
+  const filename = rawName.replace(/[^\w.-]+/gu, '_').replace(/^\.+/u, '');
+  if (!filename || filename.length > 180) throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED');
+  return { url, sha256: hashes[0].toLowerCase(), filename };
+}
+function manifestInstallerDownloader(runWinget: WingetRunner): LocalInstallerDownloader {
+  return async (packageId, version, directory, signal) => {
+    const result = await runWinget([
+      'show', '--source', 'winget', '--id', packageId, '--exact', '--version', version,
+      '--architecture', 'x64', '--disable-interactivity', '--output-locale', 'en-US',
+    ], signal, 30_000);
+    if (result.code !== 0) throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED');
+    const metadata = readWingetInstallerMetadata(result.output);
+    const receipt = await downloadResumable({
+      url: metadata.url,
+      destination: join(directory, metadata.filename),
+      expectedSha256: metadata.sha256,
+      maxBytes: LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES,
+      signal,
+    });
+    return { path: receipt.path, size: receipt.size, sha256: receipt.sha256 };
+  };
+}
 export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}): LocalDevicePort {
   const platform = dependencies.platform || process.platform;
   const homeDirectory = dependencies.homeDirectory || homedir();
   const runWinget: WingetRunner = dependencies.runWinget || ((args, signal, timeout) => winget(args, signal, timeout, platform));
+  const repairWinget = dependencies.repairWingetPackageManager || ((signal) => repairWingetPackageManager(signal, platform));
   const query = dependencies.readWindows || readWindows;
   const checkSource = (signal: AbortSignal) => verifySource(signal, runWinget);
+  const resumableDownload = dependencies.resumableDownload
+    || (dependencies.useResumableDownload ? manifestInstallerDownloader(runWinget) : undefined);
 
   return {
     async applications(signal) {
@@ -209,6 +346,31 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       const processors = cpus();
       return { cpu: processors[0]?.model.trim() || arch(), threads: processors.length, os: [type(), release()].join(' ') + ' · ' + arch(),
         uptime: uptime(), memory: totalmem(), freeMemory: freemem() };
+    },
+    async preparePackageManager(signal) {
+      if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
+      try {
+        await checkSource(signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof Error) || error.message !== 'WINGET_UNAVAILABLE') throw error;
+        await repairWinget(signal);
+        signal.throwIfAborted();
+        await checkSource(signal);
+      }
+    },
+    async resolvePackage(query, signal) {
+      if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
+      if (typeof query !== 'string' || query.trim().length < 2 || query.length > 80 || /[\p{Cc}\p{Cf}`'"“”《》<>/\\;|&]/u.test(query)) {
+        throw new Error('INVALID_PACKAGE_QUERY');
+      }
+      await checkSource(signal);
+      const byId = validLocalPackageId(query) && query.includes('.');
+      const args = byId
+        ? ['search', '--id', query, '--exact', '--source', 'winget', '--count', String(packageSearchLimit), '--disable-interactivity', '--output-locale', 'en-US']
+        : ['search', '--name', query, '--source', 'winget', '--count', String(packageSearchLimit), '--disable-interactivity', '--output-locale', 'en-US'];
+      const result = await runWinget(args, signal);
+      return byId ? readWingetPackageIdMatches(query, result) : readWingetPackageNameMatches(query, result);
     },
     async inspect(packageId, signal, purpose = 'inspect') {
       const args = exactArgs(packageId);
@@ -235,16 +397,30 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         return code === 0 ? 'completed' : 'failed';
       } catch { return 'unknown'; }
     },
-    async download(packageId, version, signal, destination = 'downloads'): Promise<LocalPackageDownload> {
+    async download(packageId, version, signal, destination = 'downloads', projectDirectory?: string): Promise<LocalPackageDownload> {
       const args = exactArgs(packageId);
       if (platform !== 'win32' || !validPackageVersion(version)) throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');
-      if (destination !== 'downloads' && destination !== 'desktop') throw new Error('INVALID_DESTINATION');
+      if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+      if (destination === 'project') await ensureProjectDownloadsDirectory(projectDirectory);
       await checkSource(signal);
-      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query);
+      if (resumableDownload) {
+        const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, true, projectDirectory);
+        try {
+          const receipt = await resumableDownload(packageId, version, directory, signal);
+          return { status: 'completed', directory, files: [{ path: receipt.path, size: receipt.size, sha256: receipt.sha256 }] };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const files = await listDownloadedFiles(directory, signal).catch(() => []);
+          return { status: 'unknown', directory, files };
+        }
+      }
+      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, false, projectDirectory);
       let status: LocalPackageDownload['status'] = 'unknown';
+      let retryable = false;
       try {
         const { code } = await runWinget(['download', ...args, '--version', version, '--download-directory', directory], signal, 300_000);
         status = code === 0 ? 'completed' : 'failed';
+        retryable = code !== 0;
       } catch (error) {
         if (signal.aborted) throw error;
       }
@@ -253,9 +429,21 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         return [];
       });
       if (!files.length && status === 'completed') status = 'failed';
-      return { status, directory, files };
+      const cleanup = retryable
+        ? await removeFailedDownloadDirectory(directory) ? 'removed' as const : 'failed' as const
+        : undefined;
+      return { status, directory, files, ...(retryable ? { retryable: true } : {}), ...(cleanup ? { cleanup } : {}) };
+    },
+    async downloadFile(url, signal, destination = 'downloads', projectDirectory?: string) {
+      if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+      const desktopDirectory = destination === 'desktop'
+        ? platform === 'win32' ? await resolveDesktopDirectory(signal, query) : join(homeDirectory, 'Desktop')
+        : undefined;
+      return downloadLocalFile({ url, homeDirectory, destination, ...(desktopDirectory ? { desktopDirectory } : {}), signal,
+        ...(projectDirectory ? { projectDirectory } : {}),
+        ...(dependencies.requestPublicHttps ? { requestPublicHttps: dependencies.requestPublicHttps } : {}) });
     },
   };
 }
 
-export const localDevicePort = createLocalDevicePort();
+export const localDevicePort = createLocalDevicePort({ useResumableDownload: true });

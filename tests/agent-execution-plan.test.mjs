@@ -25,7 +25,9 @@ test('image execution plans contain only inspection and generation steps with ru
   assert.equal(plan.budget.costStatus, 'unknown');
   assert.deepEqual(plan.acceptanceCriteria, ['比例 4:5', '不得出现人物']);
   const { applyAgentPlanToolEvent } = load('./packages/agent-core/execution-plan');
-  const completed = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'image_generate', ok: true });
+  const inspected = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'read_text_file', ok: true });
+  assert.equal(inspected.steps.find((step) => step.id === 'inspect')?.status, 'completed');
+  const completed = applyAgentPlanToolEvent(inspected, { phase: 'completed', toolName: 'image_generate', ok: true });
   assert.equal(completed.steps.find((step) => step.id === 'generate')?.status, 'completed');
   assert.equal(completed.steps.some((step) => ['review', 'repair', 'export'].includes(step.id)), false);
 });
@@ -69,6 +71,21 @@ test('text answers do not receive an artifact export step', () => {
   assert.equal(plan.steps.some((step) => step.kind === 'export'), false);
 });
 
+test('verification gaps reopen completed plans as needs review and retain the evidence', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, markAgentExecutionPlanNeedsReview } = load('./packages/agent-core/execution-plan');
+  const initial = createAgentExecutionPlan({
+    objective: '修复并交付当前项目', route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['project-command'],
+  });
+  const inspected = applyAgentPlanToolEvent(applyAgentPlanToolEvent(initial, { phase: 'started', toolName: 'read_text_file' }), { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const executed = applyAgentPlanToolEvent(applyAgentPlanToolEvent(inspected, { phase: 'started', toolName: 'project_terminal' }), { phase: 'completed', toolName: 'project_terminal', ok: true });
+  const reviewed = applyAgentPlanToolEvent(applyAgentPlanToolEvent(executed, { phase: 'started', toolName: 'project_terminal' }), { phase: 'completed', toolName: 'project_terminal', ok: true });
+  assert.equal(reviewed.status, 'completed');
+  const needsReview = markAgentExecutionPlanNeedsReview(reviewed, '生成物缺少用户要求的启动脚本');
+  assert.equal(needsReview.status, 'needs_review');
+  assert.equal(needsReview.steps.find((step) => step.kind === 'review')?.status, 'failed');
+  assert.equal(needsReview.steps.find((step) => step.kind === 'review')?.lastFailure, '生成物缺少用户要求的启动脚本');
+  assert.equal(needsReview.budget.spentToolCalls, reviewed.budget.spentToolCalls);
+});
 test('plan execution updates remain bounded and count generation attempts', () => {
   const { applyAgentPlanToolEvent, createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
   const initial = createAgentExecutionPlan({
@@ -152,6 +169,29 @@ test('public plan summaries retain task evidence and exclude private execution d
   assert.equal(readAgentExecutionPlanSummary({ ...plan, steps: [] }), undefined);
 });
 
+test('public plan summaries show only bounded, redacted reasons for a valid replan revision', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const { readAgentExecutionPlanSummary } = load('./packages/contracts/agent-plan');
+  const plan = createAgentExecutionPlan({
+    objective: '修复项目并重新验证', acceptanceCriteria: ['测试通过'], route: 'filesystem', deliverable: 'TEXT', mode: 'execute',
+  });
+  const summary = readAgentExecutionPlanSummary({
+    ...plan,
+    revision: 2,
+    replannedFromRevision: 1,
+    replanReason: '测试发现 C:\\Users\\private\\project\u0000 中存在类型错误',
+  });
+
+  assert.equal(summary.replannedFromRevision, 1);
+  assert.equal(summary.replanReason, '测试发现 [local path] 中存在类型错误');
+  assert.doesNotMatch(JSON.stringify(summary), /private|Users/u);
+
+  const longReason = readAgentExecutionPlanSummary({ ...plan, revision: 2, replannedFromRevision: 1, replanReason: 'x'.repeat(700) });
+  assert.equal(longReason.replanReason.length, 500);
+  const staleReason = readAgentExecutionPlanSummary({ ...plan, replanReason: '不应显示的陈旧说明' });
+  assert.equal('replanReason' in staleReason, false);
+});
+
 test('verification receipts validate revision-bound criterion evidence', () => {
   const { readAgentVerificationSummary } = load('./packages/contracts/agent-plan');
   const summary = {
@@ -171,4 +211,135 @@ test('verification receipts validate revision-bound criterion evidence', () => {
   assert.equal(readAgentVerificationSummary({ ...summary, planRevision: undefined }), undefined);
   assert.equal(readAgentVerificationSummary({ ...summary, criteriaEvidence: [summary.criteriaEvidence[0], summary.criteriaEvidence[0]] }), undefined);
   assert.equal(readAgentVerificationSummary({ ...summary, criteriaEvidence: [{ criterionIndex: 12, status: 'passed', checks: ['test'] }] }), undefined);
+});
+
+test('plan updates preserve settled work, the user contract, and execution budget while replacing failed work', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, updateRemainingAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const initial = createAgentExecutionPlan({
+    objective: '修复已选项目并验证', acceptanceCriteria: ['原有测试通过', '改动留在选中项目'],
+    route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['filesystem', 'project-command'],
+  });
+  assert.deepEqual(initial.steps.map((step) => step.id), ['interpret', 'inspect', 'execute', 'review']);
+  const inspected = applyAgentPlanToolEvent(initial, { phase: 'started', toolName: 'read_text_file' });
+  const inspectedDone = applyAgentPlanToolEvent(inspected, { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const commandStarted = applyAgentPlanToolEvent(inspectedDone, { phase: 'started', toolName: 'project_terminal' });
+  const failed = applyAgentPlanToolEvent(commandStarted, { phase: 'completed', toolName: 'project_terminal', ok: false, failure: '检查发现 TypeScript 错误' });
+  const update = updateRemainingAgentExecutionPlan(failed, {
+    reason: 'project_terminal 返回了真实的 TypeScript 诊断，需要先修复再重跑',
+    steps: [
+      { id: 'repair', kind: 'repair', label: '修复类型错误', purpose: '按诊断定位并修复代码', expectedOutputs: ['修复后的代码'], dependsOn: ['inspect'] },
+      { id: 'verify', kind: 'review', label: '重跑验证', purpose: '运行原检查并确认结果', expectedOutputs: ['通过的检查回执'], dependsOn: ['repair'] },
+    ],
+  });
+
+  assert.equal(update.ok, true);
+  assert.equal(update.plan.revision, 2);
+  assert.equal(update.plan.replannedFromRevision, 1);
+  assert.equal(update.plan.objective, initial.objective);
+  assert.deepEqual(update.plan.acceptanceCriteria, initial.acceptanceCriteria);
+  assert.deepEqual(update.plan.steps.map((step) => [step.id, step.status]), [
+    ['interpret', 'completed'], ['inspect', 'completed'], ['repair', 'pending'], ['verify', 'pending'],
+  ]);
+  assert.equal(update.plan.budget.spentToolCalls, 2);
+  assert.equal(update.plan.budget.maxToolCalls, initial.budget.maxToolCalls);
+  assert.equal(update.plan.steps.at(-1).dependsOn[0], 'repair');
+});
+
+test('plan updates reject forged settled steps, bad dependency graphs, and out-of-scope fields', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, updateRemainingAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const plan = createAgentExecutionPlan({ objective: '读取文件并交付', route: 'filesystem', deliverable: 'TEXT', mode: 'execute' });
+  const completed = applyAgentPlanToolEvent(applyAgentPlanToolEvent(plan, { phase: 'started', toolName: 'read_text_file' }), { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const proposal = (steps, extra = {}) => ({ reason: '得到新的事实', steps, ...extra });
+  const step = (id, dependsOn = []) => ({ id, kind: 'inspect', label: id, purpose: '检查新结果', expectedOutputs: ['证据'], dependsOn });
+
+  assert.equal(updateRemainingAgentExecutionPlan(completed, proposal([step('inspect')])).ok, false);
+  assert.equal(updateRemainingAgentExecutionPlan(completed, proposal([step('a', ['b']), step('b', ['a'])])).ok, false);
+  assert.equal(updateRemainingAgentExecutionPlan(completed, proposal([step('a', ['missing'])])).ok, false);
+  assert.equal(updateRemainingAgentExecutionPlan(completed, proposal([step('a')], { acceptanceCriteria: ['伪造验收'] })).ok, false);
+  assert.equal(updateRemainingAgentExecutionPlan(completed, proposal(Array.from({ length: 16 }, (_, index) => step(`s${index}`)))).ok, false);
+});
+
+test('plan update bookkeeping does not consume an execution step or mark work complete', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const plan = createAgentExecutionPlan({ objective: '读取资料并执行修改', route: 'filesystem', deliverable: 'TEXT', mode: 'execute' });
+  const result = applyAgentPlanToolEvent(plan, { phase: 'completed', toolName: 'agent_plan_update', ok: true });
+  assert.equal(result.steps.some((step) => step.status === 'completed' && step.id !== 'interpret'), false);
+  assert.equal(result.steps.find((step) => step.id === 'inspect')?.status, 'pending');
+  assert.equal(result.budget.spentToolCalls, 1);
+});
+
+test('project terminal receipts advance replanned repair and verification steps', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, updateRemainingAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const initial = createAgentExecutionPlan({
+    objective: '修复当前项目并验证', acceptanceCriteria: ['检查通过'],
+    route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['project-command'],
+  });
+  const inspected = applyAgentPlanToolEvent(initial, { phase: 'started', toolName: 'read_text_file' });
+  const inspectedDone = applyAgentPlanToolEvent(inspected, { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const commandStarted = applyAgentPlanToolEvent(inspectedDone, { phase: 'started', toolName: 'project_terminal' });
+  const commandFailed = applyAgentPlanToolEvent(commandStarted, { phase: 'completed', toolName: 'project_terminal', ok: false, failure: '项目检查返回类型错误' });
+  assert.equal(commandFailed.steps.find((item) => item.id === 'execute')?.status, 'failed');
+
+  const revised = updateRemainingAgentExecutionPlan(commandFailed, {
+    reason: '终端回执包含需要先修复的类型错误',
+    steps: [
+      { id: 'repair', kind: 'repair', label: '修复类型错误', purpose: '按终端诊断修复代码', expectedOutputs: ['修复结果'], dependsOn: ['inspect'] },
+      { id: 'verify', kind: 'review', label: '重新运行检查', purpose: '复跑原验收并检查实际结果', expectedOutputs: ['通过的检查回执'], dependsOn: ['repair'] },
+    ],
+  });
+  assert.equal(revised.ok, true);
+
+  const repairStarted = applyAgentPlanToolEvent(revised.plan, { phase: 'started', toolName: 'project_terminal' });
+  assert.equal(repairStarted.steps.find((item) => item.id === 'repair')?.status, 'running');
+  const repairDone = applyAgentPlanToolEvent(repairStarted, { phase: 'completed', toolName: 'project_terminal', ok: true });
+  assert.equal(repairDone.steps.find((item) => item.id === 'repair')?.status, 'completed');
+  assert.equal(repairDone.steps.find((item) => item.id === 'verify')?.status, 'pending');
+
+  const verificationStarted = applyAgentPlanToolEvent(repairDone, { phase: 'started', toolName: 'project_terminal' });
+  assert.equal(verificationStarted.steps.find((item) => item.id === 'verify')?.status, 'running');
+  const verified = applyAgentPlanToolEvent(verificationStarted, { phase: 'completed', toolName: 'project_terminal', ok: true });
+  assert.equal(verified.steps.map((item) => item.status).every((status) => status === 'completed'), true);
+  assert.equal(verified.status, 'completed');
+  assert.equal(verified.budget.spentToolCalls, 4);
+});
+
+test('revised plans order forward dependencies and advance only dependency-ready steps', () => {
+  const { applyAgentPlanToolEvent, createAgentExecutionPlan, updateRemainingAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  const initial = createAgentExecutionPlan({
+    objective: '修复当前项目并验证', acceptanceCriteria: ['检查通过'],
+    route: 'filesystem', deliverable: 'TEXT', mode: 'execute', routeCandidates: ['project-command'],
+  });
+  assert.equal(initial.currentStepId, 'inspect', 'the first actionable plan step is visible before a tool starts');
+  const inspected = applyAgentPlanToolEvent(initial, { phase: 'started', toolName: 'read_text_file' });
+  const inspectedDone = applyAgentPlanToolEvent(inspected, { phase: 'completed', toolName: 'read_text_file', ok: true });
+  const commandStarted = applyAgentPlanToolEvent(inspectedDone, { phase: 'started', toolName: 'project_terminal' });
+  const failed = applyAgentPlanToolEvent(commandStarted, { phase: 'completed', toolName: 'project_terminal', ok: false, failure: '项目检查失败' });
+  const revised = updateRemainingAgentExecutionPlan(failed, {
+    reason: '先修复再复测',
+    steps: [
+      { id: 'verify', kind: 'review', label: '复测', purpose: '重新运行原检查', expectedOutputs: ['通过回执'], dependsOn: ['repair'] },
+      { id: 'repair', kind: 'repair', label: '修复', purpose: '根据真实错误修复', expectedOutputs: ['修复结果'], dependsOn: ['inspect'] },
+    ],
+  });
+
+  assert.equal(revised.ok, true);
+  assert.deepEqual(revised.plan.steps.map((item) => item.id), ['interpret', 'inspect', 'repair', 'verify'],
+    'the user-visible order follows the dependency graph even if the proposal listed verification first');
+  assert.equal(revised.plan.currentStepId, 'repair');
+  const repairStarted = applyAgentPlanToolEvent(revised.plan, { phase: 'started', toolName: 'project_terminal' });
+  const repairDone = applyAgentPlanToolEvent(repairStarted, { phase: 'completed', toolName: 'project_terminal', ok: true });
+  assert.equal(repairDone.steps.find((item) => item.id === 'repair')?.status, 'completed');
+  assert.equal(repairDone.currentStepId, 'verify', 'the next dependent step becomes current only after repair succeeds');
+  const verifyStarted = applyAgentPlanToolEvent(repairDone, { phase: 'started', toolName: 'project_terminal' });
+  assert.equal(verifyStarted.steps.find((item) => item.id === 'verify')?.status, 'running');
+});
+
+test('project-code and browser work receive concrete inspect-execute-review plans', () => {
+  const { createAgentExecutionPlan } = load('./packages/agent-core/execution-plan');
+  for (const [route, routeCandidates] of [['filesystem', ['project-command']], ['browser', ['browser']]]) {
+    const plan = createAgentExecutionPlan({ objective: '完成多步任务并检查结果', acceptanceCriteria: ['结果符合要求'], route, deliverable: 'TEXT', mode: 'execute', routeCandidates });
+    assert.deepEqual(plan.steps.map((item) => item.kind), ['interpret', 'inspect', 'execute', 'review']);
+    assert.equal(plan.steps[2].dependsOn[0], 'inspect');
+    assert.equal(plan.steps[3].dependsOn[0], 'execute');
+  }
 });

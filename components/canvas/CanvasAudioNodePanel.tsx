@@ -10,9 +10,9 @@ import CanvasAudioPlayer from "@/components/canvas/CanvasAudioPlayer";
 import { mediaTaskAudioKind, mediaTaskAudioOutputTitle, mediaTaskErrorMessage } from "@/components/media-task-presentation";
 import ModelPicker from "@/components/ModelPicker";
 import SelectMenu from "@/components/SelectMenu";
-import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, SPEECH_PLATFORM_TEXT_LIMIT, speechVoiceLabel, type SpeechOutputFormat } from "@/packages/contracts/audio-synthesis";
+import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isSeedAudioModel, SPEECH_PLATFORM_TEXT_LIMIT, speechVoiceLabel, type SpeechOutputFormat } from "@/packages/contracts/audio-synthesis";
 import { findMiniMaxSystemVoice } from "@/packages/contracts/minimax-system-voices";
-import SpeechAdvancedOptions, { speechDialogueDraftError, type SpeechAdvancedDraft } from "@/components/audio/SpeechAdvancedOptions";
+import SpeechAdvancedOptions, { speechAdvancedDraftError, speechDialogueDraftError, type SpeechAdvancedDraft } from "@/components/audio/SpeechAdvancedOptions";
 import type { AudioTranscriptionResponseFormat } from "@/packages/contracts/audio-transcription";
 import { getCangyuanMusicModelProfile, type CangyuanMediaOutput, type CangyuanMediaTask, type CangyuanMusicOptions } from "@/packages/contracts/cangyuan-media";
 import { speechVoiceOptions } from "@/components/audio/voice-options";
@@ -158,16 +158,21 @@ export default function CanvasAudioNodePanel({
   const speechProviderKey = speechSampleProviderKey || undefined;
   const speechProfile = getSpeechModelProfile(selectedModel?.rawId || "", speechProviderKey);
   const usesRegisteredVoice = Boolean(speechProfile?.supportsVoiceId && speechAdvanced.voiceId?.trim());
-  const selectedSystemVoice = speechProfile?.publicModel.startsWith("minimax-speech-2.8-")
+  const isMiniMaxAudioSpeech = isMiniMaxAudioSpeechModel(speechProfile?.publicModel || "");
+  const selectedSystemVoice = isMiniMaxLegacySpeechTtsModel(speechProfile?.publicModel || "")
     ? findMiniMaxSystemVoice(speechAdvanced.voiceId || "", speechProviderKey)
     : undefined;
   const speechFormats = speechProfile
     ? getSpeechModelResponseFormats(speechProfile.publicModel, speechAdvanced.engine, speechProviderKey)
     : ['mp3', 'wav'] as const;
   const speechSpeedRange = speechProfile ? getSpeechModelSpeedRange(speechProfile.publicModel, speechAdvanced.engine, speechProviderKey) : undefined;
-  const speechTextLimit = speechProfile?.textMaxLength ?? SPEECH_TEXT_LIMIT;
+  const isSeedAudio = isSeedAudioModel(speechProfile?.publicModel || "");
+  const speechTextLimit = isSeedAudio
+    ? speechAdvanced.scenario === "omni-dubbing" ? 10_000 : 300
+    : speechProfile?.textMaxLength ?? SPEECH_TEXT_LIMIT;
   const dialogueDraftText = speechAdvanced.dialogueText ?? speechAdvanced.dialogue?.map((line) => `${line.voice} | ${line.text}`).join("\n") ?? "";
   const dialogueDraftError = speechDialogueDraftError(dialogueDraftText);
+  const speechAdvancedError = speechAdvancedDraftError(speechProfile, speechAdvanced);
   const knownVoice = Boolean(speechProfile?.suggestedVoices.includes(voice));
   const voiceChoice = knownVoice ? voice : customVoiceSelected || voice ? "custom" : "";
   const supportedFormat = speechFormats.includes(speechFormat)
@@ -211,6 +216,12 @@ export default function CanvasAudioNodePanel({
       instruct: node.data.speechDraft?.instruct,
       dialogue: node.data.speechDraft?.dialogue,
       dialogueText: node.data.speechDraft?.dialogueText,
+      effects: node.data.speechDraft?.effects,
+      timberWeights: node.data.speechDraft?.timberWeights,
+      scenario: node.data.speechDraft?.scenario,
+      imageUrls: node.data.speechDraft?.imageUrls,
+      audioUrls: node.data.speechDraft?.audioUrls,
+      videoUrls: node.data.speechDraft?.videoUrls,
     });
     setSpeechError("");
   }, [node.id, node.data.speechDraft, node.data.speechGeneration]);
@@ -428,6 +439,10 @@ export default function CanvasAudioNodePanel({
   async function generateSpeech() {
     const text = speechText.trim();
     if (!text || generatingSpeech) return;
+    if (speechAdvancedError) {
+      setSpeechError(speechAdvancedError);
+      return;
+    }
     setSpeechError("");
     setGeneratingSpeech(true);
     try {
@@ -561,7 +576,7 @@ export default function CanvasAudioNodePanel({
           value={speechText}
           maxLength={speechTextLimit}
           rows={8}
-          placeholder="输入旁白、台词或解说词…"
+          placeholder={isSeedAudio ? speechAdvanced.scenario === "omni-dubbing" ? "填写多模态配音指令…" : "输入要朗读的文本（最多 300 字）…" : "输入旁白、台词或解说词…"}
           onChange={(event) => {
             const text = event.target.value;
             setSpeechText(text);
@@ -690,11 +705,14 @@ export default function CanvasAudioNodePanel({
               />
             </label>
           </>}
-          {usesRegisteredVoice && !selectedSystemVoice && <small className="canvas-audio-input-note">当前使用自备或已登记音色，生成时会使用该音色，不会以系统音色替代。</small>}
+          {usesRegisteredVoice && !selectedSystemVoice && !isMiniMaxAudioSpeech && <small className="canvas-audio-input-note">当前使用自备或已登记音色，生成时会使用该音色，不会以系统音色替代。</small>}
+          {usesRegisteredVoice && isMiniMaxAudioSpeech && <small className="canvas-audio-input-note">所选 MiniMax Audio 系统音色会直接用于生成；当前目录没有可核验的本地样音。</small>}
           {speechProfile && <SpeechAdvancedOptions profile={speechProfile} value={speechAdvanced} onChange={(next) => { setSpeechAdvanced(next); saveSpeechDraft(next); }} disabled={generatingSpeech} compact alwaysVisible modelId={selectedModel?.id} format={supportedFormat || speechFormats[0]} />}
           <div className="canvas-audio-voice-sample-row">
             {selectedSystemVoice && speechProfile
               ? <VoiceSampleButton model={speechProfile.publicModel} voice={selectedSystemVoice.voiceId} providerKey={speechSampleProviderKey} />
+              : isMiniMaxAudioSpeech && usesRegisteredVoice
+              ? <span className="voice-sample-unavailable">MiniMax Audio 系统音色暂无可用样音</span>
               : usesRegisteredVoice
               ? <span className="voice-sample-unavailable">已登记音色编号暂无预设样音</span>
               : speechProfile && voice.trim() && voiceChoice !== "custom"
@@ -702,7 +720,7 @@ export default function CanvasAudioNodePanel({
               : speechProfile && voiceChoice === "custom"
               ? <span className="voice-sample-unavailable" title="自定义音色没有经过验证的本地样音">自定义音色暂无对应样音</span>
               : <span className="voice-sample-unavailable">{speechProfile?.requiresVoiceId ? '已登记音色暂无本地样音' : speechProfile?.supportsDialogue ? '请为每句对白选择音色' : '选择已收录音色后可播放样音'}</span>}
-            <small>{selectedSystemVoice ? `当前音色：${selectedSystemVoice.name}。官方参考样音与生成使用同一音色，试听不消耗额度。` : "本地样音只播放精确匹配的预设音色，不消耗额度；自定义音色不会使用其他音色代替。"}</small>
+            <small>{selectedSystemVoice ? `当前音色：${selectedSystemVoice.name}。官方参考样音与生成使用同一音色，试听不消耗额度。` : isMiniMaxAudioSpeech && usesRegisteredVoice ? "MiniMax Audio 系统目录的所选音色将用于生成；接口暂未提供可核验的样音资源。" : "本地样音只播放精确匹配的预设音色，不消耗额度；自定义音色不会使用其他音色代替。"}</small>
           </div>
         </section>
         </section>}
@@ -921,7 +939,7 @@ export default function CanvasAudioNodePanel({
           className="canvas-node-editor-generate canvas-audio-generate"
           onClick={() => activeMode === "speech" ? void generateSpeech() : activeMode === "music" || activeMode === "sound-effect" ? void generateMusic() : void transcribeAudio()}
           disabled={activeMode === "speech"
-          ? !speechText.trim() || generatingSpeech || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))
+          ? !speechText.trim() || generatingSpeech || Boolean(speechAdvancedError) || speechProfile?.requiresVoiceId && !speechAdvanced.voiceId?.trim() || speechProfile?.supportsDialogue && (!speechAdvanced.dialogue?.length || Boolean(dialogueDraftError))
             : activeMode === "music" || activeMode === "sound-effect"
               ? !activeMusicModel || !activeMusicProfile || musicBusy || uploadingMusicFields.size > 0
               : !selectedTranscriptionModel || transcriptionBusy || transcriptionDraft.language === "__custom" && !transcriptionDraft.customLanguage?.trim() || !transcriptionFile && !hasAudio}

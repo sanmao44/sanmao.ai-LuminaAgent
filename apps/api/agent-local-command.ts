@@ -39,7 +39,7 @@ export function selectAgentProjectCommandDirectory(
   const authorizedRoots = port.listAuthorizedRoots();
   const { projectDirectory, requestedDirectory, instruction } = input;
   if (projectDirectory && !isSelectedProjectDirectory(projectDirectory, authorizedRoots)) {
-    return { ok: false, reason: '本轮项目目录已失效或不再授权，请重新选择。命令未执行。' };
+    return { ok: false, reason: '本轮项目目录未获得授权或授权已失效，请重新选择授权目录；命令未执行。' };
   }
   if (projectDirectory === undefined && requestedDirectory) return port.validateDirectory(requestedDirectory, authorizedRoots);
   if (projectDirectory === null && !requestedProjectDirectory(instruction).directory) {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import path from 'node:path';
 import { createTsRequire } from './ts-require.mjs';
 
-test('records a safe download failure when a remote provider image is retained', async () => {
+test('rejects a provider URL when the storage adapter did not archive the image', async () => {
   const root = process.cwd();
   const generationLogPath = path.resolve(root, 'lib/generation-log');
   const imageStoragePath = path.resolve(root, 'lib/image-storage');
@@ -24,18 +24,20 @@ test('records a safe download failure when a remote provider image is retained',
   });
   const persistence = load('./lib/generation-persistence');
 
-  await persistence.persistGenerationResult({
+  await assert.rejects(() => persistence.persistGenerationResult({
     images: [{ url: providerUrl }],
     startedAt: 100,
     providerFinishedAt: 200,
     log: { mode: 'generate', taskKind: 'media', prompt: 'test' },
-  });
+  }), /未归档的服务商地址/);
 
-  assert.match(logs[0].storageError, /ECONNRESET/);
-  assert.doesNotMatch(logs[0].storageError, /signature=private/);
+  assert.equal(logs[0].status, 'error');
+  assert.deepEqual(logs[0].imageUrls, []);
+  assert.match(logs[0].storageError, /未归档的服务商地址/);
+  assert.doesNotMatch(JSON.stringify(logs[0]), /signature=private/);
 });
 
-test('keeps provider image results deliverable when local persistence throws', async () => {
+test('does not expose a temporary provider URL when local persistence throws', async () => {
   const root = process.cwd();
   const generationLogPath = path.resolve(root, 'lib/generation-log');
   const imageStoragePath = path.resolve(root, 'lib/image-storage');
@@ -51,16 +53,16 @@ test('keeps provider image results deliverable when local persistence throws', a
   });
   const persistence = load('./lib/generation-persistence');
   const providerUrl = 'https://provider.example/result.png?signature=temporary';
-  const result = await persistence.persistGenerationResult({
+  await assert.rejects(() => persistence.persistGenerationResult({
     images: [{ url: providerUrl }],
     startedAt: 100,
     providerFinishedAt: 200,
     log: { mode: 'generate', taskKind: 'media', prompt: 'test' },
-  });
+  }), /磁盘不可写/);
 
-  assert.deepEqual(result.images, [{ url: providerUrl }]);
   assert.equal(logs.length, 1);
-  assert.equal(logs[0].status, 'success');
-  assert.deepEqual(logs[0].imageUrls, [providerUrl]);
+  assert.equal(logs[0].status, 'error');
+  assert.deepEqual(logs[0].imageUrls, []);
   assert.match(logs[0].storageError, /磁盘不可写/);
+  assert.doesNotMatch(JSON.stringify(logs[0]), /signature=temporary/);
 });

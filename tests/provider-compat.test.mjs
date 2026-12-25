@@ -5,6 +5,8 @@ import ts from 'typescript';
 import sharp from 'sharp';
 import { createTsRequire } from './ts-require.mjs';
 
+const { update65535ImageTaskPrompt } = createTsRequire(process.cwd())('./lib/65535-image-task-prompt');
+
 const sourceUrl = new URL('../lib/providers.ts', import.meta.url);
 const source = (await readFile(sourceUrl, 'utf8'))
   .replace(
@@ -20,9 +22,16 @@ const source = (await readFile(sourceUrl, 'utf8'))
     'const { getSpeechModelProfile } = globalThis.__providerCompatSpeechModelProfile;',
   )
   .replace(
+    "import { getCangyuanMusicModelProfile } from '../packages/contracts/cangyuan-media';",
+    'const { getCangyuanMusicModelProfile } = globalThis.__providerCompatCangyuanMusicModelProfile;',
+  )
+  .replace(
     "import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';",
     'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__providerCompat65535ImageCapabilities;',
   );
+const helperImport = "import { update65535ImageTaskPrompt } from './65535-image-task-prompt';";
+if (!source.includes(helperImport)) throw new Error('provider prompt helper import missing');
+const bundledProviderSource = source.replace(helperImport, 'const { update65535ImageTaskPrompt } = globalThis.__providerCompat65535ImageTaskPrompt;');
 const agnes = await readFile(new URL('../lib/agnes.ts', import.meta.url), 'utf8');
 const cangyuanCapabilities = (await readFile(new URL('../lib/cangyuan-image-capabilities.ts', import.meta.url), 'utf8'))
   .replace("import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';", '');
@@ -40,8 +49,10 @@ globalThis.__providerCompatSharp = sharp;
 globalThis.__providerCompatCangyuanVideoModelCatalog = createTsRequire(process.cwd())('./lib/cangyuan-video-model-catalog');
 globalThis.__providerCompatAudioModelClassification = createTsRequire(process.cwd())('./lib/audio-model-classification');
 globalThis.__providerCompatSpeechModelProfile = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
+globalThis.__providerCompatCangyuanMusicModelProfile = createTsRequire(process.cwd())('./packages/contracts/cangyuan-media');
 globalThis.__providerCompat65535ImageCapabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
-const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanRoutingRuntime}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${source.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
+globalThis.__providerCompat65535ImageTaskPrompt = createTsRequire(process.cwd())('./lib/65535-image-task-prompt');
+const bundledSource = `${detection.replace('export function inferNativeSearch', 'function inferNativeSearch')}\n${modelKind}\n${svgImage.replace('export function isSvgImageBytes', 'function isSvgImageBytes')}\n${agnes.replace(/^import .+;\r?\n/gm, '')}\n${cangyuanRoutingRuntime}\n${cangyuanCapabilities}\n${cangyuanProvider}\n${bundledProviderSource.replace("import { inferNativeSearch } from './native-search-detection';", '').replace("import { inferModelKind } from './model-kind';", '').replace("import { agnesModelCatalog } from './agnes';", '').replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });").replace("import { getCangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import type { CangyuanImageModelProfile } from './cangyuan-image-capabilities';", '').replace("import { isCangyuanProvider } from './cangyuan-provider';", '').replace("import { isSvgImageBytes } from './svg-image';", '').replace("import { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } from './provider-image-reference-reader';", 'const { isPublicImageAddress, providerImageReferenceReader, PROVIDER_IMAGE_REFERENCE_MAX_BYTES } = globalThis.__providerImageReferenceReaderModule;').replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;').replace("import sharp from 'sharp';", 'const sharp = globalThis.__providerCompatSharp;')}`;
 const compiled = ts.transpileModule(bundledSource, {
   compilerOptions: {
     module: ts.ModuleKind.ESNext,
@@ -55,7 +66,9 @@ delete globalThis.__providerCompatSharp;
 delete globalThis.__providerCompatCangyuanVideoModelCatalog;
 delete globalThis.__providerCompatAudioModelClassification;
 delete globalThis.__providerCompatSpeechModelProfile;
+delete globalThis.__providerCompatCangyuanMusicModelProfile;
 delete globalThis.__providerCompat65535ImageCapabilities;
+delete globalThis.__providerCompat65535ImageTaskPrompt;
 const presetSource = await readFile(new URL('../lib/provider-presets.ts', import.meta.url), 'utf8');
 const pageSource = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
 const providerPickerSource = await readFile(new URL('../components/ProviderPlatformPicker.tsx', import.meta.url), 'utf8');
@@ -1247,7 +1260,8 @@ test('DeepSeek Search and Fetch use dedicated endpoints, auth and validated bodi
   assert.deepEqual(calls[0].body, { query: 'DeepSeek V4', count: 5, ori_question: '原问题', localization: '1.2.3.4', need_content: true });
   assert.deepEqual(calls[1].body, { url: 'https://example.test/page' });
   assert.deepEqual(calls[2].body, { query: '默认参数', count: 10, localization: '', need_content: false });
-  await assert.rejects(providers.deepSeekToolSearch(provider, { query: '' }), /1 至 128/);
+  await assert.rejects(providers.deepSeekToolSearch(provider, { query: '' }), /1 至 10000/);
+  await assert.rejects(providers.deepSeekToolSearch(provider, { query: 'x'.repeat(10001) }), /1 至 10000/);
   await assert.rejects(providers.deepSeekToolFetch(provider, 'ftp://example.test/page'), /HTTP 或 HTTPS/);
 });
 
@@ -1720,17 +1734,37 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.equal(raster.input.resolution, '2k');
   assert.equal(raster.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
   assert.equal(raster.input.generationConfig.thinkingConfig.includeThoughts, false);
-  assert.equal(raster.input.generationConfig.imageConfig.imageOutputOptions.mimeType, 'image/png');
-  assert.equal('task' in raster.input.generationConfig.imageConfig, false);
-  assert.match(raster.input.prompt, /PNG 图层/);
+  assert.deepEqual(raster.input.generationConfig.responseModalities, ['TEXT', 'IMAGE']);
+  assert.equal(raster.input.generationConfig.imageConfig, undefined,
+    '65535 raster layering is selected through its prompt and should not receive an undocumented imageConfig');
+  assert.equal(raster.input.prompt, update65535ImageTaskPrompt('Layered product art', undefined, 'RASTER_LAYERING'));
   assert.equal('image' in raster.input, false);
+
+  const defaultLayer = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'Layered product art', imageTask: 'RASTER_LAYERING',
+  });
+  assert.equal(defaultLayer.input.resolution, '2k');
+  assert.equal(defaultLayer.input.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'Too many images', count: 5,
+  }), /单次最多生成 4 张/);
+
+  const thoughts = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: 'A geometric logo', includeThoughts: true,
+  });
+  assert.equal(thoughts.input.generationConfig.responseModalities[1], 'IMAGE');
+  assert.equal(thoughts.input.generationConfig.thinkingConfig.includeThoughts, true);
 
   const vector = providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: 'A geometric logo',
     imageTask: 'SVG_LAYERING',
   });
   assert.equal(vector.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
-  assert.equal('resolution' in vector.input, false);
+  assert.equal(vector.input.prompt, update65535ImageTaskPrompt('A geometric logo', undefined, 'SVG_LAYERING'));
+  assert.equal(providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
+    prompt: vector.input.prompt, imageTask: 'SVG_LAYERING',
+  }).input.prompt, vector.input.prompt);
+  assert.equal(vector.input.resolution, '2k');
   assert.throws(() => providers.build65535ImageTaskRequest('gemini-nano-banana-3', {
     prompt: 'too large svg', imageTask: 'SVG_LAYERING', resolution: '4K',
   }), /SVG 分层最高支持 2K/);
@@ -1750,6 +1784,112 @@ test('65535 Banana 3 native task payload uses model documented image and thinkin
   assert.throws(() => providers.build65535ImageTaskRequest('other-image-model', {
     prompt: 'invalid layering request', imageTask: 'SVG_LAYERING',
   }), /仅支持 gemini-nano-banana-3/);
+});
+
+test('65535 GPT Image submits a local data-URL reference through the native task API without a media relay', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rE8AAAAASUVORK5CYII=';
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: 'gpt-image-reference-task',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/result.png'],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible',
+      platform: '65535',
+      baseUrl: 'https://api2.65535.space/v1',
+      apiKey: 'test-key',
+    }, 'gpt-image-2.6-sunburst', {
+      prompt: '保留原图人物和构图，只转成插画风格',
+      references: [reference],
+    });
+
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/result.png' }]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://task-api-1-cn.65535.space/v1/tasks');
+    const submitted = JSON.parse(calls[0].init.body);
+    assert.equal(submitted.input.image, reference);
+    assert.equal('image_urls' in submitted.input, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('65535 image edit submits the single reference and mask through the native task contract', async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rE8AAAAASUVORK5CYII=';
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: 'gpt-image-edit-task',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/edited.png'],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  try {
+    const images = await providers.editImage({
+      type: 'openai-compatible',
+      platform: '65535',
+      baseUrl: 'https://api2.65535.space/v1',
+      apiKey: 'test-key',
+    }, 'gpt-image-2.6-sunburst', {
+      prompt: '保留原图主体，按要求编辑',
+      references: [reference],
+      mask: reference,
+    });
+
+    assert.deepEqual(images, [{ url: 'https://cdn.example.test/edited.png' }]);
+    assert.equal(calls.length, 1);
+    const submitted = JSON.parse(calls[0].init.body);
+    assert.equal(submitted.input.image, reference);
+    assert.equal(submitted.input.mask, reference);
+    assert.equal('image_urls' in submitted.input, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('65535 native image tasks use image_urls only for multiple references', () => {
+  const references = ['data:image/png;base64,a', 'data:image/jpeg;base64,b'];
+  const request = providers.build65535ImageTaskRequest('gpt-image-2.6', {
+    prompt: 'combine the images', references,
+  });
+
+  assert.deepEqual(request.input.image_urls, references);
+  assert.equal('image' in request.input, false);
+});
+
+test('65535 Banana 3 preserves an opted-in thought summary from the completed image task', async () => {
+  const previousFetch = globalThis.fetch;
+  let submitted;
+  globalThis.fetch = async (_url, init = {}) => {
+    submitted = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      id: 'banana3-thought-summary',
+      status: 'done',
+      result_urls: ['https://cdn.example.test/layer.png'],
+      candidates: [{ content: { parts: [{ thought: true, text: 'Separate background and foreground.' }] } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const images = await providers.generateImage({
+      type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
+    }, 'gemini-nano-banana-3', {
+      prompt: 'A layered scene', imageTask: 'RASTER_LAYERING', includeThoughts: true,
+    });
+    assert.equal(images[0].thoughtSummary, 'Separate background and foreground.');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(submitted.input.generationConfig.thinkingConfig.includeThoughts, true);
 });
 
 test('65535 GPT Image 2-n omits unsupported quality and n controls and rejects native 4K', () => {
@@ -1837,7 +1977,7 @@ test('65535 image task polls its native task host and keeps every SVG layer resu
       type: 'openai-compatible', platform: '65535', baseUrl: 'https://api2.65535.space/v1', apiKey: 'test-key',
     }, 'gemini-nano-banana-3', {
       prompt: 'A geometric logo', imageTask: 'SVG_LAYERING', thinkingLevel: 'medium', count: 1,
-    });
+    }, undefined, { idempotencyKey: 'sanmao-image-canvas-task-stable-01' });
     assert.deepEqual(images, [
       { url: 'https://cdn.example.test/layer.svg' },
       { url: 'https://cdn.example.test/preview.png' },
@@ -1853,7 +1993,7 @@ test('65535 image task polls its native task host and keeps every SVG layer resu
   const submitted = JSON.parse(calls[0].init.body);
   assert.equal(submitted.input.generationConfig.imageConfig.task, 'SVG_LAYERING');
   assert.equal(submitted.input.generationConfig.thinkingConfig.thinkingLevel, 'MEDIUM');
-  assert.match(calls[0].init.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/i);
+  assert.equal(calls[0].init.headers['Idempotency-Key'], 'sanmao-image-canvas-task-stable-01');
 });
 
 test('65535 image task retries polling after a 429 rate limit response', async () => {

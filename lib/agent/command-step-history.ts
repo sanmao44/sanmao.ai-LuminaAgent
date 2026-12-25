@@ -1,15 +1,83 @@
-import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, isAgentCommandStep, type AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import { AGENT_EXECUTION_OUTPUT_CHARS, AGENT_EXECUTION_STEP_LIMIT, AGENT_FILE_OPERATION_DIFF_CHARS, isAgentCommandStep, sanitizeAgentWorkspaceDiff, type AgentExecutionStep, type AgentFileOperationName, type AgentFileOperationReceipt, type AgentFilesystemReadReceipt } from '@/packages/contracts/agent-execution-step';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import { AGENT_DELEGATION_TASK_MAX_CHARS, AGENT_REVIEW_MAX_FINDING_CHARS } from '@/packages/contracts/agent-parallel-review';
 
 const states = new Set<AgentCommandStep['state']>(['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'unknown']);
 const MAX_STORED_COMMAND_ARGUMENT_CHARS = 2_048;
 const previewPath = /^\/api\/storage\/file\?name=[\w.-]{1,180}\.(?:png|jpe?g|webp|gif)$/iu;
+const fileOperations = new Set<AgentFileOperationName>(['write_file', 'edit_file', 'create_directory', 'move_file']);
+const fileVerifications = new Set<AgentFileOperationReceipt['verification']>(['not_verified', 'tool_reported_success', 'readback_verified', 'move_verified', 'preview_only']);
 
 type StoredFields = Partial<AgentCommandStep> & Record<string, unknown>;
 
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function readFilesystemWrite(value: unknown): AgentFileOperationReceipt | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const operation = raw.operation;
+  if (typeof operation !== 'string' || !fileOperations.has(operation as AgentFileOperationName)
+    || (raw.mode !== 'mutation' && raw.mode !== 'preview')
+    || (raw.status !== 'succeeded' && raw.status !== 'failed')
+    || typeof raw.verification !== 'string' || !fileVerifications.has(raw.verification as AgentFileOperationReceipt['verification'])
+    || !Array.isArray(raw.paths)) return undefined;
+  const expectedRoles = operation === 'move_file' ? ['source', 'destination'] : ['target'];
+  if (raw.paths.length !== expectedRoles.length) return undefined;
+  const paths: AgentFileOperationReceipt['paths'] = [];
+  for (let index = 0; index < raw.paths.length; index += 1) {
+    const item = raw.paths[index];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const path = item as Record<string, unknown>;
+    if (path.role !== expectedRoles[index] || typeof path.path !== 'string' || typeof path.rootLabel !== 'string') return undefined;
+    const normalizedPath = path.path.replace(/\\/gu, '/');
+    if (!normalizedPath || normalizedPath.length > 640 || normalizedPath.startsWith('/') || /^[a-z]:/iu.test(normalizedPath)
+      || normalizedPath.split('/').some((segment) => segment === '..') || /[\u0000-\u001f]/u.test(normalizedPath)) return undefined;
+    const rootLabel = path.rootLabel;
+    if (!rootLabel || rootLabel.length > 100 || /[\\/\u0000-\u001f]/u.test(rootLabel) || rootLabel === '..') return undefined;
+    paths.push({ role: expectedRoles[index] as AgentFileOperationReceipt['paths'][number]['role'], path: normalizedPath, rootLabel });
+  }
+  let diff: string | undefined;
+  let diffTruncated = raw.diffTruncated === true;
+  if (typeof raw.diff === 'string' && raw.diff.length) {
+    const lines = raw.diff.replace(/\r\n?/gu, '\n').split('\n');
+    const displayPath = `${paths[0].rootLabel}/${paths[0].path}`;
+    for (let index = 0; index < Math.min(2, lines.length); index += 1) {
+      if (/^(?:---|\+\+\+)\s/u.test(lines[index])) lines[index] = `${lines[index].slice(0, 3)} ${displayPath}`;
+    }
+    const normalizedDiff = lines.join('\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/gu, '');
+    diffTruncated ||= normalizedDiff.length > AGENT_FILE_OPERATION_DIFF_CHARS;
+    diff = normalizedDiff.slice(0, AGENT_FILE_OPERATION_DIFF_CHARS);
+  }
+  return {
+    operation: operation as AgentFileOperationName,
+    mode: raw.mode,
+    status: raw.status,
+    paths,
+    verification: raw.verification as AgentFileOperationReceipt['verification'],
+    ...(diff ? { diff, ...(diffTruncated ? { diffTruncated: true } : {}) } : {}),
+  };
+}
+
+function readFilesystemRead(value: unknown): AgentFilesystemReadReceipt | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const source = raw.path;
+  if (raw.status !== 'succeeded' || typeof raw.content_digest_recorded !== 'boolean'
+    || !source || typeof source !== 'object' || Array.isArray(source)) return undefined;
+  const filePath = source as Record<string, unknown>;
+  if (filePath.role !== 'target' || typeof filePath.path !== 'string' || typeof filePath.rootLabel !== 'string') return undefined;
+  const normalizedPath = filePath.path.replace(/\\/gu, '/');
+  const rootLabel = filePath.rootLabel;
+  if (!normalizedPath || normalizedPath.length > 640 || normalizedPath.startsWith('/') || /^[a-z]:/iu.test(normalizedPath)
+    || normalizedPath.split('/').some((segment) => segment === '..') || /[\u0000-\u001f]/u.test(normalizedPath)
+    || !rootLabel || rootLabel.length > 100 || /[\\/\u0000-\u001f]/u.test(rootLabel) || rootLabel === '..') return undefined;
+  return {
+    path: { role: 'target', path: normalizedPath, rootLabel },
+    status: 'succeeded',
+    content_digest_recorded: raw.content_digest_recorded,
+  };
 }
 
 function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
@@ -37,10 +105,51 @@ function readStep(raw: unknown, live: boolean): AgentExecutionStep | null {
       toolCalls: integer(step.toolCalls, 0, 64) ? step.toolCalls : 0,
       ...(base.state === 'succeeded' && typeof step.finding === 'string' ? { finding: step.finding.slice(0, AGENT_REVIEW_MAX_FINDING_CHARS) } : {}) };
   }
+  if (kind === 'workspace' && (step.coverage === 'complete' || step.coverage === 'partial' || step.coverage === 'unavailable')
+    && Array.isArray(step.files) && integer(step.totalChanges, 0)) {
+    const files: Extract<AgentExecutionStep, { kind: 'workspace' }>['files'] = [];
+    for (const rawFile of step.files.slice(0, 100)) {
+      if (!rawFile || typeof rawFile !== 'object' || Array.isArray(rawFile)) continue;
+      const file = rawFile as Record<string, unknown>;
+      if (typeof file.path !== 'string' || !file.path || file.path.length > 640
+        || file.path.startsWith('/') || /^[a-z]:/iu.test(file.path)
+        || file.path.replace(/\\/gu, '/').split('/').some((part) => part === '..')
+        || /[\u0000-\u001f]/u.test(file.path)
+        || (file.change !== 'added' && file.change !== 'modified' && file.change !== 'deleted')) continue;
+      const filePath = file.path.replace(/\\/gu, '/');
+      const diff = sanitizeAgentWorkspaceDiff(file.diff, filePath);
+      const diffUnavailable = file.diffUnavailable === 'baseline_not_available' || file.diffUnavailable === 'text_not_captured'
+        || file.diffUnavailable === 'diff_budget_exceeded' ? file.diffUnavailable : undefined;
+      files.push({
+        path: filePath,
+        change: file.change,
+        ...(diff ? { diff: diff.diff, ...(diff.truncated || file.diffTruncated === true ? { diffTruncated: true } : {}), ...(diff.redacted || file.diffRedacted === true ? { diffRedacted: true } : {}) } : {}),
+        ...(!diff && diffUnavailable ? { diffUnavailable } : {}),
+      });
+    }
+    const reason = step.reason === 'partial_snapshot' || step.reason === 'baseline_unavailable' || step.reason === 'final_snapshot_unavailable'
+      ? step.reason : undefined;
+    return { ...base, kind, coverage: step.coverage, ...(reason ? { reason } : {}), files,
+      ...(step.filesTruncated === true || step.totalChanges > files.length ? { filesTruncated: true } : {}),
+      ...(step.diffsTruncated === true ? { diffsTruncated: true } : {}), totalChanges: step.totalChanges };
+  }
   if (kind === 'tool' && typeof step.toolName === 'string') {
     const outcome = step.outcome;
+    const filesystemWrite = readFilesystemWrite(step.filesystemWrite);
+    const filesystemReadReceipt = ['read_file', 'read_text_file'].includes(step.toolName)
+      ? readFilesystemRead(step.filesystemReadReceipt) : undefined;
+    const executor = ['browser', 'web_search', 'mcp', 'tool'].includes(String(step.executor))
+      ? step.executor as Extract<AgentExecutionStep, { kind: 'tool' }>['executor'] : undefined;
+    const safeText = (value: unknown, limit: number) => typeof value === 'string'
+      ? value.replace(/[\u0000-\u001f\u007f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, limit) || undefined
+      : undefined;
     return { ...base, kind, toolName: step.toolName.slice(0, 180),
-      ...(outcome === 'denied' || outcome === 'approval' || outcome === 'stalled' ? { outcome } : {}) };
+      ...(executor ? { executor } : {}),
+      ...(safeText(step.service, 100) ? { service: safeText(step.service, 100) } : {}),
+      ...(safeText(step.actionLabel, 140) ? { actionLabel: safeText(step.actionLabel, 140) } : {}),
+      ...(safeText(step.resultSummary, 240) ? { resultSummary: safeText(step.resultSummary, 240) } : {}),
+      ...(outcome === 'denied' || outcome === 'approval' || outcome === 'stalled' ? { outcome } : {}),
+      ...(filesystemWrite ? { filesystemWrite } : {}), ...(filesystemReadReceipt ? { filesystemReadReceipt } : {}) };
   }
   if (kind === 'omitted' && integer(step.count, 1)) return { ...base, kind, count: step.count };
   if ((kind !== undefined && kind !== 'file') || typeof step.directory !== 'string' || typeof step.executable !== 'string'

@@ -131,7 +131,14 @@ export function formatFileSize(size?: number) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function photoshopSummaryLabel(file: ChatFile | null | undefined) {
+  const design = file?.name?.match(/\.(psd|psb)$/i);
+  return design && file?.encoding === "utf8" && file.mimeType?.startsWith("text/plain") ? `${design[1].toUpperCase()} 图层摘要 ` : "";
+}
+
 export function chatFileTypeLabel(file: ChatFile | null | undefined) {
+  const summary = photoshopSummaryLabel(file);
+  if (summary) return summary;
   const match = String(file?.name || "").toLowerCase().match(/\.(docx|xlsx|pptx|pdf|zip|mp4|webm|mov|m4v|ogv)$/);
   if (!match) return "";
   return isVideoChatFile(file) ? `${match[1].toUpperCase()} 视频 ` : `${match[1].toUpperCase()} 文件 `;

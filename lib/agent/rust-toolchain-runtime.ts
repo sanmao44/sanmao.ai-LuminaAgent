@@ -9,8 +9,8 @@ const RUSTUP_ROOT = 'https://static.rust-lang.org/rustup/dist';
 const MAX_CHECKSUM_BYTES = 256;
 const MIN_INSTALLER_BYTES = 1_000_000;
 const MAX_INSTALLER_BYTES = 64 * 1024 * 1024;
-const INSTALL_TIMEOUT_MS = 15 * 60_000;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+const INSTALL_TIMEOUT_MS = 2 * 60 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 const LOCK_STALE_MS = 60 * 60_000;
 const LOCK_POLL_MS = 250;
 

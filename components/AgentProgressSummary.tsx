@@ -1,10 +1,19 @@
 import WorkspaceIcon from "@/components/WorkspaceIcon";
 import type { AgentProgressStep } from '@/packages/contracts/agent';
 import type { AgentExecutionStep } from '@/packages/contracts/agent-execution-step';
+import type { AgentExecutionPlanSummary, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import { isAgentCommandStep } from '@/packages/contracts/agent-execution-step';
 import AgentCommandSteps from './AgentCommandSteps';
+import AgentExecutionPlanCard from './AgentExecutionPlanCard';
 
-type Props = { steps?: readonly AgentProgressStep[]; commandSteps?: readonly AgentExecutionStep[]; live?: boolean; collapsible?: boolean };
+type Props = {
+  steps?: readonly AgentProgressStep[];
+  commandSteps?: readonly AgentExecutionStep[];
+  executionPlan?: AgentExecutionPlanSummary;
+  verificationSummary?: AgentVerificationSummary;
+  live?: boolean;
+  collapsible?: boolean;
+};
 
 export function AgentProgressStepList({ steps = [], live = true }: Props) {
   if (!steps.length) return null;
@@ -22,43 +31,84 @@ export function AgentProgressStepList({ steps = [], live = true }: Props) {
   );
 }
 
+function currentExecutionPlanStep(plan?: AgentExecutionPlanSummary) {
+  if (!plan) return undefined;
+  return plan.steps.find((step) => step.id === plan.currentStepId && ["pending", "running"].includes(step.status))
+    || plan.steps.find((step) => step.status === "running")
+    || plan.steps.find((step) => step.status === "pending");
+}
+
+function currentExecutionActivity(steps: readonly AgentProgressStep[], commandSteps: readonly AgentExecutionStep[], live: boolean) {
+  const waitingStep = [...steps].reverse().find((step) => step.status === 'waiting');
+  if (waitingStep) return { state: 'waiting' as const, label: waitingStep.message };
+
+  const activeStep = [...steps].reverse().find((step) => step.status === 'active');
+  const runningExecutionStep = [...commandSteps].reverse().find((step) => step.state === 'running');
+  if (live && runningExecutionStep) {
+    const label = runningExecutionStep.kind === 'tool'
+      ? runningExecutionStep.actionLabel || runningExecutionStep.label
+      : runningExecutionStep.label;
+    return { state: 'running' as const, label };
+  }
+  if (live && activeStep) return { state: 'running' as const, label: activeStep.message };
+  if (live) return { state: 'running' as const, label: '本轮任务仍在运行' };
+  if (runningExecutionStep) return { state: 'uncertain' as const, label: runningExecutionStep.label };
+  return null;
+}
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
-export default function AgentProgressSummary({ steps = [], commandSteps = [], live = false, collapsible = false }: Props) {
+export default function AgentProgressSummary({ steps = [], commandSteps = [], executionPlan, verificationSummary, live = false, collapsible = false }: Props) {
+  // During a live run, show only the current plan step; the settled reply keeps
+  // the complete plan as a collapsed, inspectable receipt.
+  const planCard = executionPlan && !live ? <AgentExecutionPlanCard plan={executionPlan} verificationSummary={verificationSummary} /> : null;
+  const activePlanStep = live ? currentExecutionPlanStep(executionPlan) : undefined;
+  const showActivePlanStep = activePlanStep && !commandSteps.length && !steps.some((step) => step.stage === 'workspace_tool');
+  const activePlanNotice = showActivePlanStep ? (
+    <p className="agent-progress-current" role="status" aria-live="polite">当前步骤：{activePlanStep.label}</p>
+  ) : null;
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
+    const activity = currentExecutionActivity(steps, commandSteps, live);
     const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
     const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
     const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
+    const browserCount = commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'browser').length;
+    const webSearchCount = commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'web_search').length;
+    const otherToolCount = toolCount - browserCount - webSearchCount;
     const imageCount = commandSteps.filter((step) => step.kind === 'image').length;
     const delegationCount = commandSteps.filter((step) => step.kind === 'delegation').length;
+    const workspaceChangeCount = commandSteps.filter((step) => step.kind === 'workspace').length;
     const omittedCount = commandSteps.reduce((count, step) => count + (step.kind === 'omitted' ? step.count : 0), 0);
     const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
     const counts = [
       commandCount ? `${commandCount} 条命令` : '',
       fileCount ? `${fileCount} 次文件操作` : '',
-      toolCount ? `${toolCount} 次工具调用` : '',
+      browserCount ? `浏览器执行 ${browserCount} 步` : '',
+      webSearchCount ? `网页搜索 ${webSearchCount} 次` : '',
+      otherToolCount ? `其他工具 ${otherToolCount} 次` : '',
       imageCount ? `${imageCount} 次图像观察` : '',
       delegationCount ? `${delegationCount} 个子智能体` : '',
+      workspaceChangeCount ? `${workspaceChangeCount} 次工作区核对` : '',
       omittedCount ? `另有 ${omittedCount} 条省略记录` : '',
       workspaceStepCount ? `${workspaceStepCount} 个工作区步骤` : '',
     ].filter(Boolean);
-    return (
-      <details className="agent-progress-summary" open={commandCount > 0 || undefined}>
-        <summary>执行过程 · {counts.join(' · ')}</summary>
-        <AgentCommandSteps steps={commandSteps} live={live} />
-        {commandCount && steps.length && !workspaceStepCount ? (
-          <details className="agent-command-stages">
-            <summary>处理阶段 · {steps.length}</summary>
-            <AgentProgressStepList steps={steps} live={live} />
-          </details>
-        ) : <AgentProgressStepList steps={steps} live={live} />}
-      </details>
-    );
+    const activityLabel = activity
+      ? `${activity.state === 'waiting' ? '等待中' : activity.state === 'uncertain' ? '结果待核对' : '执行中'} · ${activity.label} · `
+      : '';
+    return <>{planCard}{activePlanNotice}<details className="agent-progress-summary">
+      <summary>{activityLabel}执行过程{counts.length ? ` · ${counts.join(' · ')}` : ''}</summary>
+      <AgentCommandSteps steps={commandSteps} live={live} />
+      {commandCount && steps.length && !workspaceStepCount ? (
+        <details className="agent-command-stages">
+          <summary>处理阶段 · {steps.length}</summary>
+          <AgentProgressStepList steps={steps} live={live} />
+        </details>
+      ) : <AgentProgressStepList steps={steps} live={live} />}
+    </details></>;
   }
-  if (!steps.length) return null;
+  if (!steps.length) return <>{planCard}{activePlanNotice}</>;
   return (
-    <details className="agent-progress-summary">
+    <>{planCard}{activePlanNotice}<details className="agent-progress-summary">
       <summary>{collapsible ? `处理过程 · ${steps.length} 个阶段` : `查看生成过程（${steps.length} 个阶段）`}</summary>
       <AgentProgressStepList steps={steps} live={live} />
-    </details>
+    </details></>
   );
 }

@@ -1,6 +1,7 @@
 import sampleManifest from './voice-samples.manifest.json';
 import { CANGYUAN_MINIMAX_VOICES, CANGYUAN_MINIMAX_VOICE_SOURCE } from '@/packages/contracts/cangyuan-minimax-voices';
 import { resolveMiniMaxSystemVoiceId } from '@/packages/contracts/minimax-system-voices';
+import { isMiniMaxAudioSpeechModel } from '@/packages/contracts/audio-synthesis';
 
 type VoiceSampleAudio = {
   url: string;
@@ -63,7 +64,7 @@ const OFFICIAL_MINIMAX_SAMPLES = new Map<string, OfficialVoiceSample>(CANGYUAN_M
 
 export function getSpeechVoiceSample(publicModel: string, voice: string, providerKey: string): SpeechVoiceSample | null {
   if (String(providerKey || '') !== VERIFIED_PROVIDER_KEY) return null;
-  if (/^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(publicModel)) return null;
+  if (isMiniMaxAudioSpeechModel(publicModel)) return null;
   if (MINIMAX_REFERENCE_MODELS.includes(publicModel)) {
     const official = OFFICIAL_MINIMAX_SAMPLES.get(resolveMiniMaxSystemVoiceId(voice, providerKey) || voice);
     if (official) return official;

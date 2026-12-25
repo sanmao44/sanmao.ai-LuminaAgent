@@ -37,6 +37,7 @@ export type CanvasMediaNodeCardProps = {
     sourceUrl?: string,
   ) => void;
   onLocalEdit: () => void;
+  onOpenLayers: () => void;
   onReplaceMedia?: (file: File) => Promise<void>;
   onRename?: (value: string) => void;
   renaming?: boolean;
@@ -58,6 +59,7 @@ export default function CanvasMediaNodeCard({
   maskState,
   onNaturalSize,
   onLocalEdit,
+  onOpenLayers,
   onReplaceMedia,
   onRename,
   renaming,
@@ -237,6 +239,11 @@ export default function CanvasMediaNodeCard({
               >
                 {imageResolution}
               </span>
+            )}
+            {data.kind === "image" && data.layerSet?.layers.length && !mediaUnavailable && (
+              <button type="button" className="canvas-node-layer-button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onOpenLayers(); }}>
+                {data.layerSet.layers.length} 个图层 · 编辑
+              </button>
             )}
             {videoResolution && !mediaUnavailable && (
               <span

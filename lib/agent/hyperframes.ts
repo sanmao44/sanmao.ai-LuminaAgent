@@ -1,4 +1,5 @@
 import { browserExecutable } from './browser-executable';
+import { ensureHyperframesBrowser } from './hyperframes-browser';
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -81,8 +82,26 @@ export const runHyperframes: HyperframesPort = async (input, options) => {
   let programs;
   try { programs = localPrograms(); } catch { programs = null; }
   if (!programs) return { ok: false, error: '本机 HyperFrames 或 FFmpeg / FFprobe 依赖不完整。请用 SANMAO 启动器修复依赖后重试。' };
-  const browser = browserExecutable();
-  if (!browser) return { ok: false, error: '未找到可用的渲染浏览器。请在平台目录运行 npx --no-install hyperframes browser ensure，或检查 HYPERFRAMES_BROWSER_PATH 后重试。' };
+  let browser = browserExecutable();
+  if (!browser) {
+    const startedAt = Date.now();
+    const setupStep = (state: AgentCommandStep['state'], error?: string) => options.onStep({
+      id: `${options.callId}:browser-setup`, label: '准备渲染浏览器', executable: 'hyperframes',
+      args: ['browser', 'ensure'], directory: process.cwd(), state,
+      exitCode: state === 'succeeded' ? 0 : state === 'failed' ? 1 : null,
+      durationMs: Date.now() - startedAt, stdout: '', stderr: '', outputTruncated: false, started: true,
+      ...(error ? { error } : {}),
+    });
+    setupStep('running');
+    try {
+      browser = await ensureHyperframesBrowser({ signal: options.signal, onProgress: () => setupStep('running') });
+      setupStep('succeeded');
+    } catch {
+      options.signal?.throwIfAborted();
+      setupStep('failed', '渲染浏览器自动准备失败。');
+      return { ok: false, error: '渲染浏览器自动准备失败，请检查平台依赖后重试。' };
+    }
+  }
   let work: string | undefined;
   let cleanupConfirmed = true;
   const files: AgentCommandFile[] = [];

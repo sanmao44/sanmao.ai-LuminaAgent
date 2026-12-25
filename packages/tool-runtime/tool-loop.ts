@@ -4,7 +4,7 @@
  */
 export const TOOL_LOOP_DEFAULT_MAX_STEPS = 40;
 export const TOOL_LOOP_DEFAULT_MAX_CALLS = 60;
-export const TOOL_LOOP_DEFAULT_DEADLINE_MS = 600_000;
+export const TOOL_LOOP_DEFAULT_DEADLINE_MS = 7 * 24 * 60 * 60_000;
 export const TOOL_LOOP_MCP_REPEAT_LIMIT = 3;
 
 export function mcpCallSignature(serverId: unknown, toolName: unknown, args: unknown) {
@@ -40,8 +40,8 @@ export type RunToolLoopOptions = {
   orderCalls?: (calls: ToolLoopCall[]) => ToolLoopCall[];
   shouldContinue?: (context: { step: number; toolCallCount: number; elapsedMs: number }) => boolean;
   finalText?: (reply: ToolLoopReply | null) => string;
-  continueOnEmpty?: (context: { step: number; reply: ToolLoopReply | null; messages: ToolLoopMessage[] }) => string | false;
-  continueOnText?: (context: { step: number; reply: ToolLoopReply | null; text: string; messages: ToolLoopMessage[] }) => string | false;
+  continueOnEmpty?: (context: { step: number; reply: ToolLoopReply | null; messages: ToolLoopMessage[] }) => string | false | Promise<string | false>;
+  continueOnText?: (context: { step: number; reply: ToolLoopReply | null; text: string; messages: ToolLoopMessage[] }) => string | false | Promise<string | false>;
   maxSteps?: number;
   maxCalls?: number;
   deadlineMs?: number;
@@ -84,8 +84,8 @@ export async function runToolLoop(options: RunToolLoopOptions): Promise<ToolLoop
     if (!calls.length) {
       const candidate = finalText(reply);
       const continuation = candidate
-        ? options.continueOnText?.({ step, reply, text: candidate, messages: options.messages })
-        : options.continueOnEmpty?.({ step, reply, messages: options.messages });
+        ? await options.continueOnText?.({ step, reply, text: candidate, messages: options.messages })
+        : await options.continueOnEmpty?.({ step, reply, messages: options.messages });
       if (continuation) {
         const canContinue = step + 1 < maxSteps && toolCallCount < maxCalls && now() < deadline;
         trace.push({ step, calls: [], durationMs: now() - stepStartedAt, continued: canContinue });

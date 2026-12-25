@@ -17,13 +17,14 @@ export type ToolPermissions =
   | 'fs:write'
   /** 会改动本机以外的数据（MCP 远程工具、以后的插件）。 */
   | 'external:write'
-  | 'process';
+  | 'process'
+  | 'agent:plan';
 
 /** 工具来源：native 内置、mcp 远程服务、plugin 插件清单。 */
 export type ToolSource = 'native' | 'mcp' | 'plugin';
 
 /** 能力标签：供 Agent 侧做行为分支，不参与下发判断。 */
-export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command';
+export type ToolTag = 'artifact' | 'archive' | 'image' | 'file' | 'project-filesystem' | 'video' | 'web' | 'skill' | 'tabbit' | 'mcp' | 'mcp-admin' | 'canvas' | 'command' | 'plan';
 
 /**
  * 工具风险等级，口径按任务书 §9：
@@ -60,6 +61,14 @@ export type ToolGatingContext = {
   commandExecution?: boolean;
   /** 当前有已授权的项目工作区，可按需选择逐次审批的终端工具。 */
   projectTerminalExecution?: boolean;
+  /** 只有存在稳定 AgentRun 标识时，才可创建或恢复 Run 绑定的隔离工作区。 */
+  projectWorktreeExecution?: boolean;
+  /** 本轮允许读取或搜索已选项目中的源码。 */
+  projectFilesystemRead?: boolean;
+  /** 本轮允许在已选且可写项目中创建或编辑源码。 */
+  projectFilesystemWrite?: boolean;
+  /** A multi-step AgentRun may revise its uncompleted execution plan. */
+  agentPlanUpdate?: boolean;
   /** The current request explicitly asks to download a public video URL. */
   videoDownload?: boolean;
   /** 本轮明确要求盘点已授权的本地素材目录。 */
@@ -115,6 +124,11 @@ export const TOOL_GATE = {
   command: (context: ToolGatingContext) => Boolean(context.commandExecution),
   /** 有选中项目时才下发；执行本身仍逐次审批。 */
   projectTerminal: (context: ToolGatingContext) => Boolean(context.projectTerminalExecution),
+  /** 隔离工作区必须同时绑定到持久化 AgentRun。 */
+  projectWorktree: (context: ToolGatingContext) => Boolean(context.projectWorktreeExecution),
+  projectFilesystemRead: (context: ToolGatingContext) => Boolean(context.projectFilesystemRead),
+  projectFilesystemWrite: (context: ToolGatingContext) => Boolean(context.projectFilesystemWrite),
+  planUpdate: (context: ToolGatingContext) => Boolean(context.agentPlanUpdate),
   video: (context: ToolGatingContext) => Boolean(context.videoDownload),
 } satisfies Record<string, (context: ToolGatingContext) => boolean>;
 

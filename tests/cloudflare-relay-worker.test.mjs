@@ -319,14 +319,14 @@ test('enforces the streaming video limit without relying on Content-Length', asy
   assert.equal(database.objects.size, 0);
 });
 
-test('rejects raw audio over the 25 MiB relay limit before reading it', async () => {
+test('rejects raw audio over the 50 MiB relay limit before reading it', async () => {
   const { env, database } = makeEnvironment();
   const response = await worker.fetch(new Request('https://relay.example.workers.dev/api/relay/media', {
     method: 'POST',
     headers: {
       'cf-connecting-ip': '192.0.2.10',
       'content-type': 'audio/mpeg',
-      'content-length': String(25 * 1024 * 1024 + 1),
+      'content-length': String(50 * 1024 * 1024 + 1),
     },
     body: MP3_HEADER,
   }), env);
@@ -387,9 +387,9 @@ test('enforces the shared relay per-IP rate limit', async () => {
   assert.equal(database.objects.size, 0);
 });
 
-test('rejects oversized multipart bodies beyond the image upload limit even when content length is absent', async () => {
+test('rejects multipart request bodies beyond the total request limit when content length is absent', async () => {
   const { env, database } = makeEnvironment();
-  const body = new Uint8Array(30 * 1024 * 1024 + 128 * 1024 + 1);
+  const body = new Uint8Array(50 * 1024 * 1024 + 128 * 1024 + 1);
   const request = new Request('https://relay.example.workers.dev/api/relay/media', {
     method: 'POST',
     headers: {

@@ -1,6 +1,7 @@
 "use client";
 
 import WorkspaceIcon from "@/components/WorkspaceIcon";
+import RuntimeNetworkModeControl from "@/components/RuntimeNetworkModeControl";
 import { useEffect, type ReactNode, type RefObject } from "react";
 import type { CanvasConnectionStyle } from "@/lib/canvas/types";
 import SelectMenu from "@/components/SelectMenu";
@@ -111,6 +112,7 @@ export function CanvasPanelShell({ title, subtitle, onClose, children, className
 
 export function CanvasSettingsPanel({ theme, connectionStyle, edgesVisible, depthQuality, autoCheckpointIntervalMinutes, onTheme, onConnectionStyleChange, onEdgesVisibleChange, onDepthQualityChange, onAutoCheckpointIntervalMinutesChange, onExportWorkflow, onExportProjectPackage, onImportWorkflow, onClose }: { theme: CanvasTheme; connectionStyle: ConnectionStyle; edgesVisible: boolean; depthQuality: DepthQuality; autoCheckpointIntervalMinutes: AutoProjectCheckpointIntervalMinutes; onTheme: () => void; onConnectionStyleChange: (value: ConnectionStyle) => void; onEdgesVisibleChange: (value: boolean) => void; onDepthQualityChange: (value: DepthQuality) => void; onAutoCheckpointIntervalMinutesChange: (value: AutoProjectCheckpointIntervalMinutes) => void; onExportWorkflow: () => void; onExportProjectPackage: () => void; onImportWorkflow: () => void; onClose: () => void }) {
   return <CanvasPanelShell title="画布设置" subtitle="只保留画布与应用配置" onClose={onClose} className="canvas-settings-panel">
+    <RuntimeNetworkModeControl compact />
     <section className="canvas-setting-section"><b>界面主题</b><button type="button" onClick={onTheme}><WorkspaceIcon name={theme === "light" ? "moon" : "sun"} size={15} /> {theme === "light" ? "切换深色" : "切换浅色"}</button></section>
     <section className="canvas-setting-section"><b>连线样式</b><SelectMenu value={connectionStyle} portalZIndex={CANVAS_Z_INDEX.modalPopover} onChange={onConnectionStyleChange} ariaLabel="连线样式" options={CONNECTION_STYLE_OPTIONS.map((item) => ({ value: item.value, label: item.label, icon: <ConnectionOptionIcon value={item.value} /> }))} /></section>
     <section className="canvas-setting-section"><b>节点线条</b><button type="button" className={edgesVisible ? "active" : ""} aria-pressed={edgesVisible} onClick={() => onEdgesVisibleChange(!edgesVisible)}>{edgesVisible ? "显示全部" : "隐藏（选中时显示关系）"}</button></section>

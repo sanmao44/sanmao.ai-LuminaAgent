@@ -1,4 +1,5 @@
 import type { AgentCommandStep } from '../contracts/local-command';
+import type { AgentProjectDependencyRuntime, AgentProjectFailureKind, AgentProjectRepairTarget } from '../contracts/project-terminal';
 import { projectObservation } from './project-observation';
 
 const CONTROL_SGR = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -18,9 +19,82 @@ const TERMINAL_FAILURES = [
   ['runtime_exception', /^(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|URIError):/mu],
 ] as const;
 
-const TYPESCRIPT_DIAGNOSTIC = /^.+?\.(?:[cm]?[jt]sx?)\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
+const TYPESCRIPT_DIAGNOSTIC = /^(.+?\.(?:[cm]?[jt]sx?))\((\d+),(\d+)\): error (TS\d{3,5}): (.{1,500})$/u;
 const NPM_ERROR_CODE = /^npm error code ([A-Z0-9_]{2,64})$/iu;
 const MAX_FAILURE_DETAILS = 12;
+
+function typeScriptRepairTargets(output: string, directory?: string): AgentProjectRepairTarget[] {
+  const root = (directory || '').replace(/\\/gu, '/').replace(/\/+$/u, '');
+  const windowsRoot = /^[A-Za-z]:\//u.test(root) || root.startsWith('//');
+  const targets: AgentProjectRepairTarget[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of output.replace(/\r\n?/gu, '\n').split('\n')) {
+    const match = TYPESCRIPT_DIAGNOSTIC.exec(rawLine.trim());
+    if (!match) continue;
+    const file = match[1].replace(/\\/gu, '/');
+    const absolute = file.startsWith('/') || /^[A-Za-z]:\//u.test(file);
+    let relative = file;
+    if (absolute) {
+      const prefix = `${root}/`;
+      const matchesRoot = windowsRoot
+        ? file.toLowerCase().startsWith(prefix.toLowerCase())
+        : file.startsWith(prefix);
+      if (!root || !matchesRoot) continue;
+      relative = file.slice(prefix.length);
+    }
+    const segments = relative.split('/').filter((segment) => segment && segment !== '.');
+    if (!segments.length || segments.includes('..') || segments.some((segment) => segment.includes(':'))) continue;
+    const line = Number(match[2]);
+    const column = Number(match[3]);
+    if (!Number.isSafeInteger(line) || line < 1 || line > 1_000_000
+      || !Number.isSafeInteger(column) || column < 1 || column > 1_000_000) continue;
+    const path = segments.join('/');
+    const key = `${path}:${line}:${column}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ path, line, column });
+    if (targets.length >= 4) break;
+  }
+  return targets;
+}
+
+function projectFailureClassification(
+  command: string | undefined,
+  output: string,
+  categories: string[],
+  directory?: string,
+): { failureKind?: AgentProjectFailureKind; dependencyRuntime?: AgentProjectDependencyRuntime; missingCommand?: string; repairTargets?: AgentProjectRepairTarget[] } {
+  const missingCommandMatch = /(?:^|\n)\s*(?:[A-Za-z0-9_-]+:\s+\d+:\s*)?([A-Za-z0-9][A-Za-z0-9._-]{0,79}):\s*(?:not found|command not found)\b/iu.exec(output)
+    || /(?:The term\s+|^\s*)(?:'|")?([A-Za-z0-9][A-Za-z0-9._-]{0,79})(?:'|")?\s+is not recognized as (?:the name of )?(?:a cmdlet|an internal or external command)/imu.exec(output);
+  const missingCommand = missingCommandMatch?.[1];
+  if (categories.includes('missing_command') || missingCommand) {
+    return { failureKind: 'missing_executable', ...(missingCommand ? { missingCommand } : {}) };
+  }
+  const hasTypeScriptError = output.replace(/\r\n?/gu, '\n').split('\n')
+    .some((line) => TYPESCRIPT_DIAGNOSTIC.test(line.trim()));
+  if (hasTypeScriptError) {
+    const repairTargets = typeScriptRepairTargets(output, directory);
+    return { failureKind: 'type_error', ...(repairTargets.length ? { repairTargets } : {}) };
+  }
+  const token = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/u.exec(command || '');
+  const executable = (token?.[1] || token?.[2] || token?.[3] || '').split(/[\\/]/u).at(-1)?.toLowerCase().replace(/\.(?:cmd|exe|bat)$/u, '') || '';
+  const runtime: AgentProjectDependencyRuntime | undefined = /^(?:python(?:3(?:\.\d{1,2})?)?|py)$/u.test(executable) ? 'python'
+    : /^(?:node|npm|npx|pnpm|yarn)$/u.test(executable) ? 'node'
+      : executable === 'go' ? 'go'
+        : executable === 'cargo' ? 'cargo'
+          : executable === 'dotnet' ? 'dotnet' : undefined;
+  if (!runtime) return {};
+  const missingDependency = runtime === 'python'
+    ? /(?:ModuleNotFoundError|ImportError)\s*:\s*No module named\b/iu.test(output)
+    : runtime === 'node'
+      ? /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b|Cannot find (?:package|module)\b/iu.test(output)
+      : runtime === 'go'
+        ? /no required module provides package|missing go\.sum entry/iu.test(output)
+        : runtime === 'cargo'
+          ? /no matching package named\s+[`'"].+?[`'"].*found|failed to download (?:from|crate)/iu.test(output)
+          : /\b(?:NETSDK1004|NU1101|NU1102)\b/iu.test(output);
+  return missingDependency ? { failureKind: 'missing_dependency', dependencyRuntime: runtime } : {};
+}
 
 function safeDiagnosticMessage(value: string) {
   if (PRIVATE_LINE.test(value) || TOKEN.test(value)) return '';
@@ -53,9 +127,9 @@ function failureDetails(output: string) {
     if (!line) continue;
     const typescript = TYPESCRIPT_DIAGNOSTIC.exec(line);
     if (typescript) {
-      const message = safeDiagnosticMessage(typescript[4]);
+      const message = safeDiagnosticMessage(typescript[5]);
       if (!message) continue;
-      add('TypeScript ' + typescript[3] + '（第 ' + typescript[1] + ' 行，第 ' + typescript[2] + ' 列）：' + message);
+      add('TypeScript ' + typescript[4] + '（第 ' + typescript[2] + ' 行，第 ' + typescript[3] + ' 列）：' + message);
     }
     const npmCode = NPM_ERROR_CODE.exec(line);
     if (npmCode) add('包管理器错误码：' + npmCode[1]);
@@ -86,12 +160,14 @@ function failureDetails(output: string) {
 }
 
 /** Return only structured, redacted diagnostics to the model; full output stays in local command receipts. */
-export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode'> & { command?: string }, probe?: string) {
+export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdout' | 'stderr' | 'outputTruncated' | 'exitCode' | 'directory'> & { command?: string }, probe?: string) {
   const observation = projectObservation(result, probe);
   const output = result.stdout + '\n' + result.stderr;
   const categories = TERMINAL_FAILURES.filter(([, pattern]) => pattern.test(output)).map(([code]) => code);
   const typeScriptCodes = [...new Set(output.match(/\bTS\d{3,5}(?=:|$)/gm) || [])].slice(0, 12);
   const details = result.exitCode !== 0 ? failureDetails(output) : [];
+  const classification = result.exitCode !== null && result.exitCode !== 0
+    ? projectFailureClassification(result.command, output, categories, result.directory) : {};
   if (categories.includes('execution_policy_blocked')) {
     details.unshift('PowerShell 执行策略阻止了 .ps1 入口；改用同一工具的 .cmd/.exe 入口（如 npm.cmd），不要修改系统执行策略。');
   }
@@ -102,5 +178,6 @@ export function projectTerminalDiagnostics(result: Pick<AgentCommandStep, 'stdou
     categories,
     typeScriptCodes,
     failureDetails: details.slice(0, MAX_FAILURE_DETAILS),
+    ...classification,
   };
 }

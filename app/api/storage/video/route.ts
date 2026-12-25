@@ -13,8 +13,8 @@ function contentType(file: string) {
 
 export async function GET(request: Request) {
   if (!isTrustedAppRequest(request)) return new Response('Unauthorized', { status: 401 });
-  // 后台把历史运行目录里的素材并入固定媒体库，不阻塞本次读取。
-  void ensureMediaLibrary();
+  // 等历史素材并入完成，避免把迁移中的临时缺口误报为素材丢失。
+  await ensureMediaLibrary();
   const name = new URL(request.url).searchParams.get('name') || '';
   const state = await getPublicState();
   const file = resolveStoredVideoFileWithFallback(state.settings.videoStoragePath || '', name);

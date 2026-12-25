@@ -215,7 +215,8 @@ try {
   Write-UpdateLog "开始应用 SANMAO.AI $Version，目标目录：$TargetPath"
   Write-UpdateProgress 'starting' '正在替换程序文件并准备重启…' 98
   New-Item -ItemType Directory -Force -Path $extractPath | Out-Null
-  Expand-Archive -LiteralPath $ArchivePath -DestinationPath $extractPath -Force
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $extractPath)
   Write-UpdateLog '更新包已解压'
 
   $packageRoot = $extractPath

@@ -27,22 +27,23 @@ test('Windows relay retry delay backs off and caps after repeated provisioning f
   assert.deepEqual(output.trim().split(/\s+/), ['0', '30', '60', '120', '240', '300', '300', '300']);
 });
 
-test('macOS and Linux relay policy enables standby only when needed and no custom relay is set', {
+test('macOS and Linux relay policy keeps a tunnel standby behind a shared relay', {
   skip: process.platform === 'win32',
 }, () => {
   const helper = fileURLToPath(new URL('../scripts/free-relay-common.sh', import.meta.url));
   const script = [
     '. "$SANMAO_RELAY_TEST_HELPER"',
-    'free_relay_should_start 1 "" && echo default-standby',
-    'free_relay_should_start 1 "https://custom.example" || echo custom-preserved',
-    'free_relay_should_start 0 "" || echo not-required',
+    'free_relay_should_start 1 "" 0 && echo default-standby',
+    'free_relay_should_start 1 "" 1 && echo shared-standby',
+    'free_relay_should_start 1 "https://custom.example" 0 || echo custom-preserved',
+    'free_relay_should_start 0 "" 0 || echo not-required',
   ].join('\n');
   const output = execFileSync('/bin/sh', ['-c', script], {
     encoding: 'utf8',
     timeout: 15_000,
     env: { ...process.env, SANMAO_RELAY_TEST_HELPER: helper },
   });
-  assert.deepEqual(output.trim().split(/\s+/), ['default-standby', 'custom-preserved', 'not-required']);
+  assert.deepEqual(output.trim().split(/\s+/), ['default-standby', 'shared-standby', 'custom-preserved', 'not-required']);
 });
 
 test('macOS and Linux launchers generate a private token while preserving an explicit token', {
@@ -149,7 +150,7 @@ test('Windows launcher generates a private token while preserving an explicit to
   assert.match(output, /PASS/);
 });
 
-test('Windows launcher clears a stale quick-tunnel URL before enabling automatic failover', {
+test('Windows launcher clears stale tunnels and keeps a standby behind the configured shared relay', {
   skip: process.platform !== 'win32',
 }, () => {
   const script = [
@@ -160,7 +161,7 @@ test('Windows launcher clears a stale quick-tunnel URL before enabling automatic
     "if ($env:SANMAO_MEDIA_RELAY_URL) { throw 'stale quick-tunnel URL was retained' }",
     '$explicit = -not [string]::IsNullOrWhiteSpace([string]$env:SANMAO_MEDIA_RELAY_URL)',
     '$requested = Test-SanmaoFreeRelayRequested -MediaRelayRequired $true -SharedMediaRelayConfigured $true -ExplicitMediaRelayConfigured $explicit',
-    "if (-not $requested) { throw 'automatic failover standby was not requested' }",
+    "if (-not $requested) { throw 'temporary tunnel should stay ready behind the shared relay' }",
     "Write-Output 'PASS'",
   ].join('\n');
   const output = execFileSync('powershell.exe', [
@@ -174,7 +175,7 @@ test('Windows launcher clears a stale quick-tunnel URL before enabling automatic
   assert.match(output, /PASS/);
 });
 
-test('Windows relay failover keeps a free standby for shared media relays', {
+test('Windows relay policy starts a tunnel standby behind a shared relay unless a custom relay is set', {
   skip: process.platform !== 'win32',
 }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-preference-'));

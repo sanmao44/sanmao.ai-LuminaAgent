@@ -63,7 +63,7 @@ function validateInput(input: CangyuanMediaUploadInput) {
     const extension = input.fileName.toLowerCase().split('.').at(-1) || '';
     const audioMimeByExtension: Readonly<Record<string, string>> = {
       mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
-      flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4',
+      flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4', mp4: 'audio/mp4',
     };
     mimeType = audioMimeByExtension[extension] || mimeType;
   }
@@ -79,7 +79,7 @@ function validateInput(input: CangyuanMediaUploadInput) {
     throw new CangyuanMediaUploadInputError(input.kind === 'image'
       ? '图片仅支持 JPG、PNG、WebP 或 GIF。'
       : input.kind === 'audio'
-        ? '音频仅支持 MP3、WAV、OGG、FLAC、AAC 或 M4A。'
+    ? '音频仅支持 MP3、WAV、OGG、FLAC、AAC、M4A 或 MP4。'
         : '视频仅支持 MP4、MOV 或 WebM。');
   }
   if (input.kind === 'image' && !hasImageSignature(input.bytes, mimeType)) {

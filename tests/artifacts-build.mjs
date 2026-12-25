@@ -8,6 +8,7 @@ const MODULES = [
   'packages/contracts/artifact',
   'lib/data-paths',
   'lib/media-paths',
+  'lib/media-file-storage',
   'lib/svg-image',
   'lib/image-storage',
   'lib/artifacts/limits',

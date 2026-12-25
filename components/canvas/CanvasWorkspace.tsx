@@ -115,6 +115,7 @@ import {
   canvasInlineImageUrls,
   canvasMediaUrlsToArchive,
   replaceCanvasMediaUrls,
+  canvasImageTaskOutputImages,
   canvasImageTaskOutputUrls,
   canvasVideoTaskOutputUrl,
   getCanvasAgentGeneration,
@@ -123,7 +124,6 @@ import {
   isCanvasImageWaitStopped,
   generateCanvasAgent,
   generateCanvasImage,
-  previewCanvasImageIntent,
   stopCanvasVideoTaskTracking,
   retryCanvasVideoTask,
   retryFailedCanvasVideoTask,
@@ -165,7 +165,7 @@ import {
   parseCanvasProjectPackage,
   restoreCanvasProjectPackageImages,
 } from "@/lib/canvas/project-package";
-import { emitWorkspaceChange, registerWorkspaceDraft } from "@/lib/workspace-events";
+import { emitWorkspaceChange, registerWorkspaceDraft, withWorkspaceRestoreSuppressed } from "@/lib/workspace-events";
 import { canvasSourceColorKey } from "@/lib/canvas/appearance";
 import { formatCanvasAudioDuration, formatCanvasVideoDuration } from "@/lib/canvas/media";
 import { downloadCanvasShareImage } from "@/lib/canvas/share";
@@ -326,6 +326,7 @@ import CanvasGroupLayer from "@/components/canvas/CanvasGroupLayer";
 import CanvasGroupColorPopover from "@/components/canvas/CanvasGroupColorPopover";
 import CanvasGroupLabelLayer from "@/components/canvas/CanvasGroupLabelLayer";
 import MediaViewer from "@/components/MediaViewer";
+import ImageLayerWorkbench from "@/components/ImageLayerWorkbench";
 import LocalEditEditor from "@/components/MaskEditor";
 import CanvasImageEditorWorkbench, {
   type CanvasImageEditorSaveRequest,
@@ -419,7 +420,12 @@ import {
   type CanvasImageGridCompositeOptions,
   type ImageSize,
 } from "@/lib/canvas/image-operations";
-import { canvasOutpaintAspect, canvasOutpaintSourceRect, createCanvasOutpaintFinalizer } from "@/lib/canvas/outpaint-result";
+import {
+  canvasOutpaintAspect,
+  canvasOutpaintSourceRect,
+  createCanvasOutpaintFinalizer,
+} from "@/lib/canvas/outpaint-result";
+import { canvasOutpaintPrompt } from "@/lib/canvas/outpaint-prompt";
 import {
   canvasMaskStateFromParams,
   normalizeCanvasMaskState,
@@ -554,7 +560,6 @@ import {
   canvasImageRequestOperation,
   prepareCanvasImageReferenceRequest,
   resolveCanvasImageIntentForSubmit,
-  type CanvasImageIntentSubmission,
 } from "@/lib/canvas/image-reference-request";
 import ReferenceMentionEditor from "@/components/ReferenceMentionEditor";
 import { readWorkspaceContext, updateWorkspaceContext, type WorkspaceContext } from "@/lib/workspace-context";
@@ -793,26 +798,6 @@ function isCanvasBackgroundTaskError(error: unknown) {
   return /Agent 请求超时|Agent 流式响应不完整|请求已中断|请求已取消|连接中断|后台处理中|fetch failed|failed to fetch|network(?: error)?|timeout|timed out/i.test(message);
 }
 
-function canvasImageIntentSummary(
-  decision: CanvasImageIntentSubmission,
-  references: readonly { name: string }[],
-) {
-  const operationLabel = decision.operation === "edit"
-    ? "改图"
-    : decision.operation === "reference-generate"
-      ? "参考图生成"
-      : "生图";
-  const decisionLabel = decision.intentPreview?.classifierStatus === "used"
-    ? `JEV 判定为${operationLabel}`
-    : `自动判断不确定，按${operationLabel}处理`;
-  const names = references.slice(0, 3).map((reference) => reference.name || "未命名参考图");
-  const remaining = references.length - names.length;
-  const referenceSummary = names.length
-    ? `：${names.join("、")}${remaining > 0 ? ` 等 ${references.length} 张` : ""}`
-    : "";
-  return `${decisionLabel}，将使用 ${references.length} 张图片参考${referenceSummary}。`;
-}
-
 export default function SuperCanvas() {
   const router = useRouter();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -847,6 +832,7 @@ export default function SuperCanvas() {
     [],
   );
   const saveTimerRef = useRef<number | null>(null);
+  const pausedCanvasSaveDocumentRef = useRef<CanvasDocument | null>(null);
   const autoCheckpointTimerRef = useRef<number | null>(null);
   const autoCheckpointQueueRef = useRef<Map<string, { projectId: string; canvasId: string; triggerIds: Set<string> }>>(new Map());
   const autoCheckpointFlushRef = useRef<() => void | Promise<void>>(() => {});
@@ -1053,6 +1039,7 @@ export default function SuperCanvas() {
     compare: boolean;
   } | null>(null);
   const [lightboxReturnPanel, setLightboxReturnPanel] = useState<"activity" | null>(null);
+  const [layerWorkbenchNodeId, setLayerWorkbenchNodeId] = useState<string | null>(null);
   const activityPanelScrollTopRef = useRef<number | null>(null);
   /* Agent 面板里还没落画布的图也要能看大图：复用同一个媒体预览器。 */
   const [agentDockPreview, setAgentDockPreview] = useState<{
@@ -1187,6 +1174,12 @@ export default function SuperCanvas() {
     },
     [closeCanvasOverlayConflicts],
   );
+  const openCanvasLayerWorkbench = useCallback((nodeId: string) => {
+    const node = nodeById(canvasCoreRef.current.document(), nodeId);
+    if (!node?.data.layerSet?.layers.length) return;
+    setLightbox(null);
+    setLayerWorkbenchNodeId(nodeId);
+  }, []);
   const openCanvasTextViewer = useCallback(
     (nodeId: string) => {
       closeCanvasOverlayConflicts();
@@ -2183,11 +2176,22 @@ export default function SuperCanvas() {
   }, [notify, ready]);
 
   const persistCurrentCanvas = useCallback(async () => {
-    const result = await canvasProjectSessionRef.current.saveRecoveringConflict(canvasCoreRef.current.document());
+    const session = canvasProjectSessionRef.current;
+    const result = await session.saveRecoveringConflict(canvasCoreRef.current.document());
     if (result.saved) {
       if (result.rebased) canvasCoreRef.current.sync(result.document);
+      pausedCanvasSaveDocumentRef.current = null;
       setSaveError(false);
       workspaceDraftRef.current?.markSaved();
+    } else if (result.reason === "conflict") {
+      const hasPendingDraft = session.hasUnsavedChanges(result.pendingDocument);
+      withWorkspaceRestoreSuppressed(() => {
+        canvasCoreRef.current.sync(result.document);
+        canvasCoreRef.current.sync(result.pendingDocument);
+      });
+      pausedCanvasSaveDocumentRef.current = hasPendingDraft ? result.pendingDocument : null;
+      if (hasPendingDraft) workspaceDraftRef.current?.markDirty();
+      setSaveError(true);
     }
     return result.saved;
   }, []);
@@ -2439,7 +2443,8 @@ export default function SuperCanvas() {
           }
           continue;
         }
-        let urls = canvasImageTaskOutputUrls(log);
+        const outputImages = canvasImageTaskOutputImages(log);
+        let urls = outputImages.map((image) => image.url);
         try {
           urls = await finalizeOutpaintUrls(readDocument(), currentNode, urls);
         } catch (error) {
@@ -2461,6 +2466,7 @@ export default function SuperCanvas() {
         const status = urls.length ? "success" : stale ? "stalled" : canvasGenerationLogRecoveryStatus(log);
         updateDoc((value) => recoverCanvasTask(value, {
           nodeId: node.id, taskId, status, urls,
+          imageLayerSets: outputImages.map((image) => image.layerSet || null),
           error: String(stale ? "超过 15 分钟未收到完成回执；服务商可能仍在处理" : log.error || "图片生成失败"),
           imageParams: readSharedCreationSettings("image", runtime),
         }));
@@ -2587,6 +2593,8 @@ export default function SuperCanvas() {
 
   useEffect(() => {
     if (!ready || !activeProjectId) return;
+    if (pausedCanvasSaveDocumentRef.current === document) return;
+    pausedCanvasSaveDocumentRef.current = null;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     setSaving(true);
     setSaveError(false);
@@ -4139,12 +4147,16 @@ export default function SuperCanvas() {
         Boolean(event.target.closest(".media-viewer-stage"));
       if (overMediaViewer || event.ctrlKey || event.metaKey) return;
       if (isCanvasWheelIsolatedTargetWithOptions(event.target, true)) return;
-      handleCanvasTrackpadPanWheel(event, (deltaX, deltaY) => {
-        updateDoc((value) => ({
-          ...value,
-          camera: panCanvasCameraByWheel(value.camera, deltaX, deltaY),
-        }));
-      });
+      handleCanvasTrackpadPanWheel(
+        event,
+        (deltaX, deltaY) => {
+          updateDoc((value) => ({
+            ...value,
+            camera: panCanvasCameraByWheel(value.camera, deltaX, deltaY),
+          }));
+        },
+        (clientX, clientY, factor) => zoomAt(clientX, clientY, factor),
+      );
     };
     stage.addEventListener("wheel", handlePanWheel, {
       capture: true,
@@ -6205,12 +6217,10 @@ export default function SuperCanvas() {
                 requestMode: imageRequest?.ok
                   ? imageRequest.imageOperation
                   : canvasImageRequestOperation(imageParams),
-                prompt,
                 imageReferenceCount: imageReferences.length,
                 hasMask: Boolean(imageParams.mask),
                 modelId: imageParams.model,
                 models: runtime?.models,
-                preview: previewCanvasImageIntent,
               });
               const taskId = uid("image-task");
               updateDoc((value) => {
@@ -6233,7 +6243,6 @@ export default function SuperCanvas() {
               const result = await runTrackedCanvasImageRequest({
                 ...imageRequestPayload,
                 imageOperation: intent.operation,
-                ...(intent.intentPreview ? { intentPreview: intent.intentPreview } : {}),
               });
               if (!result.images?.length)
                 throw new Error("服务端没有返回图片结果。");
@@ -6248,6 +6257,7 @@ export default function SuperCanvas() {
                     taskId,
                     prompt,
                     params: clone(imageParams),
+                    ...(image.layerSet ? { layerSet: image.layerSet } : {}),
                     operation: result.operation ?? (
                       result.mode === "generate-fallback"
                         ? "generate"
@@ -6789,10 +6799,14 @@ export default function SuperCanvas() {
     const isOutpaintSource = source?.data.imageOperation?.operation === "outpaint" && !source.data.mask?.url;
     let outpaintSourceRect: ReturnType<typeof canvasOutpaintSourceRect> = null;
     if (isOutpaintSource) {
+      const imageOperation = source?.data.imageOperation;
+      if (!imageOperation || imageOperation.operation !== "outpaint") {
+        return notify("扩图源操作信息缺失，已停止生成以保护原图。", "error");
+      }
       try {
-        outpaintSourceRect = canvasOutpaintSourceRect(source.data.imageOperation);
+        outpaintSourceRect = canvasOutpaintSourceRect(imageOperation);
       } catch (error) {
-        return notify(error instanceof Error ? error.message : "扩图原图区域信息无效，已停止生成。", "error");
+        return notify(error instanceof Error ? error.message : "扩图原图区域校验失败，已停止生成。", "error");
       }
       if (!outpaintSourceRect) return notify("扩图原图区域信息缺失，已停止生成以保护原图。", "error");
     }
@@ -6836,9 +6850,7 @@ export default function SuperCanvas() {
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
-    const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n只填充扩展画布的新增区域，沿边界连续延展场景、纹理、结构、透视与光线；保持原图主体不变，边缘自然融合，不留硬边或接缝。`
-      : prompt;
+    const generationPrompt = isOutpaintSource ? canvasOutpaintPrompt(prompt) : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
     }
@@ -7007,19 +7019,15 @@ export default function SuperCanvas() {
     let imageIntent: Awaited<ReturnType<typeof resolveCanvasImageIntentForSubmit>>;
     try {
       imageIntent = await resolveCanvasImageIntentForSubmit({
-        requestMode: imageReferenceRequest.imageOperation,
-        prompt: generationPrompt,
+        requestMode: isOutpaintSource ? "reference-generate" : imageReferenceRequest.imageOperation,
         imageReferenceCount: apiReferences.length,
         hasMask: Boolean(params.mask),
         modelId: params.model,
         models: runtime?.models,
-        preview: previewCanvasImageIntent,
       });
     } catch (error) {
       return notify(error instanceof Error ? error.message : "图片操作预检失败，请检查模型和参考素材。", "error");
     }
-    if (imageIntent.intentPreview) notify(canvasImageIntentSummary(imageIntent, apiReferences));
-
     let actualImageOperation = imageIntent.operation;
     const createOutput = (
       url: string,
@@ -7027,14 +7035,20 @@ export default function SuperCanvas() {
       position: Point,
       status: "running" | "completed" | "failed",
       durationMs?: number,
+      layerSet?: CanvasNode["data"]["layerSet"],
     ) => ({
       ...createMedia("image", url, name, position, {
         role: source ? "图片续生成结果" : "恢复任务生成结果",
         model: params.model,
+        ...(layerSet ? { layerSet } : {}),
         ...(params.mask && source ? { maskApplied: true, maskSourceNodeId: source.id } : {}),
         ...(isOutpaintSource && source?.data.imageOperation
           ? {
-              imageOperation: { ...source.data.imageOperation, sourceCanvasUrl: String(source.data.url) },
+              imageOperation: {
+                ...source.data.imageOperation,
+                sourceCanvasUrl: String(source.data.url),
+                params: { ...source.data.imageOperation.params, maskedOutpaint: false },
+              },
               nativeWidth: source.data.imageOperation.outputWidth,
               nativeHeight: source.data.imageOperation.outputHeight,
             }
@@ -7101,7 +7115,6 @@ export default function SuperCanvas() {
       let result = await runTrackedCanvasImageRequest({
         taskId,
         imageOperation: imageIntent.operation,
-        ...(imageIntent.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}),
         prompt: generationPrompt,
         ...(presetId ? { presetId } : {}),
         ...(presetName ? { presetName } : {}),
@@ -7157,6 +7170,7 @@ export default function SuperCanvas() {
           },
           "completed",
           generationDurationMs,
+          image.layerSet,
         );
         outputs.push({
           ...output,
@@ -7167,7 +7181,7 @@ export default function SuperCanvas() {
           ),
         });
       });
-      const firstData = createOutput(result.images[0].url, "继续生成图片 1", pendingPositioned, "completed", generationDurationMs).data;
+      const firstData = createOutput(result.images[0].url, "继续生成图片 1", pendingPositioned, "completed", generationDurationMs, result.images[0].layerSet).data;
       const extraEdges = outputs.flatMap((output) => [
         ...(source ? [{
           id: uid("edge"),
@@ -7223,7 +7237,7 @@ export default function SuperCanvas() {
           mask: canvasHistoryMask(params.mask),
       }).then(() => setAssetRefresh((value) => value + 1)).catch(() => addLog("图片生成完成，但写入主界面历史失败"));
       notify(isOutpaintSource
-        ? `已填充 ${result.images.length} 张扩图，原图主体保持原像素，边缘已羽化融合`
+        ? `已填充 ${result.images.length} 张扩图，原图主体已保护，边界过渡带由蒙版补全`
         : source ? `已生成 ${result.images.length} 张新图片，原图已保留` : `已生成 ${result.images.length} 张图片`);
       addLog(`${source ? "图片续生成" : "恢复任务生成"}完成：${result.images.length} 张`);
     } catch (error) {
@@ -8074,12 +8088,10 @@ export default function SuperCanvas() {
       try {
         imageIntent = await resolveCanvasImageIntentForSubmit({
           requestMode: preparedImageRequest.imageOperation,
-          prompt,
           imageReferenceCount: refs.length,
           hasMask: Boolean(preparedImageRequest.params.mask),
           modelId: preparedImageRequest.params.model,
           models: runtime?.models,
-          preview: previewCanvasImageIntent,
         });
       } catch (error) {
         return notify(error instanceof Error ? error.message : "图片操作预检失败，请检查模型和参考素材。", "error");
@@ -8100,19 +8112,16 @@ export default function SuperCanvas() {
         try {
           const validatedIntent = await resolveCanvasImageIntentForSubmit({
             requestMode: operation,
-            prompt,
             imageReferenceCount: refs.length,
             hasMask: false,
             modelId: preparedImageRequest.params.model,
             models: runtime?.models,
-            preview: previewCanvasImageIntent,
           });
-          imageIntent = { ...validatedIntent, ...(imageIntent.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}) };
+          imageIntent = validatedIntent;
         } catch (error) {
           return notify(error instanceof Error ? error.message : "项目参考与当前图片模型不兼容，请调整参考或模型。", "error");
         }
       }
-      if (imageIntent.intentPreview) notify(canvasImageIntentSummary(imageIntent, refs));
     }
     const projectReferenceIdsUsed = refs.flatMap((reference) => "projectAssetId" in reference && reference.projectAssetId ? [reference.projectAssetId] : []);
     const sourceNode = source.node;
@@ -8217,7 +8226,6 @@ export default function SuperCanvas() {
         const result = await runTrackedCanvasImageRequest({
           taskId,
           imageOperation: imageIntent?.operation ?? canvasImageRequestOperation(imageParams),
-          ...(imageIntent?.intentPreview ? { intentPreview: imageIntent.intentPreview } : {}),
           prompt,
           ...(presetId ? { presetId } : {}),
           ...(presetName ? { presetName } : {}),
@@ -8275,6 +8283,7 @@ export default function SuperCanvas() {
             {
               role: "生成结果",
               model: result.model?.name || imageParams.model,
+              ...(image.layerSet ? { layerSet: image.layerSet } : {}),
               ...(imageParams.mask
                 ? { maskApplied: true, maskSourceNodeId: maskOwner?.id }
                 : {}),
@@ -12850,6 +12859,9 @@ export default function SuperCanvas() {
     const variantState = exactTaskNode?.type === "generator"
       ? exactTaskNode.data.variantStates?.find((state) => String(state.taskIds?.at(-1) || "").trim() === taskId)
       : undefined;
+    const hasFailedCanvasNode = exactTaskNode?.type === "generator"
+      ? variantState?.status === "failed"
+      : exactTaskNode?.data.status === "failed" && !exactTaskNode.data.url;
     const localTracking = variantState?.taskTracking || exactTaskNode?.data.taskTracking;
     const displayStatus = generationLogDisplayStatus(log, localTracking);
     const canInspectRecord = shouldOfferCanvasTaskRecordCheck({
@@ -12858,9 +12870,11 @@ export default function SuperCanvas() {
       errorCode: log.errorCode,
       needsAttention: generationLogNeedsAttention(log, Date.now(), localTracking),
       hasExactTaskNode: Boolean(exactTaskNode),
+      hasFailedCanvasNode,
       hasActiveOwner: cancellableCanvasTaskIds.has(taskId)
         || canvasNodeIsActivelyTrackingTask(exactTaskNode)
         || variantState?.status === "running",
+      hasSavedResult: generationLogOutputUrls(log).length > 0,
     });
     if (!canInspectRecord || !taskId) {
       throw new Error("当前任务不需要核对原任务记录。");
@@ -14576,6 +14590,7 @@ export default function SuperCanvas() {
               onSelect={(event, node) => selectNode(node, event.shiftKey)}
               onRemoveFromGroup={(node) => removeNodeFromGroup(node.id)}
               onPreview={(node) => openCanvasMediaViewer(node.id)}
+              onOpenLayers={(node) => openCanvasLayerWorkbench(node.id)}
               onOpenVideoClip={(node) => openCanvasVideoClipEditor(node.id)}
               onOpenAngle={(node) => openCanvasAngleConsole(node.id)}
               onCancelAngle={(node) => cancelAngleGeneration(node.id)}
@@ -15297,6 +15312,23 @@ export default function SuperCanvas() {
             downloadCanvasNode(viewerNode);
           }}
         />;
+      })()}
+      {layerWorkbenchNodeId && (() => {
+        const layerNode = nodeById(document, layerWorkbenchNodeId);
+        if (!layerNode?.data.layerSet?.layers.length || !layerNode.data.url) return null;
+        return (
+          <ImageLayerWorkbench
+            key={layerNode.id}
+            item={{
+              id: layerNode.id,
+              name: String(layerNode.data.name || "Banana 3 分层结果"),
+              url: String(layerNode.data.url),
+              layerSet: layerNode.data.layerSet,
+            }}
+            onClose={() => setLayerWorkbenchNodeId(null)}
+            onNotify={notify}
+          />
+        );
       })()}
       {agentDockPreview && (() => {
         const image = agentDockPreview.images[agentDockPreview.index];

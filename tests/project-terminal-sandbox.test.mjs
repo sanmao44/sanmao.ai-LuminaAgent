@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -9,6 +10,9 @@ import { createTsRequire } from './ts-require.mjs';
 const load = createTsRequire(process.cwd());
 const { createProjectTerminalSandboxRunner, isFixedPythonDependencyRestoreCommand } = load('./lib/agent/project-terminal-sandbox');
 const { PROJECT_CARGO_DEPENDENCY_RESTORE_COMMAND, PROJECT_DOTNET_DEPENDENCY_RESTORE_COMMAND, PROJECT_NPM_DEPENDENCY_RESTORE_COMMAND, PROJECT_PYTHON_DEPENDENCY_DIRECTORY, PROJECT_PYTHON_PIP_RESTORE_OPTIONS, isFixedCargoDependencyRestoreCommand, isFixedDotnetDependencyRestoreCommand, isFixedPnpmDependencyRestoreCommand, isFixedYarnDependencyRestoreCommand, projectPnpmDependencyRestoreCommand, projectYarnDependencyRestoreCommand } = load('./packages/contracts/project-terminal');
+const { PROJECT_OBSERVATION_COMMAND } = load('./lib/agent/project-observation-command');
+const { projectObservation } = load('./packages/tool-runtime/project-observation');
+const { AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS } = load('./packages/contracts/local-command');
 
 function sandboxProcess({ stdout = '', stderr = '', wait = { exitCode: 0, timedOut: false }, onKill } = {}) {
   const standardOutput = new PassThrough();
@@ -40,6 +44,24 @@ function testDirectories(t) {
   mkdirSync(history);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, project, tools, history };
+}
+
+function bundledMediaToolDirectories() {
+  const appRequire = createRequire(path.join(process.cwd(), 'package.json'));
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const candidates = [
+    path.join(path.dirname(appRequire.resolve('ffmpeg-static')), `ffmpeg${suffix}`),
+    path.join(path.dirname(appRequire.resolve('ffprobe-static')), 'bin', process.platform, process.arch, `ffprobe${suffix}`),
+  ];
+  const directories = new Set();
+  for (const candidate of candidates) {
+    try {
+      const executable = realpathSync.native(candidate);
+      accessSync(executable, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+      directories.add(path.dirname(executable));
+    } catch { /* Unsupported platform binaries are not available to expose. */ }
+  }
+  return [...directories];
 }
 
 test('unsupported Node versions fail closed before importing the OS sandbox runtime', async (t) => {
@@ -126,7 +148,7 @@ test('sandbox runner applies project-only writes, read-only tool paths, private 
   assert.equal(request.containment.type, 'process');
   assert.equal(request.workingDirectory, project);
   assert.deepEqual(request.filesystem.readwritePaths, [project, temporaryPath]);
-  assert.deepEqual(request.filesystem.readonlyPaths, [tools]);
+  assert.deepEqual(request.filesystem.readonlyPaths, [tools, ...bundledMediaToolDirectories()]);
   assert.ok(!request.filesystem.readwritePaths.includes(history), 'tool helper write grants are deliberately ignored');
   assert.deepEqual(request.network, { egress: { default: 'deny' }, ingress: { default: 'deny', hostLoopback: 'deny' } });
   assert.deepEqual(request.ui, { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false });
@@ -138,6 +160,31 @@ test('sandbox runner applies project-only writes, read-only tool paths, private 
   assert.deepEqual(policyOptions, process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined);
   assert.equal(existsSync(temporaryPath), false, 'per-run scratch space is removed after the sandbox settles');
   assert.ok(scratchPaths.includes('running'));
+});
+
+test('project commands can call the media binaries already bundled with SANMAO', async (t) => {
+  const { project } = testDirectories(t);
+  let request;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getEnvironment: () => ({ PATH: '' }),
+  });
+  const expectedDirectories = bundledMediaToolDirectories();
+  if (!expectedDirectories.length) return t.skip('no bundled media binaries exist for this platform');
+
+  const result = await runner({ directory: project, command: 'node --version' }, { id: 'bundled-media', label: 'bundled media CLI' });
+  const pathEntries = request.environment.PATH.split(path.delimiter);
+  const readonlyEntries = request.filesystem.readonlyPaths.map((entry) => realpathSync.native(entry));
+  assert.equal(result.state, 'succeeded');
+  for (const directory of expectedDirectories) {
+    assert.ok(pathEntries.includes(directory), `${directory} is callable through PATH`);
+    assert.ok(readonlyEntries.includes(directory), `${directory} is readable inside the sandbox`);
+  }
 });
 
 test('npm dependency restore gets only its dedicated egress profile and isolated temporary cache', async (t) => {
@@ -527,7 +574,10 @@ test('a managed Go installation is exposed through a private read-only GOROOT', 
   });
   assert.equal(result.state, 'succeeded');
   assert.equal(request.environment.GOROOT, goRoot);
-  assert.equal(request.environment.PATH, [path.join(goRoot, 'bin'), 'safe-path'].join(path.delimiter));
+  const pathEntries = request.environment.PATH.split(path.delimiter);
+  assert.equal(pathEntries[0], path.join(goRoot, 'bin'));
+  assert.equal(pathEntries.at(-1), 'safe-path');
+  for (const directory of bundledMediaToolDirectories()) assert.ok(pathEntries.includes(directory));
   assert.equal(request.environment.GOTOOLCHAIN, 'local');
   assert.equal(request.environment.GOPROXY, 'off');
   assert.ok(request.filesystem.readonlyPaths.includes(goRoot));
@@ -565,6 +615,41 @@ test('a managed Rust toolchain is exposed read-only with its validated channel a
   assert.ok(environments[0].PATH.startsWith(cargoBin));
   assert.ok(readonlyPaths.includes(rustRoot), 'the installed toolchain stays read-only inside the OS sandbox');
   assert.match(environments[0].CARGO_HOME, /cargo-home/u, 'project build cache is isolated from rustup installation state');
+});
+
+test('a managed Java JDK is exposed through JAVA_HOME and a read-only OS sandbox mount', async (t) => {
+  const { project, root } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  const javaRoot = path.join(dataDirectory, 'agent', 'toolchains', 'java', 'linux-x64', '21-21.0.10');
+  const bin = path.join(javaRoot, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const executable = path.join(bin, process.platform === 'win32' ? 'java.exe' : 'java');
+  writeFileSync(executable, 'fixture executable', { mode: 0o700 });
+  let request;
+  let spawnCount = 0;
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async (value) => { request = value; return { tier: 'base-container', warnings: [] }; },
+    spawn: async (value) => { spawnCount += 1; request = value; return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime,
+    getDataDirectory: () => dataDirectory,
+    getEnvironment: () => ({ PATH: 'safe-path', JAVA_HOME: 'attacker-root' }),
+  });
+  const result = await runner({ directory: project, command: 'java -version', javaToolchainRootDirectory: javaRoot }, {
+    id: 'java-managed-toolchain', label: 'Java managed toolchain',
+  });
+  assert.equal(result.state, 'succeeded', result.error);
+  assert.equal(request.environment.JAVA_HOME, javaRoot);
+  assert.equal(request.environment.PATH.split(path.delimiter)[0], bin);
+  assert.ok(request.filesystem.readonlyPaths.includes(javaRoot), 'the installed JDK is mounted read-only');
+
+  const invalid = await runner({ directory: project, command: 'java -version', javaToolchainRootDirectory: project }, {
+    id: 'java-untrusted-toolchain', label: 'Java untrusted toolchain',
+  });
+  assert.equal(invalid.started, false);
+  assert.equal(spawnCount, 1, 'a JDK outside the private data directory never starts');
 });
 
 test('Windows PowerShell command is encoded without changing the approved shell text', async (t) => {
@@ -631,6 +716,26 @@ test('sandbox cancellation kills the contained process and waits for settlement'
   assert.match(result.error, /已由操作系统沙箱终止/u);
 });
 
+test('sandbox command budget defaults to one day and caps at seven days', async (t) => {
+  const { project } = testDirectories(t);
+  const timeouts = [];
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async (request) => { timeouts.push(request.timeoutMs); return sandboxProcess(); },
+  };
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => runtime, getEnvironment: () => ({}), getNodeVersion: () => 'v24.21.0', getPlatform: () => 'win32',
+  });
+
+  await runner({ directory: project, command: 'node --version' }, { id: 'default-budget', label: 'default budget' });
+  await runner({ directory: project, command: 'node --version' }, {
+    id: 'maximum-budget', label: 'maximum budget', timeoutMs: AGENT_COMMAND_MAX_TIMEOUT_MS * 2,
+  });
+
+  assert.deepEqual(timeouts, [AGENT_COMMAND_DEFAULT_TIMEOUT_MS, AGENT_COMMAND_MAX_TIMEOUT_MS]);
+});
+
 test('sandbox timeout is reported as a terminated task, not a successful -1 exit', async (t) => {
   const { project } = testDirectories(t);
   const runtime = {
@@ -669,6 +774,20 @@ test('MXC integration confines writes to the selected project', {
     return;
   }
   assert.equal(inside.state, 'succeeded', inside.stderr || inside.error || 'Project write command failed.');
+  for (const executable of ['ffmpeg', 'ffprobe']) {
+    const tool = await runner({ directory: project, command: `${executable} -version` }, {
+      id: `sandbox-${executable}-version`, label: `bundled ${executable} check`, timeoutMs: 30_000,
+    });
+    assert.equal(tool.state, 'succeeded', `${executable} must be callable in the real project sandbox: ${tool.stderr || tool.error || ''}`);
+    assert.match(tool.stdout, new RegExp(`^${executable} version `, 'iu'));
+  }
+  const observation = await runner({ directory: project, command: PROJECT_OBSERVATION_COMMAND }, {
+    id: 'sandbox-project-observation', label: 'bundled tools observation', readOnly: true, timeoutMs: 30_000,
+  });
+  assert.equal(observation.state, 'succeeded', observation.stderr || observation.error || 'Project observation failed.');
+  assert.deepEqual(projectObservation({ ...observation, command: PROJECT_OBSERVATION_COMMAND }, PROJECT_OBSERVATION_COMMAND)?.tools, {
+    ffmpeg: true, ffprobe: true, pandoc: false, soffice: false,
+  });
   const { readFile } = await import('node:fs/promises');
   assert.equal(await readFile(insidePath, 'utf8'), 'inside-ok');
 

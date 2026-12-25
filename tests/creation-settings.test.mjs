@@ -38,7 +38,7 @@ const compiled = await compileTypeScript('../lib/creation/settings.ts', (source)
   )
   .replace(
     /^import\s+\{\s*getCangyuanVideoModelProfile\s*,\s*isCangyuanVideoModelSelectable\s*\}\s+from\s+["']\.\.\/cangyuan-video-capabilities["'];?\s*$/m,
-    'const getCangyuanVideoModelProfile = (model) => model === "sd20-seedance-2.0-fast" ? { supportsReferenceImages: true, supportsFirstFrame: false } : model === "catalog-without-image-input" ? { supportsReferenceImages: false, supportsFirstFrame: false } : null; const isCangyuanVideoModelSelectable = (model) => ["sd20-seedance-2.0-fast", "catalog-without-image-input"].includes(model);',
+    'const getCangyuanVideoModelProfile = (model) => model === "muse-video-60s" ? { minSeconds: 1, maxSeconds: 60 } : ["sd10-seedance-2.0", "sd10-seedance-2.0-fast"].includes(model) ? { minSeconds: 4, maxSeconds: 15, durationDefault: 5, supportsReferenceImages: true, supportsFirstFrame: false } : model === "catalog-without-image-input" ? { supportsReferenceImages: false, supportsFirstFrame: false } : null; const isCangyuanVideoModelSelectable = (model) => ["muse-video-60s", "sd10-seedance-2.0", "sd10-seedance-2.0-fast", "catalog-without-image-input"].includes(model);',
   )
   .replace(
     /^import\s+\{\s*isCangyuanProvider,\s*usesCangyuanVideoProtocol\s*\}\s+from\s+["']\.\.\/cangyuan-provider["'];?\s*$/m,
@@ -116,7 +116,7 @@ test('one-click cinematic lists all enabled video generators and only selectable
     ...runtime,
     models: [
       { id: 'draw-video', rawId: 'draw-video-v1', displayName: 'Draw Video', providerId: 'draw', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
-      { id: 'cangyuan-fast', rawId: 'sd20-seedance-2.0-fast', displayName: 'Seedance Fast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+      { id: 'cangyuan-fast', rawId: 'sd10-seedance-2.0-fast', displayName: 'Seedance Fast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
       { id: 'cangyuan-unlisted', rawId: 'not-in-cangyuan-catalog', displayName: 'Unlisted', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
       { id: 'cangyuan-no-image-input', rawId: 'catalog-without-image-input', displayName: 'Text only', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
       { id: 'edit-only', rawId: 'edit-only', displayName: 'Edit only', providerId: 'draw', kind: 'video', enabled: true, published: true, capabilities: ['video-reference'] },
@@ -159,38 +159,38 @@ test('one-click cinematic automatic selection resolves to a concrete configured 
 const podcastRuntime = {
   ...runtime,
   models: [
-    { id: 'podcast', rawId: 'mu1-muse-podcast', displayName: 'Muse Podcast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
-    { id: 'short-video', rawId: 'sd20-seedance-2.0-fast', displayName: 'Seedance Fast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+    { id: 'podcast', rawId: 'muse-video-60s', displayName: 'Muse Video 60s', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
+    { id: 'short-video', rawId: 'sd10-seedance-2.0-fast', displayName: 'Seedance Fast', providerId: 'cangyuan', kind: 'video', enabled: true, published: true, capabilities: ['video-generate'] },
   ],
   providers: [{ id: 'cangyuan', platform: 'cangyuan', videoTransport: 'cangyuan-videos' }],
   settings: { ...runtime.settings, defaultVideoModelId: 'podcast', defaultProviderId: 'cangyuan' },
 };
 
-test('shared video settings preserve documented long podcast durations for manual and automatic models', () => {
+test('loaded video settings clamp manual and automatic choices to current catalog limits', () => {
   for (const model of ['podcast', 'auto']) {
-    for (const duration of [30, 120, 1800]) {
+    for (const [duration, expected] of [[30, 30], [60, 60], [1800, 60]]) {
       const result = actualVideoSettings.normalizeVideoCreationSettings({ model, duration }, podcastRuntime);
-      assert.equal(result.duration, duration);
+      assert.equal(result.duration, expected);
       assert.equal(result.model, model);
     }
   }
 });
 
-test('shared video duration normalization respects each documented model range', () => {
-  for (const [duration, expected] of [[29, 30], [1801, 1800]]) {
+test('shared video duration normalization respects each current model range', () => {
+  for (const [duration, expected] of [[0, 1], [61, 60]]) {
     assert.equal(actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast', duration }, podcastRuntime).duration, expected);
   }
-  assert.equal(actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast' }, podcastRuntime).duration, 30);
+  assert.equal(actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast' }, podcastRuntime).duration, 5);
   assert.equal(actualVideoSettings.normalizeVideoCreationSettings({ model: 'short-video', duration: 120 }, podcastRuntime).duration, 15);
 });
 
 test('saved long video settings survive normalization without a loaded runtime catalog', () => {
   for (const duration of [120, 1800]) {
-    const saved = actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast', duration }, podcastRuntime);
+    const saved = actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast', duration });
     const restored = actualVideoSettings.normalizeVideoCreationSettings(JSON.parse(JSON.stringify(saved)));
     assert.equal(restored.duration, duration);
     assert.equal(restored.model, 'podcast');
-    assert.equal(actualVideoSettings.normalizeVideoCreationSettings(restored, podcastRuntime).duration, duration);
+    assert.equal(actualVideoSettings.normalizeVideoCreationSettings(restored).duration, duration);
   }
   assert.equal(actualVideoSettings.normalizeVideoCreationSettings({ model: 'podcast', duration: 1801 }).duration, 1800);
 });

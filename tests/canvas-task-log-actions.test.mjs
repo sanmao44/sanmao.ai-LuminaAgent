@@ -20,13 +20,14 @@ test('task-card primary action prioritizes read-only confirmation and local draf
   assert.equal(action({ kind: 'audio', canPreserveAudio: true, canRetryTask: true }), 'preserve-audio');
 });
 
-test('only detached pending image logs expose immediate record inspection', () => {
+test('only pending image logs or inactive failures with saved results expose record inspection', () => {
   const base = {
     kind: 'image',
     status: 'pending',
     needsAttention: false,
     hasExactTaskNode: false,
     hasActiveOwner: false,
+    hasSavedResult: false,
   };
 
   assert.equal(shouldOfferCanvasTaskRecordCheck(base), true);
@@ -34,6 +35,10 @@ test('only detached pending image logs expose immediate record inspection', () =
   assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, hasActiveOwner: true }), false);
   assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, hasExactTaskNode: true }), false);
   assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, errorCode: 'provider_result_unconfirmed', hasActiveOwner: true }), true);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, status: 'error' }), false);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, status: 'error', hasSavedResult: true }), true);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, status: 'error', hasSavedResult: true, hasActiveOwner: true }), false);
+  assert.equal(shouldOfferCanvasTaskRecordCheck({ ...base, kind: 'video', status: 'error', hasSavedResult: true }), false);
 });
 
 test('task-card primary action prefers recovery, retry, then continuing a successful result', () => {

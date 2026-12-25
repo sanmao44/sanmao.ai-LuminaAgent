@@ -14,8 +14,46 @@ function documentSignature(document: CanvasDocument) {
   return JSON.stringify(normalizeDocument(document));
 }
 
-function sameRow<T>(left: T, right: T) {
-  return JSON.stringify(left) === JSON.stringify(right);
+function layerOrderChanged<T extends { id: string }>(id: string, rows: readonly T[], base: readonly T[]) {
+  const currentIds = new Set(rows.map((row) => row.id));
+  const sharedIds = new Set(base.filter((row) => currentIds.has(row.id)).map((row) => row.id));
+  if (!sharedIds.has(id) || sharedIds.size < 2) return false;
+
+  const hasLayerValues = [...rows, ...base].some((row) => {
+    const zIndex = (row as T & { zIndex?: unknown }).zIndex;
+    return typeof zIndex === 'number' && Number.isFinite(zIndex);
+  });
+  if (!hasLayerValues) return false;
+
+  const order = (values: readonly T[]) => values
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => sharedIds.has(row.id))
+    .sort((left, right) => {
+      const leftLayer = (left.row as T & { zIndex?: unknown }).zIndex;
+      const rightLayer = (right.row as T & { zIndex?: unknown }).zIndex;
+      const leftValue = typeof leftLayer === 'number' && Number.isFinite(leftLayer) ? leftLayer : left.index;
+      const rightValue = typeof rightLayer === 'number' && Number.isFinite(rightLayer) ? rightLayer : right.index;
+      return leftValue - rightValue || left.index - right.index;
+    })
+    .map(({ row }) => row.id);
+  const baseOrder = order(base);
+  const currentOrder = order(rows);
+  const basePositions = new Map(baseOrder.map((rowId, index) => [rowId, index] as const));
+  const currentPositions = new Map(currentOrder.map((rowId, index) => [rowId, index] as const));
+  const basePosition = basePositions.get(id);
+  const currentPosition = currentPositions.get(id);
+  if (basePosition === undefined || currentPosition === undefined) return false;
+  return baseOrder.some((otherId) => otherId !== id
+    && Math.sign(basePosition - basePositions.get(otherId)!) !== Math.sign(currentPosition - currentPositions.get(otherId)!));
+}
+
+function sameRow<T extends { id: string }>(left: T, right: T, rows: readonly T[], base: readonly T[]) {
+  const comparable = (row: T) => {
+    const value = { ...row } as Record<string, unknown>;
+    delete value.zIndex;
+    return JSON.stringify(value);
+  };
+  return comparable(left) === comparable(right) && !layerOrderChanged(left.id, rows, base);
 }
 
 function mergeCanvasRows<T extends { id: string }>(
@@ -43,10 +81,10 @@ function mergeCanvasRows<T extends { id: string }>(
       continue;
     }
     if (!remoteRow) {
-      if (!sameRow(localRow, baseRow)) rows.push(localRow);
+      if (!sameRow(localRow, baseRow, local, base)) rows.push(localRow);
       continue;
     }
-    rows.push(sameRow(localRow, baseRow) ? remoteRow : localRow);
+    rows.push(sameRow(localRow, baseRow, local, base) ? remoteRow : localRow);
   }
   return rows;
 }
@@ -66,11 +104,75 @@ function mergeCanvasDocuments(local: CanvasDocument, remote: CanvasDocument, bas
   });
 }
 
+type CanvasDocumentSaveOutcome =
+  | { saved: true; document: CanvasDocument; rebased: boolean }
+  | { saved: false; reason: 'storage'; document: CanvasDocument; rebased: false }
+  | { saved: false; reason: 'conflict'; document: CanvasDocument; pendingDocument: CanvasDocument; rebased: false };
+
+type CapturedCanvasWrite = {
+  document: CanvasDocument;
+  baseline: CanvasDocument;
+  promise: Promise<boolean>;
+};
+
+async function saveCanvasDocumentRecoveringConflict(
+  projectId: string,
+  document: CanvasDocument,
+  expectedDocument: CanvasDocument,
+): Promise<CanvasDocumentSaveOutcome> {
+  const original = normalizeDocument(document);
+  const save = async (): Promise<CanvasDocumentSaveOutcome> => {
+    let candidate = original;
+    let baseline = normalizeDocument(expectedDocument);
+    let rebased = false;
+    let storageRetryUsed = false;
+    let latestRemote: CanvasDocument | null = null;
+
+    // Keep retries bounded. A conflict rebase always advances the comparison
+    // baseline to the newest durable document before another CAS attempt.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let conflict = false;
+      const saved = await saveCanvasDocument(projectId, candidate, baseline, () => { conflict = true; });
+      if (saved) {
+        return { saved: true, document: candidate, rebased };
+      }
+      if (!conflict) {
+        if (!storageRetryUsed) {
+          storageRetryUsed = true;
+          const latest = loadCanvasDocument(projectId);
+          candidate = mergeCanvasDocuments(candidate, latest, baseline);
+          baseline = latest;
+          rebased = true;
+          continue;
+        }
+        break;
+      }
+      if (!readCanvasProjects().some((project) => project.id === projectId)) break;
+
+      const latest = loadCanvasDocument(projectId);
+      latestRemote = latest;
+      candidate = mergeCanvasDocuments(candidate, latest, baseline);
+      baseline = latest;
+      rebased = true;
+    }
+
+    if (latestRemote) {
+      return { saved: false, reason: 'conflict', document: latestRemote, pendingDocument: candidate, rebased: false };
+    }
+    return { saved: false, reason: 'storage', document: original, rebased: false };
+  };
+
+  const lockManager = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return lockManager
+    ? lockManager.request(`sanmao.canvas.project.save:${projectId}`, save)
+    : save();
+}
+
 /** Per-view persistence adapter. CanvasCore remains the document/history owner. */
 export class CanvasProjectSession {
   activeId = '';
   private persisted: CanvasDocument | null = null;
-  private capturedWrites = new Map<string, { document: CanvasDocument; promise: Promise<boolean> }>();
+  private capturedWrites = new Map<string, CapturedCanvasWrite>();
 
   /** Bind late media/task callbacks to their originating project, not the displayed tab. */
   capture(view: {
@@ -88,20 +190,27 @@ export class CanvasProjectSession {
         (record ? view.commit : view.update)(updater);
         return true;
       }
-      // Apply to the latest persisted document via the existing Core, preserving
-      // edits from other pages. No stale whole-document snapshot is written back.
+      // Keep late results attached to their original canvas and rebase their
+      // complete pending draft over concurrent tab edits before persisting.
       const pending = this.capturedWrites.get(projectId);
       const previous = pending?.document || loadCanvasDocument(projectId);
+      const baseline = pending?.baseline || previous;
       const core = new CanvasCore(previous);
       const result = core.apply({ id: 'background-result', label: 'canvas.background-result', apply: updater });
       if (!result.changed) return true;
       const priorWrite = pending?.promise || Promise.resolve(true);
-      const write = { document: result.document, promise: Promise.resolve(false) };
+      const write: CapturedCanvasWrite = { document: result.document, baseline, promise: Promise.resolve(false) };
       write.promise = priorWrite.then(async () => {
-        const saved = await saveCanvasDocument(projectId, result.document, previous);
-        if (this.capturedWrites.get(projectId) === write) this.capturedWrites.delete(projectId);
-        if (!saved) view.onFailure();
-        return saved;
+        const outcome = await saveCanvasDocumentRecoveringConflict(projectId, write.document, write.baseline);
+        if (outcome.saved) write.document = outcome.document;
+        if (this.capturedWrites.get(projectId) === write) {
+          if (outcome.saved || !readCanvasProjects().some((project) => project.id === projectId)) {
+            this.capturedWrites.delete(projectId);
+          } else {
+            view.onFailure();
+          }
+        }
+        return outcome.saved;
       });
       this.capturedWrites.set(projectId, write);
       return true;
@@ -136,34 +245,27 @@ export class CanvasProjectSession {
   }
 
   /**
-   * Autosave/navigation recovery for a same-project storage conflict.
-   *
-   * The ordinary save method intentionally remains strict: callers that are
-   * applying a background result must never overwrite a newer tab. Interactive
-   * save boundaries (autosave, project switch, leaving the canvas) can safely
-   * merge the latest persisted rows with the current Core document, then retry
-   * against that freshly read document. Returning the merged document lets the
-   * Core projection adopt the rows retained from the other tab as well.
+   * Recover interactive autosaves and background results from same-project
+   * storage conflicts. The ordinary save method stays strict for callers that
+   * must not overwrite a newer tab. Rebasing returns the merged document so the
+   * active CanvasCore projection can retain remote rows as well.
    */
   async saveRecoveringConflict(document: CanvasDocument) {
     const normalized = normalizeDocument(document);
-    if (await this.save(normalized)) return { saved: true, document: normalized, rebased: false };
-    if (!this.activeId || !readCanvasProjects().some((project) => project.id === this.activeId)) {
-      return { saved: false, document: normalizeDocument(document), rebased: false };
-    }
-    const baseline = this.persisted;
-    if (!baseline) return { saved: false, document: normalizeDocument(document), rebased: false };
+    if (!this.activeId || !this.persisted) return { saved: false, reason: 'storage' as const, document: normalized, rebased: false as const };
 
-    const latest = loadCanvasDocument(this.activeId);
-    // Retry against a fresh expected snapshot even when the first failure was
-    // caused by session timing rather than a concurrent document write. The
-    // storage adapter still rejects quota and metadata failures.
-    const merged = mergeCanvasDocuments(normalized, latest, baseline);
-    if (!await saveCanvasDocument(this.activeId, merged, latest)) {
-      return { saved: false, document: normalized, rebased: false };
+    const outcome = await saveCanvasDocumentRecoveringConflict(this.activeId, normalized, this.persisted);
+    if (!outcome.saved) {
+      if (outcome.reason === 'conflict') this.persisted = outcome.document;
+      return outcome;
     }
-    this.persisted = merged;
-    return { saved: true, document: merged, rebased: true };
+
+    this.persisted = outcome.document;
+    const captured = this.capturedWrites.get(this.activeId);
+    if (captured && documentSignature(captured.document) === documentSignature(normalized)) {
+      this.capturedWrites.delete(this.activeId);
+    }
+    return outcome;
   }
 
   async refresh(document: CanvasDocument) {

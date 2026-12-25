@@ -26,12 +26,16 @@ const providersSource = await readFile(providersUrl, 'utf8');
 globalThis.__agnesAudioModelClassification = createTsRequire(process.cwd())('./lib/audio-model-classification');
 globalThis.__agnesCangyuanVideoCatalog = createTsRequire(process.cwd())('./lib/cangyuan-video-model-catalog');
 globalThis.__agnes65535ImageCapabilities = createTsRequire(process.cwd())('./lib/65535-image-capabilities');
+globalThis.__agnes65535ImageTaskPrompt = createTsRequire(process.cwd())('./lib/65535-image-task-prompt');
 globalThis.__agnesSpeechContract = createTsRequire(process.cwd())('./packages/contracts/audio-synthesis');
+globalThis.__agnesCangyuanMediaContract = createTsRequire(process.cwd())('./packages/contracts/cangyuan-media');
 const providersWithAudioClassifier = providersSource
   .replace("import { classifyAudioModelPurpose } from './audio-model-classification';", 'const { classifyAudioModelPurpose } = globalThis.__agnesAudioModelClassification;')
   .replace("import { getSpeechModelProfile } from '../packages/contracts/audio-synthesis';", 'const { getSpeechModelProfile } = globalThis.__agnesSpeechContract;')
+    .replace("import { getCangyuanMusicModelProfile } from '../packages/contracts/cangyuan-media';", 'const { getCangyuanMusicModelProfile } = globalThis.__agnesCangyuanMediaContract;')
   .replace("import { getCangyuanVideoModelCatalogEntry } from './cangyuan-video-model-catalog';", 'const { getCangyuanVideoModelCatalogEntry } = globalThis.__agnesCangyuanVideoCatalog;')
-  .replace("import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';", 'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__agnes65535ImageCapabilities;');
+  .replace("import { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } from './65535-image-capabilities';", 'const { BANANA3_IMAGE_RESOLUTIONS, BANANA3_SVG_MAX_DIMENSION, GPT_IMAGE_2_N_RESOLUTIONS, is65535Banana3Model, is65535GptImage2NModel, is65535ImageComplexityModel } = globalThis.__agnes65535ImageCapabilities;')
+  .replace("import { update65535ImageTaskPrompt } from './65535-image-task-prompt';", 'const { update65535ImageTaskPrompt } = globalThis.__agnes65535ImageTaskPrompt;');
 const signedMediaImport = `import('./signed-media')`;
 const detectionSource = await readFile(new URL('../lib/native-search-detection.ts', import.meta.url), 'utf8');
 const modelKindSource = await readFile(new URL('../lib/model-kind.ts', import.meta.url), 'utf8');
@@ -56,16 +60,21 @@ const providers = await importTypeScript(providersUrl, [
     .replace("import { inspectJimengCli } from './jimeng-cli';", "const inspectJimengCli = async () => ({ installed: false, version: '', loginHint: 'stub' });")
     .replace("import { MAX_IMAGE_REFERENCES } from '@/packages/contracts/creative';", 'const MAX_IMAGE_REFERENCES = 16;')
     .replace("import sharp from 'sharp';", 'const sharp = globalThis.__agnesTestSharp;'),
-].join('\n').replace(signedMediaImport, `Promise.resolve({ preparePublicMediaUrl: async (value, kind) => {
-  const signed = await globalThis.__providerTestSignedMedia.preparePublicMediaUrl(value, kind);
+].join('\n').replaceAll(signedMediaImport, `Promise.resolve({ preparePublicMediaUrl: async (value, kind, ttlMs, options) => {
+  const signed = await globalThis.__providerTestSignedMedia.preparePublicMediaUrl(value, kind, ttlMs, options);
   return signed;
+}, getInlineImageFallbackDataUrl: async (value) => {
+  const fallback = globalThis.__providerTestSignedMedia?.getInlineImageFallbackDataUrl;
+  return typeof fallback === 'function' ? fallback(value) : null;
 } })`));
 delete globalThis.__providerImageReferenceReaderModule;
 delete globalThis.__agnesTestSharp;
 delete globalThis.__agnesAudioModelClassification;
 delete globalThis.__agnesCangyuanVideoCatalog;
 delete globalThis.__agnes65535ImageCapabilities;
+delete globalThis.__agnes65535ImageTaskPrompt;
 delete globalThis.__agnesSpeechContract;
+delete globalThis.__agnesCangyuanMediaContract;
 delete globalThis.__providerTestSharp;
 
 const videoUrl = new URL('../lib/video-providers.ts', import.meta.url);
@@ -210,6 +219,216 @@ test('supports Agnes Chat Completions, Responses and Messages protocols', async 
   assert.equal(requests[2].init.headers['x-api-key'], 'server-only-key');
   assert.equal(requests[2].init.headers['anthropic-version'], '2023-06-01');
   assert.equal(requests[2].init.headers.Authorization, undefined);
+});
+
+test('uses inline image data for Agnes when the public media relay is unavailable', async () => {
+  const originalSignedMedia = globalThis.__providerTestSignedMedia;
+  const mediaPreparations = [];
+  globalThis.__providerTestSignedMedia = {
+    preparePublicMediaUrl: async (value, kind, _ttlMs, options) => {
+      mediaPreparations.push({ value, kind, options });
+      throw Object.assign(new Error('private relay diagnostic'), { code: 'AGNES_MEDIA_RELAY_UNAVAILABLE' });
+    },
+    getInlineImageFallbackDataUrl: async (value) => value,
+  };
+  const providerCalls = [];
+  globalThis.fetch = async (url, init) => {
+    providerCalls.push({ url: String(url), body: JSON.parse(String(init.body)), init });
+    if (String(init.headers?.Accept || '').includes('text/event-stream')) {
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const imageDataUrl = relayTestPng;
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: imageDataUrl } }] }];
+  try {
+    const chat = await providers.chatCompletion(agnesProvider(), 'agnes-2.5-flash', { messages });
+    const stream = await providers.chatCompletionStream(agnesProvider(), 'agnes-2.5-flash', { messages });
+    assert.equal(chat.choices[0].message.content, 'ok');
+    assert.ok(stream instanceof Response);
+    await stream.body?.cancel();
+    assert.equal(providerCalls.length, 2);
+    for (const request of providerCalls) {
+      assert.equal(request.body.messages[0].content[0].image_url.url, imageDataUrl);
+      assert.equal(request.init.headers.Authorization, 'Bearer server-only-key');
+    }
+    assert.equal(mediaPreparations.length, 2);
+    for (const preparation of mediaPreparations) {
+      assert.equal(preparation.value, imageDataUrl);
+      assert.equal(preparation.kind, 'image');
+      assert.equal(preparation.options.automaticRecoveryWaitMs, 2_000);
+    }
+  } finally {
+    if (originalSignedMedia === undefined) delete globalThis.__providerTestSignedMedia;
+    else globalThis.__providerTestSignedMedia = originalSignedMedia;
+  }
+});
+
+test('retries an Agnes image with inline bytes after the relay URL is explicitly rejected', async () => {
+  const originalSignedMedia = globalThis.__providerTestSignedMedia;
+  globalThis.__providerTestSignedMedia = {
+    preparePublicMediaUrl: async (value, kind) => {
+      assert.equal(value, relayTestPng);
+      assert.equal(kind, 'image');
+      return 'https://relay.example/api/relay/media/signed-image';
+    },
+    getInlineImageFallbackDataUrl: async (value) => {
+      assert.equal(value, relayTestPng);
+      return relayTestPng;
+    },
+  };
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: relayTestPng } }] }];
+  try {
+    for (const stream of [false, true]) {
+      const providerCalls = [];
+      globalThis.fetch = async (url, init) => {
+        const request = { url: String(url), body: JSON.parse(String(init.body)), init };
+        providerCalls.push(request);
+        if (providerCalls.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'image URL rejected' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return stream
+          ? new Response('data: {"choices":[{"delta":{"content":"图像已读取"}}]}\n\ndata: [DONE]\n\n', {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+          : new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '图像已读取' } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+      };
+
+      if (stream) {
+        const response = await providers.chatCompletionStream(agnesProvider(), 'agnes-3.0-flash', { messages });
+        assert.equal(response.status, 200);
+        await response.body?.cancel();
+      } else {
+        const response = await providers.chatCompletion(agnesProvider(), 'agnes-3.0-flash', { messages });
+        assert.equal(response.choices[0].message.content, '图像已读取');
+      }
+      assert.equal(providerCalls.length, 2);
+      assert.equal(providerCalls[0].body.messages[0].content[0].image_url.url, 'https://relay.example/api/relay/media/signed-image');
+      assert.equal(providerCalls[1].body.messages[0].content[0].image_url.url, relayTestPng);
+    }
+
+    const responsesProtocolCalls = [];
+    globalThis.fetch = async (url, init) => {
+      const request = { url: String(url), body: JSON.parse(String(init.body)) };
+      responsesProtocolCalls.push(request);
+      if (responsesProtocolCalls.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'image URL rejected' } }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'Responses 协议图片已读取' }] }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const responsesProtocolResult = await providers.chatCompletion(
+      agnesProvider({ textProtocol: 'responses' }),
+      'agnes-3.0-flash',
+      { messages },
+    );
+    assert.equal(responsesProtocolResult.choices[0].message.content, 'Responses 协议图片已读取');
+    assert.equal(responsesProtocolCalls.length, 2);
+    assert.equal(responsesProtocolCalls[0].body.input[0].content[0].image_url.url, 'https://relay.example/api/relay/media/signed-image');
+    assert.equal(responsesProtocolCalls[1].body.input[0].content[0].image_url.url, relayTestPng);
+    let ambiguousCalls = 0;
+    globalThis.fetch = async () => {
+      ambiguousCalls += 1;
+      return new Response(JSON.stringify({ error: { message: 'busy' } }), { status: 503, headers: { 'content-type': 'application/json' } });
+    };
+    await assert.rejects(() => providers.chatCompletion(agnesProvider(), 'agnes-3.0-flash', { messages }));
+    assert.equal(ambiguousCalls, 1, 'ambiguous server failures must not retry the same request with duplicate input');
+  } finally {
+    if (originalSignedMedia === undefined) delete globalThis.__providerTestSignedMedia;
+    else globalThis.__providerTestSignedMedia = originalSignedMedia;
+  }
+});
+
+test('does not retry the same unavailable shared relay before using inline image input', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-relay-inline-fallback-'));
+  const previous = {
+    dataDir: process.env.SANMAO_DATA_DIR,
+    mode: process.env.SANMAO_RELAY_MODE,
+    failover: process.env.SANMAO_RELAY_FAILOVER_ENABLED,
+    relay: process.env.SANMAO_MEDIA_RELAY_URL,
+    defaultRelay: process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL,
+    publicBase: process.env.SANMAO_PUBLIC_BASE_URL,
+  };
+  process.env.SANMAO_DATA_DIR = root;
+  process.env.SANMAO_RELAY_MODE = '1';
+  process.env.SANMAO_RELAY_FAILOVER_ENABLED = '1';
+  process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = 'https://unavailable-shared-relay.example';
+  delete process.env.SANMAO_MEDIA_RELAY_URL;
+  delete process.env.SANMAO_PUBLIC_BASE_URL;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    throw new TypeError('connect timeout');
+  };
+  try {
+    await assert.rejects(
+      () => signed.preparePublicMediaUrl(relayTestPng, 'image', undefined, { automaticRecoveryWaitMs: 0 }),
+      (error) => {
+        assert.equal(error.code, 'AGNES_MEDIA_RELAY_UNAVAILABLE');
+        return true;
+      },
+    );
+    assert.deepEqual(calls, ['https://unavailable-shared-relay.example/api/relay/media']);
+  } finally {
+    if (previous.dataDir === undefined) delete process.env.SANMAO_DATA_DIR; else process.env.SANMAO_DATA_DIR = previous.dataDir;
+    if (previous.mode === undefined) delete process.env.SANMAO_RELAY_MODE; else process.env.SANMAO_RELAY_MODE = previous.mode;
+    if (previous.failover === undefined) delete process.env.SANMAO_RELAY_FAILOVER_ENABLED; else process.env.SANMAO_RELAY_FAILOVER_ENABLED = previous.failover;
+    if (previous.relay === undefined) delete process.env.SANMAO_MEDIA_RELAY_URL; else process.env.SANMAO_MEDIA_RELAY_URL = previous.relay;
+    if (previous.defaultRelay === undefined) delete process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL; else process.env.SANMAO_DEFAULT_MEDIA_RELAY_URL = previous.defaultRelay;
+    if (previous.publicBase === undefined) delete process.env.SANMAO_PUBLIC_BASE_URL; else process.env.SANMAO_PUBLIC_BASE_URL = previous.publicBase;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('reports an actionable input error for local Agnes images when the relay is unavailable', async () => {
+  const originalSignedMedia = globalThis.__providerTestSignedMedia;
+  globalThis.__providerTestSignedMedia = {
+    preparePublicMediaUrl: async () => {
+      throw Object.assign(new Error('private relay diagnostic'), { code: 'AGNES_MEDIA_RELAY_UNAVAILABLE' });
+    },
+  };
+  let providerCalls = 0;
+  globalThis.fetch = async () => {
+    providerCalls += 1;
+    return new Response('{}', { status: 200 });
+  };
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://127.0.0.1:3210/api/storage/file?name=image.png' } }] }];
+  try {
+    for (const invoke of [
+      () => providers.chatCompletion(agnesProvider(), 'agnes-2.5-flash', { messages }),
+      () => providers.chatCompletionStream(agnesProvider(), 'agnes-2.5-flash', { messages }),
+    ]) {
+      await assert.rejects(invoke, (error) => {
+        assert.equal(error.providerFailureKind, 'input');
+        assert.equal(error.providerResponse, false);
+        assert.equal(error.providerInputErrorCode, 'media_input_unavailable');
+        assert.doesNotMatch(error.message, /private relay diagnostic/);
+        return true;
+      });
+    }
+    assert.equal(providerCalls, 0, 'a local storage URL is not sent to Agnes as a public URL');
+  } finally {
+    if (originalSignedMedia === undefined) delete globalThis.__providerTestSignedMedia;
+    else globalThis.__providerTestSignedMedia = originalSignedMedia;
+  }
 });
 
 test('streaming provider failures keep status metadata and expose an actionable message', async () => {

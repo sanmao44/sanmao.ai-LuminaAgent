@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveDataProfile, resolveLocalDataDir } from './data-paths';
 
 /** 画布与生成记录用到的三类媒体。 */
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -25,21 +26,44 @@ export type MediaStorageSettings = {
 export type MediaStoragePaths = Record<MediaKind, string>;
 
 const REGISTRY_FILE = 'media-roots.json';
-const MAX_REGISTERED_ROOTS = 24;
 
 /**
- * 媒体库根目录。默认固定在用户目录下，与“当前运行目录”解耦：
- * 换版本文件夹（例如解压到 SANMAO.AI-0.7.50）时不会再换掉一整套素材，
- * 画布节点里的 `/api/storage/...?name=` 因而不会断链。
- * 可用 SANMAO_MEDIA_ROOT 覆盖（相对路径按 cwd 解析）。
+ * All run modes share the user-level library by default, independent of the
+ * checkout, version directory or data profile. SANMAO_MEDIA_ROOT explicitly
+ * selects a different root for portable or custom layouts.
  */
 export function resolveMediaRootDir(cwd = process.cwd(), configured: string | undefined = process.env.SANMAO_MEDIA_ROOT) {
   const value = String(configured || '').trim();
   if (value) return path.resolve(cwd, value);
   let home = '';
   try { home = os.homedir(); } catch { home = ''; }
-  if (home) return path.join(home, '.sanmao-ai', 'media');
-  return path.join(cwd, '.data', 'media');
+  // This root must survive checkout, data-profile and installation-directory changes.
+  return home ? path.join(home, '.sanmao-ai', 'media') : path.join(cwd, '.data', 'media');
+}
+
+/** Previous default retained as a read/copy source; files are never removed. */
+export function legacyDefaultMediaDirectory(kind: MediaKind, cwd = process.cwd()) {
+  let home = '';
+  try { home = os.homedir(); } catch { home = ''; }
+  const root = home ? path.join(home, '.sanmao-ai', 'media') : path.join(cwd, '.data', 'media');
+  return path.join(root, MEDIA_DIRECTORY_NAMES[kind]);
+}
+
+/** Media directory used by the earlier per-data-profile default. */
+export function dataProfileMediaDirectory(kind: MediaKind, cwd = process.cwd()) {
+  return path.join(resolveLocalDataDir(cwd), 'media', MEDIA_DIRECTORY_NAMES[kind]);
+}
+
+/** Previous checkouts stored media under their own data profile. Keep these roots read-only. */
+export function legacyCheckoutMediaDirectories(kind: MediaKind, cwd = process.cwd()) {
+  const root = path.resolve(cwd);
+  const directory = MEDIA_DIRECTORY_NAMES[kind];
+  return [
+    path.join(root, '.data', 'media', directory),
+    path.join(root, '.data', directory),
+    path.join(root, 'data', 'media', directory),
+    path.join(root, 'data', directory),
+  ];
 }
 
 /** 某一类媒体的默认目录，例如 <mediaRoot>/images。 */
@@ -88,7 +112,8 @@ export function resolveMediaStorageRoot(settings: MediaStorageSettings = {}, cwd
 }
 
 function registryPath(cwd = process.cwd()) {
-  return path.join(resolveMediaRootDir(cwd), REGISTRY_FILE);
+  // Keep the lookup index outside version checkouts and configured media roots.
+  return path.join(path.dirname(legacyDefaultMediaDirectory('image', cwd)), REGISTRY_FILE);
 }
 
 type MediaRootRegistry = {
@@ -98,15 +123,15 @@ type MediaRootRegistry = {
   lookupOnlyRoots: Record<string, string[]>;
 };
 
-let registryCache: { file: string; value: MediaRootRegistry } | null = null;
+const registryCache = new Map<string, MediaRootRegistry>();
 
 function emptyRegistry(): MediaRootRegistry {
   return { version: 1, updatedAt: new Date(0).toISOString(), roots: {}, lookupOnlyRoots: {} };
 }
 
-function readRegistry(cwd = process.cwd()): MediaRootRegistry {
-  const file = registryPath(cwd);
-  if (registryCache?.file === file) return registryCache.value;
+function readRegistryFile(file: string): MediaRootRegistry {
+  const cached = registryCache.get(file);
+  if (cached) return cached;
   let value = emptyRegistry();
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<MediaRootRegistry>;
@@ -128,8 +153,43 @@ function readRegistry(cwd = process.cwd()): MediaRootRegistry {
       value = { version: 1, updatedAt: String(parsed.updatedAt || ''), roots, lookupOnlyRoots };
     }
   } catch { /* 注册表缺失或损坏时按空表处理，不影响默认目录。 */ }
-  registryCache = { file, value };
+  registryCache.set(file, value);
   return value;
+}
+
+function registryRootsForRead(cwd = process.cwd()) {
+  const installedDataDir = resolveDataProfile(cwd, {
+    ...process.env,
+    SANMAO_DATA_DIR: undefined,
+    SANMAO_DATA_MODE: undefined,
+    SANMAO_INSTALL_MODE: 'installed',
+    SANMAO_INSTALLED: undefined,
+    SANMAO_PORTABLE: undefined,
+  }).dataDir;
+  return [...new Set([
+    path.dirname(legacyDefaultMediaDirectory('image', cwd)),
+    resolveMediaRootDir(cwd),
+    path.dirname(dataProfileMediaDirectory('image', cwd)),
+    path.join(installedDataDir, 'media'),
+    path.join(path.resolve(cwd), '.data', 'media'),
+    path.join(path.resolve(cwd), 'data', 'media'),
+  ])];
+}
+
+function readRegistry(cwd = process.cwd()): MediaRootRegistry {
+  const merged = emptyRegistry();
+  for (const root of registryRootsForRead(cwd)) {
+    const stored = readRegistryFile(path.join(root, REGISTRY_FILE));
+    for (const kind of MEDIA_KINDS) {
+      const roots = [...new Set([...(merged.roots[kind] || []), ...(stored.roots[kind] || [])])];
+      const lookupOnly = [...new Set([...(merged.lookupOnlyRoots[kind] || []), ...(stored.lookupOnlyRoots[kind] || [])])]
+        .filter((item) => roots.includes(item));
+      merged.roots[kind] = roots;
+      merged.lookupOnlyRoots[kind] = lookupOnly;
+    }
+    if (stored.updatedAt > merged.updatedAt) merged.updatedAt = stored.updatedAt;
+  }
+  return merged;
 }
 
 function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
@@ -139,7 +199,7 @@ function writeRegistry(value: MediaRootRegistry, cwd = process.cwd()) {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
     renameSync(temporary, file);
-    registryCache = { file, value };
+    registryCache.set(file, value);
     return true;
   } catch {
     return false;
@@ -164,8 +224,9 @@ export function rememberMediaRoots(kind: MediaKind, roots: readonly (string | un
   if (!targets.length) return true;
   const registry = readRegistry(cwd);
   const current = registry.roots[kind] || [];
-  // 本次切换涉及的旧/新目录放到最近位置，不能在达到上限时把刚保留的旧目录挤掉。
-  const next = [...current.filter((root) => !targets.includes(root)), ...targets].slice(-MAX_REGISTERED_ROOTS);
+  // A registered directory may still contain files referenced by older projects;
+  // never evict it just because the user has installed more versions.
+  const next = [...current.filter((root) => !targets.includes(root)), ...targets];
   const currentLookupOnly = registry.lookupOnlyRoots[kind] || [];
   const lookupOnly = [...new Set([...currentLookupOnly, ...(options.lookupOnly ? targets : [])])].filter((root) => next.includes(root));
   if (next.length === current.length && next.every((root, index) => root === current[index])

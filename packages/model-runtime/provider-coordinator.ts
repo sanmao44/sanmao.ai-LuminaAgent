@@ -21,6 +21,8 @@ export type ProviderCoordinatorOptions<T extends ProviderRuntime> = {
   operationIdPrefix: string;
   observer?: RuntimeObserver;
   nextAttempt: () => number;
+  allowManualFailover?: boolean;
+  forceFailoverOnError?: (error: unknown) => boolean;
   reportFallback?: (from: T, to: T) => void;
   reportRetry?: (kind: 'reconnect' | 'rate') => void;
   isCancelled?: (error: unknown) => boolean;
@@ -56,7 +58,7 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
     return this.automatic && this.ordered.length > 1 && !payload?.tools?.length;
   }
   advance() {
-    if (!this.automatic || this.index >= this.ordered.length - 1) return false;
+    if ((!this.automatic && !this.options.allowManualFailover) || this.index >= this.ordered.length - 1) return false;
     const previous = this.current;
     this.index += 1;
     const next = this.current;
@@ -71,7 +73,8 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
     const shortDeadline = this.useShortDeadline(payload);
     return invokeProviderWithFailover({
       current: () => this.current,
-      canFailover: this.automatic && this.ordered.length > 1,
+      canFailover: (this.automatic || this.options.allowManualFailover === true) && this.ordered.length > 1,
+      forceFailoverOnError: this.options.forceFailoverOnError,
       tools: Boolean(payload.tools?.length),
       advance: () => this.advance(),
       signal,

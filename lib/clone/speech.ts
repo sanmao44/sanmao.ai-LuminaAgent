@@ -10,8 +10,10 @@
  */
 import { authHeaders, runtimeBaseUrl, type RuntimeProvider } from '../providers';
 import { isCangyuanProvider } from '../cangyuan-provider';
+import { synthesizeCangyuanDeepSeekTts } from '../cangyuan-tools';
+import { cangyuanDeepSeekToolForModel } from '../../packages/contracts/cangyuan-tools';
 import { getRuntimeModelCandidates } from '../store';
-import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, type AudioSynthesisRequest, type SpeechAdvancedOptionKey, type SpeechAdvancedOptions, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
+import { getSpeechModelAdvancedOptions, getSpeechModelProfile, getSpeechModelResponseFormats, getSpeechModelSpeedRange, isMiniMaxAudioSpeechModel, isMiniMaxLegacySpeechTtsModel, isMiniMaxSpeechEffects, isMiniMaxSpeechTimberWeights, isSeedAudioModel, type AudioSynthesisRequest, type SpeechAdvancedOptionKey, type SpeechAdvancedOptions, type SpeechOutputFormat } from '../../packages/contracts/audio-synthesis';
 import { resolveMiniMaxSystemVoiceId } from '../../packages/contracts/minimax-system-voices';
 import { parseCangyuanRoutedModelName } from '../../packages/contracts/cangyuan-model-routing';
 import { CangyuanAudioTaskError, cangyuanAudioTaskOutput, requestCangyuanAudioTask, type CangyuanAudioTaskResponse } from '../cangyuan-audio-task-provider';
@@ -36,6 +38,12 @@ const SPEECH_ADVANCED_OPTION_LABELS: Readonly<Record<SpeechAdvancedOptionKey, st
   effectIntensity: '力度效果',
   effectPitch: '音高效果',
   effectTimbre: '音色效果',
+  effects: '效果配置',
+  timberWeights: '音色权重',
+  scenario: '配音场景',
+  imageUrls: '参考图片地址',
+  audioUrls: '参考音频地址',
+  videoUrls: '参考视频地址',
   latexRead: '公式朗读',
   pitch: '音高',
   pronunciationTone: '发音标注',
@@ -179,6 +187,11 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     throw new Error('所选服务商暂不支持兼容的语音生成接口。');
   }
   const providerKey = isCangyuanProvider(runtime.provider) ? 'cangyuan' : undefined;
+  if (providerKey === 'cangyuan' && cangyuanDeepSeekToolForModel(runtime.model.rawId) === 'tts') {
+    if (input.format !== undefined && input.format !== 'wav' && input.format !== 'pcm') throw new Error('deepseek-tools-tts 只支持 WAV 或 PCM。');
+    const audio = await synthesizeCangyuanDeepSeekTts(runtime.provider, { text, ...(input.voice ? { voiceId: input.voice } : {}), ...(input.format ? { format: input.format } : {}) }, input.signal);
+    return { buffer: audio.bytes, contentType: speechContentType(audio.bytes, audio.contentType, input.format || 'wav') };
+  }
   const profile = getSpeechModelProfile(runtime.model.rawId, providerKey);
   if (profile) {
     const engine = input.engine || profile.defaultEngine;
@@ -194,6 +207,12 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
       && !profile.advancedOptionKeys?.includes(key as SpeechAdvancedOptionKey),
     );
     if (unsupportedOptions.length) throw new Error(`当前配音型号不支持这些设置：${unsupportedOptions.map(([key]) => SPEECH_ADVANCED_OPTION_LABELS[key as SpeechAdvancedOptionKey]).join('、')}。`);
+    if (input.effects !== undefined && !isMiniMaxSpeechEffects(input.effects)) {
+      throw new Error('MiniMax Audio 效果配置必须是 JSON 对象。');
+    }
+    if (input.timberWeights !== undefined && !isMiniMaxSpeechTimberWeights(input.timberWeights)) {
+      throw new Error('MiniMax Audio 音色权重必须是 JSON 数组。');
+    }
     if (input.engine && profile.engineOptions && !profile.engineOptions.includes(input.engine)) throw new Error('所选语音引擎不在当前型号支持范围内。');
     if (input.languageCode && profile.languageCodes && !profile.languageCodes.includes(input.languageCode)) throw new Error('所选朗读语言不受当前型号支持。');
     if (input.language && profile.languageCodes && !profile.languageCodes.includes(input.language)) throw new Error('所选声音语言不受当前型号支持。');
@@ -218,6 +237,7 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     }
     if (profile.supportsDialogue && (!input.dialogue?.length || input.dialogue.length > 50)) throw new Error('多人对白需要 1 到 50 句。');
     if (!profile.supportsDialogue && input.dialogue?.length) throw new Error('当前配音型号不支持多人对白。');
+    if (input.voice && profile.parameterContract === 'model-input-only') throw new Error(`语音模型 ${profile.publicModel} 当前只登记了 model 和 input 字段。`);
     if (input.voice && (profile.supportsDialogue || profile.requiresVoiceId)) throw new Error('当前配音型号使用对白音色或已登记的音色编号，不能再传预设音色。');
     const speedRange = getSpeechModelSpeedRange(profile.publicModel, engine, providerKey);
     // Earlier workspace/canvas drafts always included the neutral UI default.
@@ -234,40 +254,53 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
     if (profile.requiresVoiceId && !input.voiceId?.trim()) throw new Error('声音克隆模型必须填写已登记的音色编号。');
     const advancedOptions = getSpeechModelAdvancedOptions(profile.publicModel, input, providerKey);
     const body: Record<string, unknown> = { model: runtime.model.rawId, input: text };
-    const voice = String(input.voice || '').trim();
-    if (voice && !advancedOptions.voiceId && !profile.supportsDialogue && !profile.requiresVoiceId) body.voice = voice;
-    if (input.format) body.response_format = input.format;
-    if (input.speed !== undefined && !omitNeutralCloneSpeed) body.speed = input.speed;
-    if (advancedOptions.applyTextNormalization) body.apply_text_normalization = advancedOptions.applyTextNormalization;
-    if (engine) body.engine = engine;
-    if (advancedOptions.languageCode) body.language_code = advancedOptions.languageCode;
-    const isCurrentMiniMaxSpeech = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)$/u.test(profile.publicModel);
-    if (advancedOptions.language) {
-      if (isCurrentMiniMaxSpeech) body.language_boost = advancedOptions.language;
-      else body.language = advancedOptions.language;
+    if (isSeedAudioModel(profile.publicModel)) {
+      const scenario = advancedOptions.scenario || 'text-reading';
+      if (input.voice || input.format || input.speed !== undefined) throw new Error('Seed Audio 1.5 不支持通用音色、格式或语速字段。');
+      if (scenario === 'text-reading' && !advancedOptions.voiceId?.trim()) throw new Error('文本朗读必须填写 voice_id。');
+      body.scenario = scenario;
+      if (advancedOptions.voiceId) body.voice_id = advancedOptions.voiceId;
+      if (advancedOptions.imageUrls?.length) body.image_urls = advancedOptions.imageUrls;
+      if (advancedOptions.audioUrls?.length) body.audio_urls = advancedOptions.audioUrls;
+      if (advancedOptions.videoUrls?.length) body.video_urls = advancedOptions.videoUrls;
+    } else {
+      const voice = String(input.voice || '').trim();
+      if (voice && !advancedOptions.voiceId && !profile.supportsDialogue && !profile.requiresVoiceId) body.voice = voice;
+      if (input.format) body.response_format = input.format;
+      if (input.speed !== undefined && !omitNeutralCloneSpeed) body.speed = input.speed;
+      if (advancedOptions.applyTextNormalization) body.apply_text_normalization = advancedOptions.applyTextNormalization;
+      if (engine) body.engine = engine;
+      if (advancedOptions.languageCode) body.language_code = advancedOptions.languageCode;
+      const isCurrentMiniMaxSpeech = isMiniMaxAudioSpeechModel(profile.publicModel);
+      if (advancedOptions.language) {
+        if (isCurrentMiniMaxSpeech) body.language_boost = advancedOptions.language;
+        else body.language = advancedOptions.language;
+      }
+      if (advancedOptions.seed !== undefined) body.seed = advancedOptions.seed;
+      if (advancedOptions.similarityBoost !== undefined) body.similarity_boost = advancedOptions.similarityBoost;
+      if (advancedOptions.stability !== undefined) body.stability = advancedOptions.stability;
+      if (advancedOptions.voiceId) body.voice_id = isMiniMaxLegacySpeechTtsModel(profile.publicModel)
+        ? resolveMiniMaxSystemVoiceId(advancedOptions.voiceId, providerKey) || advancedOptions.voiceId
+        : advancedOptions.voiceId;
+      if (advancedOptions.emotion) body.emotion = advancedOptions.emotion;
+      if (advancedOptions.instruct) body.instruct = advancedOptions.instruct;
+      if (advancedOptions.dialogue?.length) body.dialogue = advancedOptions.dialogue;
+      if (advancedOptions.aigcWatermark !== undefined) body.aigc_watermark = advancedOptions.aigcWatermark;
+      if (advancedOptions.bitrate) body.bitrate = isCurrentMiniMaxSpeech ? Number(advancedOptions.bitrate) : advancedOptions.bitrate;
+      if (advancedOptions.channel) body.channel = isCurrentMiniMaxSpeech ? Number(advancedOptions.channel) : advancedOptions.channel;
+      if (advancedOptions.effectIntensity !== undefined) body.effect_intensity = advancedOptions.effectIntensity;
+      if (advancedOptions.effectPitch !== undefined) body.effect_pitch = advancedOptions.effectPitch;
+      if (advancedOptions.effectTimbre !== undefined) body.effect_timbre = advancedOptions.effectTimbre;
+      if (advancedOptions.effects !== undefined) body.effects = advancedOptions.effects;
+      if (advancedOptions.timberWeights !== undefined) body.timber_weights = advancedOptions.timberWeights;
+      if (advancedOptions.latexRead !== undefined) body.latex_read = advancedOptions.latexRead;
+      if (advancedOptions.pitch !== undefined) body.pitch = advancedOptions.pitch;
+      if (advancedOptions.pronunciationTone) body.pronunciation_tone = advancedOptions.pronunciationTone;
+      if (advancedOptions.sampleRate) body.sample_rate = isCurrentMiniMaxSpeech ? Number(advancedOptions.sampleRate) : advancedOptions.sampleRate;
+      if (advancedOptions.soundEffects) body.sound_effects = advancedOptions.soundEffects;
+      if (advancedOptions.textNormalizationMode) body.text_normalization_mode = advancedOptions.textNormalizationMode;
+      if (advancedOptions.volume !== undefined) body.volume = advancedOptions.volume;
     }
-    if (advancedOptions.seed !== undefined) body.seed = advancedOptions.seed;
-    if (advancedOptions.similarityBoost !== undefined) body.similarity_boost = advancedOptions.similarityBoost;
-    if (advancedOptions.stability !== undefined) body.stability = advancedOptions.stability;
-    if (advancedOptions.voiceId) body.voice_id = /^(?:minimax-speech|minimax-audio-speech)-2\.8-(?:hd|turbo)-tts$/u.test(profile.publicModel)
-      ? resolveMiniMaxSystemVoiceId(advancedOptions.voiceId, providerKey) || advancedOptions.voiceId
-      : advancedOptions.voiceId;
-    if (advancedOptions.emotion) body.emotion = advancedOptions.emotion;
-    if (advancedOptions.instruct) body.instruct = advancedOptions.instruct;
-    if (advancedOptions.dialogue?.length) body.dialogue = advancedOptions.dialogue;
-    if (advancedOptions.aigcWatermark !== undefined) body.aigc_watermark = advancedOptions.aigcWatermark;
-    if (advancedOptions.bitrate) body.bitrate = isCurrentMiniMaxSpeech ? Number(advancedOptions.bitrate) : advancedOptions.bitrate;
-    if (advancedOptions.channel) body.channel = isCurrentMiniMaxSpeech ? Number(advancedOptions.channel) : advancedOptions.channel;
-    if (advancedOptions.effectIntensity !== undefined) body.effect_intensity = advancedOptions.effectIntensity;
-    if (advancedOptions.effectPitch !== undefined) body.effect_pitch = advancedOptions.effectPitch;
-    if (advancedOptions.effectTimbre !== undefined) body.effect_timbre = advancedOptions.effectTimbre;
-    if (advancedOptions.latexRead !== undefined) body.latex_read = advancedOptions.latexRead;
-    if (advancedOptions.pitch !== undefined) body.pitch = advancedOptions.pitch;
-    if (advancedOptions.pronunciationTone) body.pronunciation_tone = advancedOptions.pronunciationTone;
-    if (advancedOptions.sampleRate) body.sample_rate = isCurrentMiniMaxSpeech ? Number(advancedOptions.sampleRate) : advancedOptions.sampleRate;
-    if (advancedOptions.soundEffects) body.sound_effects = advancedOptions.soundEffects;
-    if (advancedOptions.textNormalizationMode) body.text_normalization_mode = advancedOptions.textNormalizationMode;
-    if (advancedOptions.volume !== undefined) body.volume = advancedOptions.volume;
     const endpoint = speechEndpoint(runtime.provider, runtime.model.rawId);
     const headers = { ...authHeaders(runtime.provider), 'Content-Type': 'application/json' };
     if (isCangyuanProvider(runtime.provider)) {
@@ -289,7 +322,7 @@ export async function synthesizeSpeech(runtime: SpeechRuntime, input: SpeechRequ
         return { buffer: result.data, contentType: speechContentType(result.data, result.contentType, input.format) };
       }
       const output = result.kind === 'url'
-        ? { url: result.url }
+        ? { url: result.url, contentType: result.contentType }
         : cangyuanAudioTaskOutput(result.task, 'speech');
       const audioUrl = new URL(output.url);
       if (!['https:', 'http:'].includes(audioUrl.protocol) || audioUrl.username || audioUrl.password) {

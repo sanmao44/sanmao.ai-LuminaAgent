@@ -3,6 +3,7 @@
 import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpeechModelProfile } from '@/packages/contracts/audio-synthesis';
+import type { SpeechVoiceRegistrationModel } from '@/packages/contracts/audio-voice-registration';
 import { taskResultSoundPlayer } from '@/lib/task-result-audio';
 import './SpeechVoiceRegistration.css';
 
@@ -15,6 +16,7 @@ type RegisteredVoice = {
 
 type Props = {
   profile: SpeechModelProfile;
+  registrationModelOverride?: SpeechVoiceRegistrationModel;
   modelId?: string;
   value: string;
   onChange: (value: string) => void;
@@ -36,7 +38,8 @@ const MINIMAX_AUDIO_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 function registrationModel(profile: SpeechModelProfile) {
   if (profile.publicModel === 'voice-clone-tts') return 'voice-clone-tts';
   if (profile.publicModel === 'elevenlabs-voice-clone') return 'elevenlabs-voice-clone';
-  if (['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo', 'minimax-audio-speech-2.8-hd', 'minimax-audio-speech-2.8-turbo'].includes(profile.publicModel)) return 'minimax-voice-clone';
+  if (['minimax-speech-2.8-hd', 'minimax-speech-2.8-turbo'].includes(profile.publicModel)) return 'minimax-voice-clone';
+  if (['minimax-audio-speech-2.8-hd', 'minimax-audio-speech-2.8-turbo'].includes(profile.publicModel)) return 'minimax-audio-voice-clone';
   if (profile.publicModel === 'minimax-speech-2.8-hd-tts') return 'minimax-speech-2.8-hd-clone';
   if (profile.publicModel === 'minimax-speech-2.8-turbo-tts') return 'minimax-speech-2.8-turbo-clone';
   return '';
@@ -76,17 +79,18 @@ function isAudioFile(file: File, extension: 'mp3' | 'wav' | 'both') {
   return extension === 'mp3' ? isMp3 : isMp3 || isWav;
 }
 
-export default function SpeechVoiceRegistration({ profile, modelId, value, onChange, disabled = false }: Props) {
+export default function SpeechVoiceRegistration({ profile, registrationModelOverride, modelId, value, onChange, disabled = false }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewAbortControllerRef = useRef<AbortController | null>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
   const existingVoiceIdsRef = useRef<Set<string>>(new Set());
-  const registrationModelId = registrationModel(profile);
+  const registrationModelId = registrationModelOverride || registrationModel(profile);
   const activeModelId = typeof modelId === 'string' ? modelId : '';
   const isMiniMax = registrationModelId.startsWith('minimax-');
-  const isMiniMaxAudio = registrationModelId === 'minimax-voice-clone';
+  const isMiniMaxAudio = registrationModelId === 'minimax-audio-voice-clone';
   const isMiniMaxLegacy = registrationModelId.startsWith('minimax-speech-2.8-');
+  const isVoiceChanger = registrationModelId === 'elevenlabs-voice-changer';
   const formats = isMiniMaxLegacy ? '.mp3,audio/mpeg' : '.mp3,.wav,audio/mpeg,audio/wav';
   const [expanded, setExpanded] = useState(false);
   const [name, setName] = useState('');
@@ -193,7 +197,7 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
       setError(isMiniMaxLegacy ? 'Speech 2.8 克隆登记仅接受 MP3 录音。' : '克隆登记仅接受 MP3 或 WAV 录音。');
       return;
     }
-    const maximumUploadBytes = isMiniMaxAudio ? MINIMAX_AUDIO_MAX_UPLOAD_BYTES : LEGACY_MAX_UPLOAD_BYTES;
+    const maximumUploadBytes = isMiniMaxAudio || isVoiceChanger ? MINIMAX_AUDIO_MAX_UPLOAD_BYTES : LEGACY_MAX_UPLOAD_BYTES;
     if (file.size > maximumUploadBytes) {
       setError('录音不能超过 ' + Math.round(maximumUploadBytes / 1024 / 1024) + ' MiB。');
       return;
@@ -204,7 +208,8 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
       const seconds = await readVoiceRecordingDuration(file);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('无法读取录音时长，请检查文件后重试。');
       if (isMiniMaxAudio && (seconds < 10 || seconds > 300)) throw new Error('MiniMax Audio 录音时长需为 10–300 秒，请调整后重试。');
-      if (!isMiniMax && (seconds < 3 || seconds > 60)) throw new Error('通用克隆录音需约 3–60 秒，请调整后重试。');
+      if (isVoiceChanger && seconds > 300) throw new Error('变声音频最长 5 分钟，请裁剪后重新上传。');
+      if (!isMiniMax && !isVoiceChanger && (seconds < 3 || seconds > 60)) throw new Error('通用克隆录音需约 3–60 秒，请调整后重试。');
       const form = new FormData();
       form.set('file', file);
       form.set('kind', 'audio');
@@ -339,9 +344,9 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
   }
 
   return (
-    <section className="speech-voice-registration" aria-label="克隆音色管理">
+    <section className="speech-voice-registration" aria-label={isVoiceChanger ? '变声音色管理' : '克隆音色管理'}>
       <div className="speech-voice-registration-heading">
-        <span>克隆音色</span>
+        <span>{isVoiceChanger ? '变声音色' : '克隆音色'}</span>
         <button type="button" className="speech-voice-registration-toggle" aria-expanded={expanded} onClick={() => {
           const next = !expanded;
           setExpanded(next);
@@ -350,7 +355,7 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
           {expanded ? '收起管理' : '管理音色'}
         </button>
       </div>
-      <p className="speech-voice-registration-note">{isMiniMaxAudio ? 'MiniMax Audio 的登记音色可用于高保真与快速朗读；其编号与 Speech 2.8 音色池分开。' : isMiniMaxLegacy ? 'Speech 2.8 HD 与 Turbo 共用登记音色编号；该音色池与 MiniMax Audio 分开。' : isMiniMax ? 'MiniMax 音色编号仅适用于对应的 MiniMax 型号。' : '通用克隆音色编号仅适用于通用型号。'}</p>
+      <p className="speech-voice-registration-note">{isVoiceChanger ? '先登记本人所有或已获授权的音色，再用于变声；登记免费。音色编号只用于 ElevenLabs 变声。' : isMiniMaxAudio ? 'MiniMax Audio 的登记音色可用于高保真与快速朗读；其编号与 Speech 2.8 音色池分开。' : isMiniMaxLegacy ? 'Speech 2.8 HD 与 Turbo 共用登记音色编号；该音色池与 MiniMax Audio 分开。' : isMiniMax ? 'MiniMax 音色编号仅适用于对应的 MiniMax 型号。' : '通用克隆音色编号仅适用于通用型号。'}</p>
       {expanded && <div className="speech-voice-registration-body">
         <div className="speech-voice-registration-list-heading">
           <strong>已登记音色</strong>
@@ -381,9 +386,9 @@ export default function SpeechVoiceRegistration({ profile, modelId, value, onCha
               if (file) void uploadRecording(file);
             }} />
             <button type="button" className="speech-voice-registration-upload" onClick={() => fileInputRef.current?.click()} disabled={disabled || uploading || registering}>
-              {uploading ? '正在上传并检查…' : fileName || `选择 ${isMiniMaxLegacy ? 'MP3' : 'MP3 / WAV'} 录音`}
+          {uploading ? '正在上传并检查…' : fileName || `选择 ${isMiniMaxLegacy ? 'MP3' : 'MP3 / WAV'} 录音`}
             </button>
-            <small>{isMiniMaxAudio ? 'MP3 / WAV；10–300 秒，最大 50 MiB。' : isMiniMaxLegacy ? 'Speech 2.8 仅接受 MP3；最大 25 MiB。' : isMiniMax ? 'MP3 或 WAV；最大 25 MiB。' : 'MP3 或 WAV；录音时长约 3–60 秒。'}{duration !== null ? ' · ' + duration.toFixed(1) + ' 秒' : ''}{expiresAt ? ' · 链接有效至 ' + new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</small>
+            <small>{isVoiceChanger ? 'MP3 / WAV；最长 5 分钟，最大 50 MiB（本站上传限制）。' : isMiniMaxAudio ? 'MP3 / WAV；10–300 秒，最大 50 MiB。' : isMiniMaxLegacy ? 'Speech 2.8 仅接受 MP3；最大 25 MiB。' : isMiniMax ? 'MP3 或 WAV；最大 25 MiB。' : 'MP3 或 WAV；录音时长约 3–60 秒。'}{duration !== null ? ' · ' + duration.toFixed(1) + ' 秒' : ''}{expiresAt ? ' · 链接有效至 ' + new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</small>
           </div>
           {isMiniMaxAudio && <>
             <label className="speech-voice-registration-field">

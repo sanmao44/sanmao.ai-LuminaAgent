@@ -41,6 +41,9 @@ type PublicMcpDependencies = {
   createDispatcher(lookup: PinnedLookup): Agent;
 };
 
+export type PinnedPublicHttpsRequest = { response: Response; dispose(): Promise<void> };
+export type PinnedPublicHttpsRequestFactory = (input: string | URL, init: RequestInit) => Promise<PinnedPublicHttpsRequest>;
+
 function isBlockedAddress(address: string) {
   const normalized = address.replace(/^\[|\]$/g, '');
   const family = isIP(normalized);
@@ -93,11 +96,11 @@ function createAgent(lookup: PinnedLookup) {
  * addresses, reject redirect following and retain the dispatcher until the
  * bounded MCP response body has been consumed.
  */
-export async function createPinnedPublicMcpRequest(
+export async function createPinnedPublicHttpsRequest(
   input: string | URL,
   init: RequestInit,
   overrides: Partial<PublicMcpDependencies> = {},
-): Promise<PublicMcpRequest> {
+): Promise<PinnedPublicHttpsRequest> {
   const url = publicUrl(input);
   const dependencies: PublicMcpDependencies = {
     resolveAddresses: resolvePublicAddresses,
@@ -141,3 +144,6 @@ export async function createPinnedPublicMcpRequest(
     throw error;
   }
 }
+
+/** Compatibility name used by the Remote MCP adapter. */
+export const createPinnedPublicMcpRequest = createPinnedPublicHttpsRequest;

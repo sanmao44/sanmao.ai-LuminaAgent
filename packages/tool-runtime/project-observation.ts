@@ -1,4 +1,6 @@
-import type { AgentProjectTerminalResult, ProjectTerminalObservation } from '../contracts/project-terminal';
+import type { AgentProjectTerminalResult, ProjectTerminalObservation, ProjectToolAvailability } from '../contracts/project-terminal';
+
+const projectToolNames: (keyof ProjectToolAvailability)[] = ['ffmpeg', 'ffprobe', 'pandoc', 'soffice'];
 
 export const markers = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'tsconfig.json',
   'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'src', 'tests', 'test', 'app', 'node_modules'];
@@ -30,7 +32,14 @@ export function projectObservation(result: Pick<AgentProjectTerminalResult, 'std
       const files = value.markers;
       if (command === probe) {
         if (!Array.isArray(names) || !Array.isArray(files)) return;
-        return { markers: markers.filter(key => files.includes(key)), scripts: scripts.filter(key => names.includes(key)) };
+        const reported = value.tools && typeof value.tools === 'object' && !Array.isArray(value.tools)
+          ? value.tools as Record<string, unknown> : undefined;
+        const toolStatus: ProjectToolAvailability = {};
+        for (const name of projectToolNames) {
+          if (typeof reported?.[name] === 'boolean') toolStatus[name] = reported[name];
+        }
+        return { markers: markers.filter(key => files.includes(key)), scripts: scripts.filter(key => names.includes(key)),
+          ...(Object.keys(toolStatus).length ? { tools: toolStatus } : {}) };
       }
       if (names && typeof names === 'object' && !Array.isArray(names)) {
         return { scripts: scripts.filter(key => typeof (names as Record<string, unknown>)[key] === 'string') };

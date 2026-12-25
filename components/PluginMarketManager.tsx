@@ -484,7 +484,6 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
           setConnectorTokens({});
           setOpen(true);
         }}
-        title="插件市场"
         aria-label="插件市场"
         data-tooltip="插件市场"
       >

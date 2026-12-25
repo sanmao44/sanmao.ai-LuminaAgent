@@ -229,6 +229,7 @@ export function canvasVariantImageNodeData(input: {
   taskId?: string;
   prompt: string;
   params: ImageCreationSettings;
+  layerSet?: CanvasNodeData["layerSet"];
   operation?: "generate" | "edit" | "reference-generate";
   linkedIds: readonly string[];
   sourceGeneratorId: string;
@@ -242,6 +243,7 @@ export function canvasVariantImageNodeData(input: {
   return {
     role: "变体结果",
     model: input.modelName || input.params.model,
+    ...(input.layerSet ? { layerSet: input.layerSet } : {}),
     generation: {
       kind: "image",
       prompt: input.prompt,

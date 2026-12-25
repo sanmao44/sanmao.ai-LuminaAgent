@@ -40,7 +40,7 @@ const VIDEO_FAMILY_PATTERN = /(?:^|[^a-z0-9])(?:video|sora|veo|seedance|kling|ha
  * 明确不是对话模型的家族：向量、重排、OCR、内容审核、语音转写与识别。
  * 只用来把它们标成「未分类」，不参与任何生成任务。
  */
-const NON_CONVERSATIONAL_PATTERN = /embedding|embed[-_ ]?model|reranker|rerank|ocr(?![a-z])|moderation|classifier|whisper|transcri|asr(?![a-z])|sense[-_ ]?voice|resnet|yolo|clip[-_ ]?vit|bge[-_]|jina[-_ ]?(?:clip|embedding)/;
+const NON_CONVERSATIONAL_PATTERN = /deepseek[-_ ]?tools?[-_ ]?(?:search|fetch)|embedding|embed[-_ ]?model|reranker|rerank|ocr(?![a-z])|moderation|classifier|whisper|transcri|asr(?![a-z])|sense[-_ ]?voice|resnet|yolo|clip[-_ ]?vit|bge[-_]|jina[-_ ]?(?:clip|embedding)/;
 
 /** 判断这个模型是不是「非生成类」（向量、OCR、ASR 等），不该出现在对话/生成下拉里。 */
 export function isNonConversationalModelId(value: unknown) {
@@ -50,7 +50,8 @@ export function isNonConversationalModelId(value: unknown) {
 /** 判断一个模型 id / 展示名是不是「念台词」的配音模型。 */
 export function isSpeechModelId(value: unknown) {
   const text = String(value ?? '').toLowerCase();
-  return SPEECH_MODEL_PATTERN.test(text) && !SPEECH_HOST_PATTERN.test(text);
+  const registrationOnlyModel = /(?:^|[/:-])minimax-speech-2\.8-(?:hd|turbo)-clone(?:$|@id\d+$)/i.test(text);
+  return SPEECH_MODEL_PATTERN.test(text) && !SPEECH_HOST_PATTERN.test(text) && !registrationOnlyModel;
 }
 
 export function isAudioTranscriptionModelId(value: unknown) {

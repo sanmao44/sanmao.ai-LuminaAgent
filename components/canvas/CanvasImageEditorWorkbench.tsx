@@ -36,6 +36,7 @@ import {
   type OutpaintMargins,
 } from "@/lib/canvas/image-operations";
 import { nodeSize } from "@/lib/canvas/model";
+import { canvasOutpaintPrompt, DEFAULT_CANVAS_OUTPAINT_PROMPT } from "@/lib/canvas/outpaint-prompt";
 
 export type CanvasImageEditorSaveMode = "new" | "replace";
 
@@ -96,7 +97,6 @@ type PreviewPan = { startX: number; startY: number; startOffset: Point };
 const PREVIEW_MIN_ZOOM = 1;
 const PREVIEW_MAX_ZOOM = 4;
 
-const DEFAULT_OUTPAINT_PROMPT = "只补全新增的白色区域，沿原图边缘自然延续内容、透视和光线；原图区域保持不变。";
 const TABS: Array<{ id: CanvasImageEditorOperation | "upscale"; label: string }> = [
   { id: "upscale", label: "超分" },
   { id: "outpaint", label: "扩图" },
@@ -175,7 +175,7 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [flipX, setFlipX] = useState(false);
   const [flipY, setFlipY] = useState(false);
-  const [prompt, setPrompt] = useState(DEFAULT_OUTPAINT_PROMPT);
+  const [prompt, setPrompt] = useState(DEFAULT_CANVAS_OUTPAINT_PROMPT);
   const spacePressedRef = useRef(false);
 
   useEffect(() => {
@@ -477,7 +477,7 @@ export default function CanvasImageEditorWorkbench({ node, document, stageRef, o
     setBusy(true);
     setError("");
     try {
-      if (operation === "outpaint") await onSave({ operation, saveMode, margins, prompt: prompt.trim() || DEFAULT_OUTPAINT_PROMPT, inputSize: sourceSize });
+      if (operation === "outpaint") await onSave({ operation, saveMode, margins, prompt: canvasOutpaintPrompt(prompt), inputSize: sourceSize });
       else if (operation === "resize") await onSave({ operation, saveMode, target: resizeTargetSize(sourceSize, resizeLongEdge), inputSize: sourceSize });
       else if (operation === "crop") await onSave({ operation, saveMode, rect: clampImageRect(cropRect, sourceSize, cropAspect), inputSize: sourceSize, aspect: cropAspect });
       else if (operation === "grid") await onSave({ operation, lines: gridLines, inputSize: sourceSize });

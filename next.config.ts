@@ -7,6 +7,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['@anthropic-ai/claude-agent-sdk', '@huggingface/transformers', 'puppeteer-core'],
   outputFileTracingRoot: path.resolve(process.cwd()),
   outputFileTracingIncludes: {
+    '/api/ps2ae': ['./lib/ps2ae/scripts/*'],
     '/api/canvas/video-trim': ['./node_modules/ffmpeg-static/ffmpeg*'],
     '/api/canvas/video-depth/probe': ['./node_modules/ffmpeg-static/ffmpeg*'],
     '/api/canvas/video-depth/encode': ['./node_modules/ffmpeg-static/ffmpeg*'],

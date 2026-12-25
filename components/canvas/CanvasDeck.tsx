@@ -375,6 +375,8 @@ const CanvasDeck = forwardRef<HTMLDivElement, CanvasDeckProps>(function CanvasDe
                 )}
                 <CreationParameterEditor
                   settings={settings}
+                  prompt={activeDeckPrompt}
+                  onPromptChange={(value) => onPromptChange(value, value.length)}
                   runtime={runtime}
                   unavailableModelId={deckModelState.unavailableModelId}
                   referenceCount={composerReferences.length}

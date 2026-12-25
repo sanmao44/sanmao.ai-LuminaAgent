@@ -5,6 +5,8 @@ import type { ComponentType } from "react";
 import { isProviderModelLibraryEnabled } from "@/lib/provider-availability";
 import { isManualModelProvider, providerPlatformLabel, providerTypeLabel } from "@/lib/provider-presentation";
 import type { ProviderConnection } from "@/lib/types";
+import CangyuanPricingCatalog from "@/components/cangyuan/CangyuanPricingCatalog";
+import CangyuanDeepSeekOcr from "@/components/cangyuan/CangyuanDeepSeekOcr";
 
 type ProviderIcon = ComponentType<{ name: string; size?: number }>;
 
@@ -90,10 +92,13 @@ export default function ProviderList({
                 type="button"
                 disabled={!isManualModelProvider(provider)}
                 onClick={() => onOpenManualModelDialog(provider)}
-                title="手动登记模型"
               >
                 手动添加模型
               </button>
+              {provider.platform === "cangyuan" && <>
+                <CangyuanPricingCatalog />
+                <CangyuanDeepSeekOcr providerId={provider.id} />
+              </>}
               <button type="button" onClick={() => onOpenEdit(provider)}>
                 修改
               </button>

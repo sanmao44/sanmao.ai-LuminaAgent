@@ -11,7 +11,7 @@ import { createTsRequire } from './ts-require.mjs';
 const { isCreativeReviewReport } = createTsRequire(process.cwd())('./packages/contracts/creative-review');
 
 const { main: review } = await buildLibModules(
-  ['lib/image-storage', 'lib/media-paths', 'lib/creative-review/visual-evidence', 'lib/creative-review/image'],
+  ['lib/media-file-storage', 'lib/image-storage', 'lib/media-paths', 'lib/creative-review/visual-evidence', 'lib/creative-review/image'],
   'lib/creative-review/image',
 );
 

@@ -5,6 +5,9 @@ import type { CangyuanMusicModelProfile, CangyuanMusicOptions } from '@/packages
 import SelectMenu from '@/components/SelectMenu';
 import CangyuanSuggestionInput from '@/components/cangyuan/CangyuanSuggestionInput';
 import CangyuanMediaUploadField from '@/components/cangyuan/CangyuanMediaUploadField';
+import SpeechVoiceRegistration from '@/components/audio/SpeechVoiceRegistration';
+import { getSpeechModelProfile } from '@/packages/contracts/audio-synthesis';
+import type { SpeechVoiceRegistrationModel } from '@/packages/contracts/audio-voice-registration';
 import './CangyuanMusicOptionsFields.css';
 
 const NOTES = [
@@ -38,13 +41,15 @@ type Props = {
   onChange: (options: CangyuanMusicOptions) => void;
   onUploadStateChange?: (fieldId: string, uploading: boolean) => void;
   alwaysVisible?: boolean;
+  modelId?: string;
 };
 
 export function cangyuanMusicTaskKindName(profile: Pick<CangyuanMusicModelProfile, 'family'> | null | undefined) {
+  if (profile?.family === 'elevenlabs-audio-processing') return '音频处理';
   return profile?.family === 'suno-sfx' || profile?.family === 'elevenlabs-sfx' ? '音效' : '音乐';
 }
 
-export default function CangyuanMusicOptionsFields({ profile, options, onChange, onUploadStateChange, alwaysVisible = false }: Props) {
+export default function CangyuanMusicOptionsFields({ profile, options, onChange, onUploadStateChange, alwaysVisible = false, modelId }: Props) {
   const supports = (key: keyof CangyuanMusicOptions) => profile.allowedOptions.includes(key);
   const update = (patch: Partial<CangyuanMusicOptions>) => onChange({ ...options, ...patch });
   const [customPersonaModelSelected, setCustomPersonaModelSelected] = useState(() =>
@@ -201,6 +206,96 @@ export default function CangyuanMusicOptionsFields({ profile, options, onChange,
           <small>高码率 MP3 会增加费用；一次任务可能返回多段音频。</small>
         </div>
         <p className="cangyuan-model-note">提示词最多 4000 字符。时长只支持 10、30、60、120 或 180 秒；未指定时默认 30 秒。</p>
+      </div>
+    );
+  }
+
+  if (profile.family === 'elevenlabs-audio-processing') {
+    const isVoiceChanger = profile.modelId === 'elevenlabs-voice-changer';
+    const durationRange = profile.durationMinutesRange;
+    const registrationProfile = getSpeechModelProfile('elevenlabs-voice-clone', 'cangyuan');
+    const updateDurationFromFile = (seconds: number | null) => update({
+      durationMinutes: seconds === null ? undefined : Math.round(seconds / 60 * 10_000) / 10_000,
+    });
+    const modelVersionOptions = [
+      { value: 'multilingual', label: '多语言' },
+      { value: 'english', label: '英语（仅用于英语录音）' },
+    ];
+    const responseFormatOptions = (profile.responseFormatSuggestions || []).map((value) => ({
+      value,
+      label: value.toUpperCase(),
+    }));
+    const sampleRateOptions = (profile.sampleRateSuggestions || []).map((value) => ({
+      value,
+      label: `${value} Hz`,
+    }));
+    return (
+      <div className="cangyuan-music-options cangyuan-music-options-audio-processing">
+        <CangyuanMediaUploadField
+          fieldId={`cangyuan-${profile.modelId}-audio`}
+          kind="audio"
+          label={isVoiceChanger ? '要变声的录音' : '待处理录音'}
+          value={options.audioUrl ?? ''}
+          onChange={(audioUrl) => update({ audioUrl: audioUrl || undefined })}
+          onAudioDurationChange={updateDurationFromFile}
+          onUploadingChange={onUploadStateChange}
+          maxDurationSeconds={isVoiceChanger ? 300 : undefined}
+          minDurationSeconds={isVoiceChanger ? undefined : 4.62}
+          accept=".mp3,.wav,audio/mpeg,audio/wav"
+          note={isVoiceChanger ? '仅 MP3 / WAV，最长 5 分钟；每分钟 3.36 元。' : '仅 MP3 / WAV，最短约 4.6 秒；每分钟 3.36 元。'}
+        />
+        <label className="cangyuan-music-text-field">
+          <span>音频时长（分钟，按此计费）</span>
+          <input
+            aria-label="音频时长（分钟）"
+            type="number"
+            min={durationRange?.[0]}
+            max={durationRange?.[1]}
+            step="0.001"
+            value={options.durationMinutes ?? ''}
+            onChange={(event) => update({ durationMinutes: event.target.value === '' ? undefined : Number(event.target.value) })}
+            placeholder="上传后自动读取，也可手动填写"
+          />
+          <small>{isVoiceChanger ? '源音频最长 5 分钟；费用按填写的时长计算。' : '最短约 0.077 分钟；费用按填写的时长计算。'}</small>
+        </label>
+        {isVoiceChanger && <>
+          <label className="cangyuan-music-text-field">
+            <span>已登记的变声音色编号</span>
+            <input value={options.voiceId ?? ''} onChange={(event) => update({ voiceId: event.target.value || undefined })} placeholder="登记或粘贴 voice_id" />
+          </label>
+          {registrationProfile && modelId && <SpeechVoiceRegistration
+            profile={registrationProfile}
+            registrationModelOverride={'elevenlabs-voice-changer' satisfies SpeechVoiceRegistrationModel}
+            modelId={modelId}
+            value={options.voiceId ?? ''}
+            onChange={(voiceId) => update({ voiceId: voiceId || undefined })}
+          />}
+          <div className="cangyuan-music-fields-grid">
+            <div className="cangyuan-music-text-field">
+              <span>语言版本</span>
+              <CangyuanSuggestionInput value={options.modelVersion ?? ''} ariaLabel="变声语言版本" options={modelVersionOptions} placeholder="默认多语言" onChange={(value) => update({ modelVersion: value || undefined })} />
+              <small>英语档只适合英语录音；选项可按服务端支持值输入。</small>
+            </div>
+            <label className="cangyuan-music-text-field">
+              <span>随机种子</span>
+              <input aria-label="变声随机种子" type="number" min="0" step="1" value={options.seed ?? ''} onChange={(event) => update({ seed: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="留空则随机" />
+            </label>
+          </div>
+          <div className="cangyuan-music-fields-grid">
+            {(['similarityBoost', 'stability'] as const).map((key) => (
+              <label className="cangyuan-music-text-field" key={key}>
+                <span>{key === 'similarityBoost' ? '音色相似度' : '稳定度'}</span>
+                <input aria-label={key === 'similarityBoost' ? '音色相似度' : '稳定度'} type="number" min="0" max="1" step="0.01" value={options[key] ?? ''} onChange={(event) => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="默认" />
+              </label>
+            ))}
+          </div>
+          <label className="cangyuan-checkbox-field"><input type="checkbox" checked={options.removeBackgroundNoise ?? false} onChange={(event) => update({ removeBackgroundNoise: event.target.checked })} /><span>先去除背景噪声（不另收费）</span></label>
+          <div className="cangyuan-music-fields-grid">
+            <div className="cangyuan-music-text-field"><span>输出格式</span><CangyuanSuggestionInput value={options.responseFormat ?? ''} ariaLabel="变声输出格式" options={responseFormatOptions} placeholder="默认 MP3" onChange={(value) => update({ responseFormat: value || undefined })} /></div>
+            <div className="cangyuan-music-text-field"><span>采样率</span><CangyuanSuggestionInput value={options.sampleRate ?? ''} ariaLabel="变声采样率" options={sampleRateOptions} placeholder="自动选择" onChange={(value) => update({ sampleRate: value || undefined })} /></div>
+          </div>
+        </>}
+        <p className="cangyuan-model-note">{isVoiceChanger ? '一次只处理一段录音。变声会保留原录音的停顿和语气，结果在当前任务列表中轮询。' : '一次处理一段录音；完成后直接使用任务返回的音频地址。'}</p>
       </div>
     );
   }

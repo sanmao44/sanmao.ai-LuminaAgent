@@ -7,6 +7,8 @@ import ModelPicker from '@/components/ModelPicker';
 import SelectMenu from '@/components/SelectMenu';
 import { supportedTranscriptionModels } from '@/components/audio/model-options';
 import type { AudioTranscriptionResult } from '@/packages/contracts/audio-transcription';
+import { isCangyuanFileOnlyTranscriptionModel } from '@/packages/contracts/audio-transcription';
+import { isCangyuanProvider } from '@/lib/cangyuan-provider';
 import type { GenerationLog } from '@/lib/generation-log';
 import { listGenerationLogs } from '@/lib/generation-log-client';
 import type { PublicState } from '@/lib/types';
@@ -64,6 +66,8 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
   const models = useMemo(() => audioTranscriptionModels(state), [state]);
   const [modelId, setModelId] = useState('');
   const model = models.find((item) => item.id === modelId) || models[0];
+  const modelProvider = state.providers.find((provider) => provider.id === model?.providerId);
+  const modelFileOnly = Boolean(model && isCangyuanProvider(modelProvider) && isCangyuanFileOnlyTranscriptionModel(model.rawId));
   const [file, setFile] = useState<File | null>(null);
   const [language, setLanguage] = useState('');
   const [customLanguage, setCustomLanguage] = useState('');
@@ -110,11 +114,15 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
     const form = new FormData();
     form.set('file', file);
     form.set('modelId', model.id);
-    const requestedLanguage = language === '__custom' ? customLanguage.trim() : language;
-    if (requestedLanguage) form.set('language', requestedLanguage);
-    if (prompt.trim()) form.set('prompt', prompt.trim());
-    form.set('responseFormat', format);
-    form.set('temperature', String(temperature));
+    if (modelFileOnly) {
+      form.set('responseFormat', 'json');
+    } else {
+      const requestedLanguage = language === '__custom' ? customLanguage.trim() : language;
+      if (requestedLanguage) form.set('language', requestedLanguage);
+      if (prompt.trim()) form.set('prompt', prompt.trim());
+      form.set('responseFormat', format);
+      form.set('temperature', String(temperature));
+    }
     try {
       const response = await fetch('/api/audio/transcriptions', { method: 'POST', body: form, signal: controller.signal });
       const payload = await response.json() as { result?: AudioTranscriptionResult; error?: string };
@@ -145,15 +153,17 @@ export default function AudioTranscription({ state, onOpenModels, onNotify }: { 
         <button className={styles.upload} type="button" disabled={busy} onClick={() => inputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!busy) chooseFile(event.dataTransfer.files[0]); }}>
           <WorkspaceIcon name={file ? 'audio' : 'upload'} size={22} /><strong>{file ? file.name : '上传或拖入音频'}</strong><span>{file ? (file.size / 1024 / 1024).toFixed(1) + ' MiB · 点击替换' : '支持 MP3、WAV、OGG、M4A、FLAC、WebM、PCM · 最大 50 MiB'}</span>
         </button>
-        <div className="cangyuan-speech-field"><span>录音语言</span><SelectMenu value={language} onChange={setLanguage} ariaLabel="录音语言" options={LANGUAGES} className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" /></div>
-        {language === '__custom' && <label className="cangyuan-speech-field"><span>语言代码</span><input value={customLanguage} onChange={(event) => setCustomLanguage(event.target.value)} placeholder="例如 it（意大利语）" maxLength={30} /></label>}
-        <details className={styles.details}><summary>识别提示与更多设置</summary><div className={styles.advanced}>
-          <label className="cangyuan-music-text-field"><span>专有名词提示（可选）</span><textarea rows={3} value={prompt} maxLength={12000} onChange={(event) => setPrompt(event.target.value)} placeholder="例如：人名、品牌名、行业术语或口头禅" /><small>帮助准确识别，填写原音频中可能出现的词语。</small></label>
-          <div className="cangyuan-speech-field"><span>结果内容</span><SelectMenu value={format} onChange={setFormat} ariaLabel="转写结果格式" options={[...AUDIO_TRANSCRIPTION_FORMATS]} className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" /></div>
-          <label className={styles.temperature}><span>识别稳定性</span><input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(event) => setTemperature(Number(event.target.value))} /><output>{temperature === 0 ? '最稳定' : temperature.toFixed(2)}</output><small>默认最稳定；提高后结果会更灵活。</small></label>
-        </div></details>
+        {modelFileOnly ? <small className="cangyuan-speech-note">该型号当前没有单独登记参数，只提交模型名和音频文件。</small> : <>
+          <div className="cangyuan-speech-field"><span>录音语言</span><SelectMenu value={language} onChange={setLanguage} ariaLabel="录音语言" options={LANGUAGES} className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" /></div>
+          {language === '__custom' && <label className="cangyuan-speech-field"><span>语言代码</span><input value={customLanguage} onChange={(event) => setCustomLanguage(event.target.value)} placeholder="例如 it（意大利语）" maxLength={30} /></label>}
+          <details className={styles.details}><summary>识别提示与更多设置</summary><div className={styles.advanced}>
+            <label className="cangyuan-music-text-field"><span>专有名词提示（可选）</span><textarea rows={3} value={prompt} maxLength={12000} onChange={(event) => setPrompt(event.target.value)} placeholder="例如：人名、品牌名、行业术语或口头禅" /><small>帮助准确识别，填写原音频中可能出现的词语。</small></label>
+            <div className="cangyuan-speech-field"><span>结果内容</span><SelectMenu value={format} onChange={setFormat} ariaLabel="转写结果格式" options={[...AUDIO_TRANSCRIPTION_FORMATS]} className="cangyuan-field-select" menuClassName="cangyuan-field-select-menu" /></div>
+            <label className={styles.temperature}><span>识别稳定性</span><input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(event) => setTemperature(Number(event.target.value))} /><output>{temperature === 0 ? '最稳定' : temperature.toFixed(2)}</output><small>默认最稳定；提高后结果会更灵活。</small></label>
+          </div></details>
+        </>}
         {error && <p className="cangyuan-task-error" role="alert">{error}</p>}
-        <div className="cangyuan-submit-row"><span>{busy ? '正在上传并识别录音…' : '文字结果会保留在右侧'}</span><button type="button" className="cangyuan-primary-button" disabled={busy || !file || !model || language === '__custom' && !customLanguage.trim()} onClick={() => void submit()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在识别…' : '开始转写'}</button></div>
+        <div className="cangyuan-submit-row"><span>{busy ? '正在上传并识别录音…' : '文字结果会保留在右侧'}</span><button type="button" className="cangyuan-primary-button" disabled={busy || !file || !model || !modelFileOnly && language === '__custom' && !customLanguage.trim()} onClick={() => void submit()}><WorkspaceIcon name="upRight" size={17} />{busy ? '正在识别…' : '开始转写'}</button></div>
       </>}
     </section>
     <section className="cangyuan-studio-results" aria-label="音频转写结果">

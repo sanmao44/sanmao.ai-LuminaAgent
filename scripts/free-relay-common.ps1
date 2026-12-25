@@ -20,10 +20,8 @@ function Test-SanmaoFreeRelayRequested {
     [bool]$ExplicitMediaRelayConfigured = $false
   )
 
-  # Keep a free quick tunnel in standby whenever the application needs public
-  # media URLs. The configured shared relay remains the primary route; the
-  # tunnel is used only when the shared route cannot be reached. An explicit
-  # user relay is respected and does not get silently replaced.
+  # Keep the shared relay first in relayCandidates and maintain a private-token
+  # Quick Tunnel standby unless the user has configured a different public relay.
   return $MediaRelayRequired -and -not $ExplicitMediaRelayConfigured
 }
 

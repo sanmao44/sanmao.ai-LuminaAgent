@@ -63,6 +63,17 @@ test('speech profiles distinguish official model limits from the platform input 
   assert.equal(speechContract.getSpeechModelProfile('minimax-speech-2.8-turbo-tts', 'cangyuan').requiresVoiceId, true);
   assert.equal(speechContract.getSpeechModelProfile('minimax-speech-2.8-hd-tts', 'other-provider'), null);
   assert.deepEqual(speechContract.getSpeechModelResponseFormats('minimax-speech-2.8-hd-tts', undefined, 'cangyuan'), ['mp3', 'wav', 'flac']);
+  const deepSeekTts = speechContract.getSpeechModelProfile('deepseek-tools-tts', 'cangyuan');
+  assert.deepEqual(deepSeekTts.suggestedVoices, ['stella', 'tide']);
+  assert.equal(deepSeekTts.defaultVoice, 'stella');
+  assert.deepEqual(speechContract.getSpeechModelResponseFormats('deepseek-tools-tts', undefined, 'cangyuan'), ['wav', 'pcm']);
+  assert.equal(deepSeekTts.parameterContract, undefined);
+  for (const model of ['seed-tts-3.0', 'qwen3-tts']) {
+    const profile = speechContract.getSpeechModelProfile(model, 'cangyuan');
+    assert.equal(profile?.parameterContract, 'model-input-only', model);
+    assert.deepEqual(speechContract.getSpeechModelResponseFormats(model, undefined, 'cangyuan'), []);
+    assert.equal(speechContract.getSpeechModelProfile(model, 'other-provider'), null);
+  }
   assert.deepEqual(speechContract.getSpeechModelSpeedRange('minimax-speech-2.8-turbo-tts', undefined, 'cangyuan'), { min: 0.5, max: 2 });
   assert.deepEqual(speechContract.getSpeechModelSpeedRange('voice-clone-tts', 'elevenlabs-v4', 'cangyuan'), { min: 0.7, max: 1.2 });
   for (const engine of [undefined, 'qwen3', 'chatterbox']) {
@@ -115,6 +126,32 @@ test('MiniMax 2.8 speech options survive contract parsing without altering other
   });
   assert.deepEqual(received, options);
 });
+test('MiniMax Audio names share one profile and opaque effects and timber weights pass unchanged', async () => {
+  const profile = speechContract.getSpeechModelProfile('provider:minimax-speech-2.8-hd@ID53744', 'cangyuan');
+  assert.ok(profile.advancedOptionKeys.includes('effects'));
+  assert.ok(profile.advancedOptionKeys.includes('timberWeights'));
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-speech-2.8-hd@ID53744'), true);
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-audio-speech-2.8-turbo'), true);
+  assert.equal(speechContract.isMiniMaxAudioSpeechModel('minimax-speech-2.8-hd-tts'), false);
+  assert.equal(speechContract.isMiniMaxLegacySpeechTtsModel('minimax-speech-2.8-hd-tts'), true);
+
+  const effects = { providerOpaqueOption: { enabled: true } };
+  const timberWeights = [{ providerOpaqueOption: 0.7 }];
+  const options = {
+    text: 'MiniMax Audio 参数测试', modelId: 'provider:minimax-speech-2.8-hd@ID53744',
+    effects, timberWeights,
+  };
+  let received;
+  const port = { synthesize: async (input) => {
+    received = input;
+    return { data: new Uint8Array([1]), contentType: 'audio/mpeg', extension: 'mp3', engine: 'provider' };
+  } };
+  await application.synthesizeAudioRequest(options, port);
+  assert.deepEqual(received, options);
+  await assert.rejects(application.synthesizeAudioRequest({ ...options, effects: [] }, port), /效果配置必须是 JSON 对象/);
+  await assert.rejects(application.synthesizeAudioRequest({ ...options, timberWeights: {} }, port), /音色权重必须是 JSON 数组/);
+});
+
 test('dialogue synthesis keeps structured lines and enforces common input shape limits', async () => {
   let received;
   const port = { synthesize: async (input) => {

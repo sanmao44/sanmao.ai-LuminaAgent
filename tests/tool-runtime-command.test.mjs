@@ -153,3 +153,55 @@ test('project terminal sends only redacted diagnostics and classifies only a con
   assert.ok(!timeoutResult.failure.evidence.some((item) => item.signal === 'process_exit_code'));
   assert.doesNotMatch(timeout.message.content, /fixture-private-token/u);
 });
+
+test('Tool Runtime adapter routes background project terminals into durable jobs', async () => {
+  const { createToolExecutionAdapter } = load('./packages/tool-runtime/adapter');
+  const directory = 'C:\\authorized';
+  let started;
+  let foreground = false;
+  const terminal = {
+    listAuthorizedRoots: () => [directory],
+    validateDirectory: (candidate, roots) => roots.includes(candidate)
+      ? { ok: true, directory: candidate }
+      : { ok: false, reason: 'denied' },
+    run: async () => { foreground = true; throw new Error('background call used foreground execution'); },
+  };
+  const state = {
+    generatedFiles: [], mcpToolCallCount: 0, mcpTurnBudget: 0, usedMcpTools: [], browserUses: [],
+    browserRecoveryNeeded: false, generated: [], browserDownloadCount: 0, stalledMcpReason: '',
+    batchItems: [], generations: [], recentPageText: '', skillToolCalls: 0, skillInstalls: 0,
+    generatedArtifactCount: 0, usedSkills: [],
+  };
+  const execute = createToolExecutionAdapter({
+    state,
+    toolExecutionKind: () => 'command',
+    mcpTools: [],
+    reportToolProgress: () => {},
+    agentToolProgress: () => null,
+    requestController: new AbortController(),
+    normalizeGeneratedFile: () => null,
+    skillContext: {},
+    skillInstaller: { kind: 'agent', name: 'test', detail: 'test' },
+    parseToolArguments: (raw) => JSON.parse(raw || '{}'),
+    mcpPorts: {}, imagePorts: {}, artifactInfrastructure: {},
+    validateCanvasPatch: () => ({ ok: true }),
+    agentRunId: 'run-background-test',
+    executionPublicState: { settings: {} },
+    projectTerminal: terminal,
+    projectTerminalJobs: {
+      start: async (input) => {
+        started = input;
+        return { id: 'job-1', command: input.command, directory: input.directory, state: 'running', version: 1,
+          createdAt: 1, updatedAt: 1, durable: true };
+      },
+    },
+    projectTerminalDirectory: directory,
+  });
+  const call = { id: 'background-call', function: { name: projectTerminalTool.name, arguments: JSON.stringify({ command: 'node --version', background: true }) } };
+  const policy = { allowed: true, reason: '', name: projectTerminalTool.name, source: 'native', permissions: projectTerminalTool.permissions, tool: projectTerminalTool };
+  const output = await execute({ call, policy, args: { command: 'node --version', background: true } });
+  assert.equal(foreground, false);
+  assert.equal(started?.owner, 'run-background-test');
+  assert.equal(started?.command, 'node --version');
+  assert.equal(JSON.parse(output.results[0].content).background, true);
+});

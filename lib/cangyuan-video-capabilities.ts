@@ -1,4 +1,5 @@
 import type { VideoGenerationInput } from './types';
+import { parseCangyuanRoutedModelName } from '../packages/contracts/cangyuan-model-routing';
 import { getCangyuanVideoModelSpec, getCangyuanVideoParameter } from './cangyuan-video-model-catalog';
 import type { CangyuanVideoModelSpec, CangyuanVideoParameterSpec } from '@/packages/contracts/video-generation';
 import { cangyuanVideoParameterLabel, cangyuanVideoParameterLabelByName, getCangyuanVideoAdvancedParameters } from './cangyuan-video-model-catalog';
@@ -8,13 +9,14 @@ export const CANGYUAN_VIDEO_MAX_REFERENCE_IMAGE_BYTES = 30 * 1024 * 1024;
 export const CANGYUAN_VIDEO_DEFAULT_PROMPT_MAX_LENGTH = 6000;
 
 export function isCangyuanVideoModelSelectable(publicModel: string) {
-  const spec = getCangyuanVideoModelSpec(publicModel);
-  const profile = getCangyuanVideoModelProfile(publicModel);
-  return Boolean(spec?.params.length && profile?.publicModel === publicModel);
+  const catalogModel = parseCangyuanRoutedModelName(publicModel).publicModel;
+  const spec = getCangyuanVideoModelSpec(catalogModel);
+  const profile = getCangyuanVideoModelProfile(catalogModel);
+  return Boolean(spec?.params.length && profile?.publicModel === catalogModel);
 }
 
 export function getCangyuanVideoPromptMaxLength(publicModel: string) {
-  const spec = getCangyuanVideoModelSpec(publicModel);
+  const spec = getCangyuanVideoModelSpec(parseCangyuanRoutedModelName(publicModel).publicModel);
   const maxLength = spec && getCangyuanVideoParameter(spec, 'prompt')?.maxLength;
   return typeof maxLength === 'number' && Number.isInteger(maxLength) && maxLength > 0 ? maxLength : undefined;
 }
@@ -382,7 +384,7 @@ const CANGYUAN_VIDEO_MODEL_PROFILES: Readonly<Record<string, CangyuanVideoModelP
 });
 
 export function getCangyuanVideoModelProfile(publicModel: string): CangyuanVideoModelProfile | null {
-  const spec = getCangyuanVideoModelSpec(publicModel);
+  const spec = getCangyuanVideoModelSpec(parseCangyuanRoutedModelName(publicModel).publicModel);
   if (!spec || !spec.params.length) return null;
   const documented = profileFromVideoSpec(publicModel, spec);
   const curated = Object.hasOwn(CANGYUAN_VIDEO_MODEL_PROFILES, publicModel)
@@ -572,7 +574,7 @@ function documentedVideoParameterValue(
   input: VideoGenerationInput,
   sourceVideo?: string,
 ): unknown {
-  const spec = getCangyuanVideoModelSpec(publicModel);
+  const spec = getCangyuanVideoModelSpec(parseCangyuanRoutedModelName(publicModel).publicModel);
   if (!spec) return undefined;
   const mode = input.operation && input.operation !== 'generate' ? input.operation : input.modelParameters?.mode;
   const referenceVideos = mediaValues(input.referenceVideos, getCangyuanVideoParameter(spec, 'video') ? undefined : input.referenceVideo);
@@ -704,7 +706,7 @@ function parameterMaximumBytes(parameter: CangyuanVideoParameterSpec | undefined
 }
 
 export function cangyuanVideoImageSizeError(publicModel: string, byteLength: number) {
-  const profile = getCangyuanVideoModelProfile(publicModel);
+  const profile = getCangyuanVideoModelProfile(parseCangyuanRoutedModelName(publicModel).publicModel);
   if (!profile || !Number.isFinite(byteLength) || byteLength < 0 || byteLength <= profile.maxReferenceImageBytes) return null;
   return `本站对沧元算力 ${publicModel} 的单张 inline 图片设置了 30 MiB 安全上限；实际上传大小还受上传服务限制。`;
 }
@@ -745,10 +747,10 @@ export function validateCangyuanVideoInput(
   input: VideoGenerationInput,
   options: { requirePublicMedia?: boolean } = {},
 ) {
-  const spec = getCangyuanVideoModelSpec(publicModel);
+  const spec = getCangyuanVideoModelSpec(parseCangyuanRoutedModelName(publicModel).publicModel);
   if (!spec) throw new Error(`沧元算力视频型号未出现在当前官方目录中：${publicModel}`);
   if (!spec.params.length) throw new Error(`沧元算力 ${publicModel} 的官方参数说明尚未补齐，请选择其他型号。`);
-  const profile = getCangyuanVideoModelProfile(publicModel);
+  const profile = getCangyuanVideoModelProfile(parseCangyuanRoutedModelName(publicModel).publicModel);
   if (!profile) throw new Error(`沧元算力 ${publicModel} 缺少可验证的参数规格。`);
   const documentedPromptMaxLength = getCangyuanVideoPromptMaxLength(publicModel);
   const promptMaxLength = documentedPromptMaxLength ?? CANGYUAN_VIDEO_DEFAULT_PROMPT_MAX_LENGTH;
@@ -922,11 +924,13 @@ export function validateCangyuanVideoInput(
 }
 
 export function buildCangyuanVideoPayload(publicModel: string, input: VideoGenerationInput) {
-  validateCangyuanVideoInput(publicModel, input);
-  const spec = getCangyuanVideoModelSpec(publicModel);
-  if (!spec) throw new Error(`沧元算力视频型号未出现在当前官方目录中：${publicModel}`);
-  const profile = getCangyuanVideoModelProfile(publicModel);
-  if (!profile) throw new Error(`沧元算力 ${publicModel} 缺少可验证的参数规格。`);
+  const routed = parseCangyuanRoutedModelName(publicModel);
+  const catalogModel = routed.publicModel;
+  validateCangyuanVideoInput(catalogModel, input);
+  const spec = getCangyuanVideoModelSpec(catalogModel);
+  if (!spec) throw new Error(`沧元算力视频型号未出现在当前官方目录中：${catalogModel}`);
+  const profile = getCangyuanVideoModelProfile(catalogModel);
+  if (!profile) throw new Error(`沧元算力 ${catalogModel} 缺少可验证的参数规格。`);
   const sourceVideo = cleanMedia(input.referenceVideo)
     || (getCangyuanVideoParameter(spec, 'video') && !getCangyuanVideoParameter(spec, 'reference_videos')
       ? mediaValues(input.referenceVideos)[0]

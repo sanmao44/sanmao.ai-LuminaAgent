@@ -56,6 +56,7 @@ test('65535 Banana 3 settings preserve layering and thinking controls through re
     ...defaultImageCreationSettings(runtime),
     model: runtime.models[0].id,
     imageTask: 'SVG_LAYERING',
+    includeThoughts: true,
     thinkingLevel: 'high',
     resolution: '8K',
     sizeMode: 'custom',
@@ -70,6 +71,22 @@ test('65535 Banana 3 settings preserve layering and thinking controls through re
   assert.equal(settings.height, 2048);
   assert.equal(parameters.imageTask, 'SVG_LAYERING');
   assert.equal(parameters.thinkingLevel, 'high');
+  assert.equal(parameters.includeThoughts, true);
+  const markup = renderEditor(runtime, settings);
+  assert.match(markup, /回传思考摘要/);
+});
+
+test('65535 Banana 3 ordinary generation keeps the documented four image maximum', () => {
+  const runtime = createRuntime({
+    rawId: 'gemini-nano-banana-3',
+    provider: { id: '65535', name: '65535', platform: '65535', baseUrl: 'https://api2.65535.space/v1' },
+  });
+  const settings = normalizeImageCreationSettings({
+    ...defaultImageCreationSettings(runtime),
+    model: runtime.models[0].id,
+    count: 8,
+  }, runtime);
+  assert.equal(settings.count, 4);
 });
 
 test('Cangyuan image settings retain documented sizes and allow the model n maximum', () => {

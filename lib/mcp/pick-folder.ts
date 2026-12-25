@@ -7,7 +7,7 @@
  * 命令与脚本都是常量，参数以数组形式进 spawn、不走 shell，用户选的路径只作为**输出**回来，
  * 不会回填进任何命令——路径里有引号、& 、空格都只是普通文本。
  *
- * 选择框弹在跑服务的那台机器上，所以路由只认本机请求（见 app/api/mcp/pick-folder/route.ts）。
+ * 选择框弹在跑服务的主机上；路由允许主机本机和已登录的局域网管理员发起。
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';

@@ -122,14 +122,18 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children, 
     if (event.target instanceof Element && event.target.closest('[data-agent-settings-dismiss]')) close();
   };
 
+  const closeAfterFileSelection = (event: React.ChangeEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.closest('[data-agent-settings-dismiss-on-change]')) close();
+  };
+
   return (
     <div ref={rootRef} className="agent-composer-more-settings">
       <button
         ref={triggerRef}
         type="button"
         className={`agent-composer-more-settings-trigger agent-composer-more-settings-trigger--${variant}${open ? ' is-open' : ''}`}
-        title={variant === 'add' ? '添加到本轮：图片、文件或指定技能' : '更多设置：联网与推理强度'}
         aria-label={variant === 'add' ? '添加到本轮' : '更多设置'}
+        data-global-tooltip-disabled
         aria-haspopup="true"
         aria-expanded={open}
         aria-controls={id}
@@ -147,6 +151,7 @@ export default function AgentComposerMoreMenu({ Icon, active = false, children, 
           aria-label={variant === 'add' ? 'Agent 添加操作' : 'Agent 可选设置'}
           style={{ left: position.left, bottom: position.bottom, maxHeight: position.maxHeight }}
           onClick={closeAfterAction}
+          onChange={closeAfterFileSelection}
         >
           {children}
         </div>,

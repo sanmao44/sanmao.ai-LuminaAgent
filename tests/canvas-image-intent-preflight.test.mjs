@@ -35,66 +35,86 @@ const imageRequest = await loadTypeScript('../lib/canvas/image-reference-request
 });
 const taskRecovery = createTsRequire(fileURLToPath(new URL('../lib/', import.meta.url)))('./canvas/task-recovery.ts');
 
-test('Canvas image preflight calls JEV once and returns the same operation metadata for submission', async () => {
-  const preview = {
-    operation: 'reference-generate',
-    classifierStatus: 'used',
-    classifierModelId: 'jev-runtime',
-    classifierMs: 14,
+test('Canvas auto mode uses model capability for one connected image, independent of prompt wording', async () => {
+  const editModel = {
+    id: 'edit-model', displayName: 'Edit model', kind: 'image',
+    capabilities: ['generate', 'edit', 'reference'],
   };
-  const requests = [];
-  const result = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto',
-    prompt: 'Use the connected image as a visual reference',
-    imageReferenceCount: 1,
-    hasMask: false,
-    modelId: 'auto',
-    preview: async request => { requests.push(request); return preview; },
-  });
+  const prompts = ['变成插画风', '把光线改得更柔和', 'Turn this into a detailed 3D render'];
+  const results = await Promise.all(prompts.map((prompt) => imageRequest.resolveCanvasImageIntentForSubmit({
+    prompt,
+    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
+    modelId: 'edit-model', models: [editModel],
+  })));
 
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].imageReferenceCount, 1);
-  assert.equal(result.operation, 'reference-generate');
-  assert.equal(result.intentPreview, preview);
+  assert.deepEqual(results.map((result) => result.operation), ['edit', 'edit', 'edit']);
 });
 
-test('Canvas image preflight skips JEV for explicit operations, masks, and text-only generation', async () => {
-  const preview = () => assert.fail('JEV must not run for deterministic image operations');
+test('Canvas auto mode uses reference generation when the selected model has no edit capability', async () => {
+  const referenceModel = {
+    id: 'reference-model', displayName: 'Reference model', kind: 'image',
+    capabilities: ['generate', 'reference'],
+  };
+  const result = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'auto', imageReferenceCount: 1, hasMask: false,
+    modelId: 'reference-model', models: [referenceModel],
+  });
+
+  assert.equal(result.operation, 'reference-generate');
+});
+
+test('Canvas image preflight resolves explicit operations, masks, references, and text-only generation locally', async () => {
   const explicit = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'reference-generate', prompt: 'new image', imageReferenceCount: 1,
-    hasMask: false, modelId: 'auto', preview,
+    requestMode: 'reference-generate', imageReferenceCount: 1,
+    hasMask: false, modelId: 'auto',
   });
   const masked = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', prompt: 'edit', imageReferenceCount: 1,
-    hasMask: true, modelId: 'auto', preview,
+    requestMode: 'auto', imageReferenceCount: 1,
+    hasMask: true, modelId: 'auto',
+  });
+  const explicitlySelectedReferenceOperation = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'reference-generate', imageReferenceCount: 1,
+    hasMask: true, modelId: 'auto',
+  });
+  const referenceGenerationOnAnEditCapableModel = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'reference-generate', imageReferenceCount: 1,
+    hasMask: false, modelId: 'edit-model',
+    models: [{ id: 'edit-model', displayName: 'Edit model', kind: 'image', capabilities: ['generate', 'edit', 'reference'] }],
   });
   const textOnly = await imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', prompt: 'new image', imageReferenceCount: 0,
-    hasMask: false, modelId: 'auto', preview,
+    requestMode: 'auto', imageReferenceCount: 0,
+    hasMask: false, modelId: 'auto',
+  });
+  const multipleReferences = await imageRequest.resolveCanvasImageIntentForSubmit({
+    requestMode: 'auto', imageReferenceCount: 2, hasMask: false,
+    modelId: 'auto',
   });
 
   assert.equal(explicit.operation, 'reference-generate');
   assert.equal(masked.operation, 'edit');
+  assert.equal(explicitlySelectedReferenceOperation.operation, 'reference-generate');
+  assert.equal(referenceGenerationOnAnEditCapableModel.operation, 'reference-generate');
   assert.equal(textOnly.operation, 'generate');
+  assert.equal(multipleReferences.operation, 'reference-generate');
 });
 
-test('a saved local-edit mask enables the current source image unless the user chose otherwise', () => {
+test('current image and local-edit mask enable reference by default unless the user chose otherwise', () => {
   const preference = imageRequest.canvasCurrentImageReferenceDefault;
 
-  assert.equal(preference(undefined, true), true);
-  assert.equal(preference(undefined, false), false);
-  assert.equal(preference(false, true), false);
-  assert.equal(preference(true, false), true);
+  assert.equal(preference(undefined, true, false), true);
+  assert.equal(preference(undefined, false, false), false);
+  assert.equal(preference(undefined, false, true), true);
+  assert.equal(preference(false, true, true), false);
+  assert.equal(preference(true, false, false), true);
 });
 
-test('Canvas image preflight rejects a selected model missing the JEV-selected capability', async () => {
+test('Canvas image preflight validates an explicitly selected node operation', async () => {
   await assert.rejects(imageRequest.resolveCanvasImageIntentForSubmit({
-    requestMode: 'auto', prompt: 'Modify this reference', imageReferenceCount: 1,
+    requestMode: 'edit', imageReferenceCount: 1,
     hasMask: false,
     modelId: 'reference-only',
     models: [{ id: 'reference-only', displayName: 'Reference only', kind: 'image', capabilities: ['generate', 'reference'] }],
-    preview: async () => ({ operation: 'edit' }),
-  }), /JEV 判定本次为改图/);
+  }), /当前节点操作为改图/);
 });
 
 test('Canvas task recovery matches task identity before duplicate prompt text', () => {

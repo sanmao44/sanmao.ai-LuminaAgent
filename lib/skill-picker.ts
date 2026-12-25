@@ -1,3 +1,4 @@
+import { PS2AE } from '@/packages/contracts/ps2ae';
 import { SANMAO_DOCS_COMMAND } from '@/packages/contracts/sanmao-docs';
 import type { PluginOrigin } from '@/packages/contracts/plugin';
 
@@ -64,7 +65,7 @@ export function groupSkillsForPicker<T extends SkillPickerEntry>(skills: readonl
 export function skillSlashQuery(value: string): string | null {
   const text = String(value || '');
   // Enter on the complete built-in command opens its directory directly.
-  if (text.toLowerCase() === SANMAO_DOCS_COMMAND) return null;
+  if (text.toLowerCase() === SANMAO_DOCS_COMMAND || text.toLowerCase() === PS2AE.command) return null;
   const match = /^\/([^\s/]*)$/.exec(text);
   return match ? match[1] : null;
 }

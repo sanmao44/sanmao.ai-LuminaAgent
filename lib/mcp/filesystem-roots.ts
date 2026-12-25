@@ -65,6 +65,23 @@ export function isPathInside(target: string, parent: string, platform: string = 
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+/** Return a display-safe path relative to the most specific authorized root. */
+export function describeAuthorizedFilesystemPath(target: string, roots: readonly string[]) {
+  const raw = target.trim();
+  if (!raw || !path.isAbsolute(raw)) return null;
+  const resolvedTarget = canonicalPath(raw);
+  const candidates = roots
+    .map((root) => canonicalPath(root))
+    .filter((root) => isPathInside(resolvedTarget, root))
+    .sort((left, right) => right.length - left.length);
+  const root = candidates[0];
+  if (!root) return null;
+  const relative = path.relative(root, resolvedTarget);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  const rootLabel = path.basename(root).replace(/[\u0000-\u001f]/gu, '').slice(0, 100) || '.';
+  return { path: (relative || '.').split(path.sep).join('/').slice(0, 640), rootLabel };
+}
+
 function realpath(value: string) {
   return realpathSync.native ? realpathSync.native(value) : realpathSync(value);
 }

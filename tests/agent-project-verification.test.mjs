@@ -7,7 +7,7 @@ const { createDeliveryVerification } = load('./packages/agent-core/delivery-veri
 const { reviewApprovedTerminal } = load('./packages/agent-core/approved-terminal-review');
 const { projectObservation } = load('./packages/tool-runtime/project-observation');
 const { selectLocalProjectCommand } = load('./lib/agent-routing');
-const { directProjectChecks, nextProjectCheck } = load('./packages/agent-core/project-verification');
+const { directProjectChecks, nextProjectCheck, requestedChecks } = load('./packages/agent-core/project-verification');
 const { executeProjectTerminalCapability } = load('./packages/tool-runtime/project-terminal-capability');
 
 function fixture(objective, acceptanceCriteria = []) {
@@ -80,6 +80,50 @@ test('named checks require independent receipts across objective and criteria, t
   assert.doesNotMatch(JSON.stringify(check.summary([])), /npm|unit|e2e/);
 });
 
+test('a file-only task completes on exact readback without inventing a code check, while bug fixes still require verification', () => {
+  const content = 'SANMAO agent file delivery check 2026-12-23';
+  const tools = [
+    { name: 'project_files_write', serverId: 'local-project', operation: 'write_file', readOnly: false, filesystem: true },
+    { name: 'project_files_read', serverId: 'local-project', operation: 'read_file', readOnly: true, filesystem: true, localReadback: true },
+  ];
+  const plan = {
+    objective: '在当前项目中仅创建 agent-execution-check.txt，写入指定内容，随后读取并确认内容完全一致。',
+    acceptanceCriteria: ['文件只创建一次，完整读取后与指定内容一致。'],
+  };
+  const scope = { plan, projectWork: true, terminalName: 'project_terminal', tools };
+  assert.deepEqual(requestedChecks(scope), [], 'file creation and exact readback do not imply a test/build requirement');
+
+  const verification = createDeliveryVerification(scope, (value) => value);
+  const writeArgs = { path: 'agent-execution-check.txt', content };
+  verification.observe('project_files_write', JSON.stringify(writeArgs), JSON.stringify({ ok: true }));
+  assert.equal(verification.gap(false), 'readback');
+  assert.deepEqual(verification.takeReadbacks(new Set(['project_files_read']), 1), [
+    { name: 'project_files_read', path: writeArgs.path },
+  ]);
+  verification.observe('project_files_read', JSON.stringify({ path: writeArgs.path }), JSON.stringify({ ok: true, fileTextSha256: content }));
+  assert.equal(verification.gap(false), undefined, 'the matching readback is the requested acceptance evidence');
+
+  const codeFix = createDeliveryVerification({
+    plan: { objective: '修复当前项目中的 bug，并确认修复结果。', acceptanceCriteria: [] },
+    projectWork: true,
+    terminalName: 'project_terminal',
+    tools,
+  }, (value) => value);
+  assert.equal(codeFix.gap(false), 'project_check', 'a software repair still needs an independent successful check');
+  const scriptCreation = createDeliveryVerification({
+    plan: { objective: '实现一个 Python 脚本执行功能并确认结果。', acceptanceCriteria: [] },
+    projectWork: true,
+    terminalName: 'project_terminal',
+    tools,
+  }, (value) => value);
+  assert.equal(scriptCreation.gap(false), 'project_check', 'a generated executable script still needs a successful run or project check');
+  assert.deepEqual(requestedChecks({
+    plan: { objective: '在当前项目创建一个 Node 命令行小工具，生成启动文件和说明并运行验收。', acceptanceCriteria: [] },
+    projectWork: true,
+    terminalName: 'project_terminal',
+    tools,
+  }), [], 'a new runnable CLI project is complete when its requested launch command succeeds');
+});
 test('distinct test files, negation and explicit build variants survive receipt matching', () => {
   const { run, gap, check } = fixture('运行 node --test tests/a.test.mjs 和 node --test tests/b.test.mjs，跳过 npm run build:docs，运行 npm run build:web');
   run('node --test tests/a.test.mjs');

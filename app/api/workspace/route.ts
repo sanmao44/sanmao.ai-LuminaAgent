@@ -42,13 +42,13 @@ export async function GET(request: Request) {
       return Response.json({ error: error instanceof Error ? error.message : '读取工作区元数据失败' }, { status: 500 });
     }
   }
-  // 客户端启动时会读工作区：借这个时机把历史目录里的素材并入固定媒体库。
+  // 工作区会立刻触发画布素材请求；必须先完成历史素材并入，避免迁移期间返回 404。
   try {
     await ensureDataFoundation();
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '本地数据迁移失败，已保留原数据' }, { status: 503 });
   }
-  void ensureMediaLibrary();
+  await ensureMediaLibrary();
   try {
     const workspace = await serverWorkspaceRepository.read();
     return Response.json({

@@ -133,6 +133,8 @@ export type RegistryModel = {
   id: string;
   providerId: string;
   providerName: string;
+  /** Public model projection metadata; ProviderConnection remains the authority. */
+  providerPlatform?: ProviderPlatform;
   rawId: string;
   source?: 'discovered' | 'manual';
   displayName: string;
@@ -221,6 +223,8 @@ export type PublicState = {
 export type GeneratedImage = {
   url: string;
   revisedPrompt?: string;
+  thoughtSummary?: string;
+  layerSet?: import('@/packages/contracts/creative').ImageLayerSet;
   /** Non-enumerable metadata retained for generation-log observability. */
   providerTaskMetadata?: {
     costUsd?: number;
