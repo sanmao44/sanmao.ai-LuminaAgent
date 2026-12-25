@@ -1,4 +1,4 @@
 export function register() {
-  if (process.env.NEXT_RUNTIME !== 'nodejs' || process.env.NODE_ENV !== 'production') return;
+  if (process.env.NEXT_RUNTIME !== 'nodejs') return;
   return require('./instrumentation.node').register();
 }

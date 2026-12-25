@@ -425,6 +425,7 @@ import {
   canvasOutpaintSourceRect,
   createCanvasOutpaintFinalizer,
 } from "@/lib/canvas/outpaint-result";
+import { canvasOutpaintPrompt } from "@/lib/canvas/outpaint-prompt";
 import {
   canvasMaskStateFromParams,
   normalizeCanvasMaskState,
@@ -6849,9 +6850,7 @@ export default function SuperCanvas() {
     if (!imageReferenceRequest.ok) return notify(imageReferenceRequest.message, "error");
     const selectedReferences = imageReferenceRequest.references;
     const prompt = resolveImagePresetPrompt(imageReferenceRequest.prompt, presetId, customImagePresets);
-    const generationPrompt = isOutpaintSource
-      ? `${prompt}\n\n把参考图中新增的白色空白区域补画成与已有画面自然连续的内容。以原图为视觉参考，延续画面中的场景、空间关系、视角、光线和材质；不要拼贴，不要重新生成已有画面，也不要在原图里重绘接缝。`
-      : prompt;
+    const generationPrompt = isOutpaintSource ? canvasOutpaintPrompt(prompt) : prompt;
     if (source?.type === "upscale" && draft.operation === "edit" && (!paramsWithMask.mask || paramsWithMask.mask.url !== source.data.mask?.url)) {
       return notify("局部编辑范围已变化，请重新指定编辑范围。", "error");
     }

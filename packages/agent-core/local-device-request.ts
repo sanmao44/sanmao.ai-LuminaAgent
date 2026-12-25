@@ -150,11 +150,50 @@ function followUpDrive(value: string): string | undefined {
   return english?.[1].toUpperCase();
 }
 
+const VIDEO_SHARE_HOSTS = [
+  'youtube.com', 'youtu.be', 'bilibili.com', 'b23.tv', 'douyin.com', 'iesdouyin.com', 'tiktok.com',
+  'vimeo.com', 'twitch.tv', 'kuaishou.com', 'ixigua.com',
+];
+function isVideoShareUrl(url: URL) {
+  const hostname = url.hostname.toLowerCase().replace(/^www\./u, '');
+  return VIDEO_SHARE_HOSTS.some(host => hostname === host || hostname.endsWith('.' + host));
+}
+function isExplicitFileDownloadContext(value: string) {
+  const cleaned = value.replace(/[，,、。:：!！?？]/gu, ' ').trim();
+  const context = compact(cleaned);
+  if (!context || /(?:视频|电影|剧集|直播回放|musicvideo|video|youtube|bilibili|douyin|tiktok)/iu.test(context)) return false;
+  if (/(?:项目|仓库|工作区|当前文件夹|repository|workspace|project)/iu.test(context)) return false;
+  if (!/(?:本机|本地|电脑|下载目录|下载文件夹|桌面|downloads?|desktop|computer|localmachine)/iu.test(context)) return false;
+  const chineseContext = compact(stripConversationalLead(cleaned).replace(/^(?:我需要|我希望|我想要)\s*/u, ''));
+  const chineseVerbLast = /^(?:把)?(?:这个|该|此)?(?:文件|链接(?:中的文件)?|附件|安装包)?(?:下载|保存)(?:下来)?(?:到(?:我的)?(?:本机|本地|电脑|下载目录|下载文件夹|桌面))?$/u;
+  const chineseVerbFirst = /^(?:下载|保存)(?:这个|该|此)?(?:文件|链接(?:中的文件)?|附件|安装包)?(?:下来)?(?:到(?:我的)?(?:本机|本地|电脑|下载目录|下载文件夹|桌面))?$/u;
+  const english = /^(?:(?:please|kindly|helpme|canyou|couldyou|ineedto|iwantto)?)(?:directly)?(?:download|save)(?:(?:this|that|the|a|an)?(?:file|link|attachment|installer|package))?(?:to(?:my)?(?:computer|localmachine|downloads?|desktop))?$/iu;
+  return chineseVerbLast.test(chineseContext) || chineseVerbFirst.test(chineseContext) || english.test(context);
+}
+function explicitFileDownloadRequest(value: string): LocalDeviceRequest | undefined {
+  if (value.length > 4_096 || /[\r\n`'"“”<>]/u.test(value)) return;
+  const matches = [...value.matchAll(/https?:\/\/[^\s<>"'`]+/giu)];
+  if (matches.length !== 1) return;
+  const match = matches[0];
+  const urlText = match[0].replace(/[，。；;！？!?\])】》]+$/u, '');
+  let url: URL;
+  try { url = new URL(urlText); } catch { return; }
+  const before = value.slice(0, match.index);
+  const after = value.slice((match.index ?? 0) + match[0].length);
+  const context = `${before} ${after}`.replace(/[，,、。:：!！?？]/gu, ' ').replace(/\s+/gu, ' ').trim();
+  if (!isExplicitFileDownloadContext(context) || isVideoShareUrl(url)) return;
+  const destination = /(?:桌面|desktop)/iu.test(context) ? 'desktop' : 'downloads';
+  return { kind: 'file', url: urlText, ...(destination === 'desktop' ? { destination } : {}) };
+}
+
 export type LocalDeviceRequestContext = { previousUserText?: unknown };
 
 /** Match direct turns and narrowly scoped disk follow-ups. Never mine assistant text, attachments or quoted instructions for host actions. */
 export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceRequestContext = {}): LocalDeviceRequest | undefined {
-  if (typeof value !== 'string' || value.length > 140 || /[\r\n`'"“”《》<>]/u.test(value)) return;
+  if (typeof value !== 'string') return;
+  const fileDownload = explicitFileDownloadRequest(value);
+  if (fileDownload) return fileDownload;
+  if (value.length > 140 || /[\r\n`'"“”《》<>]/u.test(value)) return;
   const raw = stripLocalReadOnlyQualifiers(value.trim().replace(/[。！？!.?]+$/u, ''));
   if (packageCapabilityQuestion(raw)) return;
   const text = compact(stripConversationalLead(raw));

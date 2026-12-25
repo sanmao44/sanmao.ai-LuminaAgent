@@ -1,11 +1,14 @@
-export type LocalDownloadDestination = 'downloads' | 'desktop';
+export type LocalDownloadDestination = 'downloads' | 'desktop' | 'project';
 export type LocalPackageCandidate = { packageId: string; name: string };
 export type LocalPackageLookup = { matches: LocalPackageCandidate[]; complete: boolean };
+export type LocalFileDownload = { path: string; size: number; sha256: string };
+export const LOCAL_FILE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 /** Server-owned native operations. No host command line or arbitrary path. */
 export type LocalDeviceRequest =
   | { kind: 'disk'; drive?: string; drives?: string[] }
   | { kind: 'applications'; detail: 'count' | 'list' }
   | { kind: 'system'; detail: 'cpu' | 'memory' | 'os' | 'uptime' | 'all' }
+  | { kind: 'file'; url: string; destination?: LocalDownloadDestination }
   | { kind: 'package'; packageId: string; action: 'inspect' | 'install' }
   | { kind: 'package'; packageId: string; action: 'download'; destination?: LocalDownloadDestination }
   | { kind: 'package'; packageQuery: string; action: 'install' | 'download'; destination?: LocalDownloadDestination };
@@ -35,5 +38,6 @@ export type LocalDevicePort = {
   resolvePackage?(query: string, signal: AbortSignal): Promise<LocalPackageLookup>;
   inspect(packageId: string, signal: AbortSignal, purpose?: 'inspect' | 'install' | 'download'): Promise<LocalPackageState>;
   install(packageId: string, version: string, signal: AbortSignal): Promise<'completed' | 'failed' | 'unknown'>;
-  download(packageId: string, version: string, signal: AbortSignal, destination?: LocalDownloadDestination): Promise<LocalPackageDownload>;
+  download(packageId: string, version: string, signal: AbortSignal, destination?: LocalDownloadDestination, projectDirectory?: string): Promise<LocalPackageDownload>;
+  downloadFile(url: string, signal: AbortSignal, destination?: LocalDownloadDestination, projectDirectory?: string): Promise<LocalFileDownload>;
 };

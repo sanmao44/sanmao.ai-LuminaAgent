@@ -513,6 +513,25 @@ test('waiting-for-input guidance continues the same run once and rejects stale o
   assert.equal(foreign.status, 404);
 });
 
+test('managed clarification settles its visible progress as waiting for user input', async () => {
+  const runId = 'assistant-waiting-progress-17';
+  await startAgentAssistantRun(
+    { body: { messages: [{ role: 'user', content: '检查项目' }] }, signal: new AbortController().signal },
+    runId,
+    owner,
+    async () => {
+      await beginAgentRun(runId);
+      await reportAgentProgress(runId, { stage: 'tool', message: '正在读取项目文件…' });
+      return applicationJson({ ok: true, needsInput: true, message: '请提供项目目录。' });
+    },
+  );
+
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  assert.deepEqual(waiting.result.progressSteps.slice(-1), [
+    { stage: 'tool', message: '正在读取项目文件…', status: 'waiting' },
+  ]);
+});
+
 test('plan clarification keeps its saved proposal and explicit confirmation continues in work mode', async () => {
   const receivedBodies = [];
   const runId = 'assistant-plan-confirm-10';

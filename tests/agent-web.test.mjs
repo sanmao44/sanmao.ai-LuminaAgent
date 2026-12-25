@@ -230,6 +230,18 @@ test('识别浏览器连续操作请求，并排除普通联网搜索', () => {
   assert.equal(web.likelyBrowserAutomationRequest('在浏览器里搜索 OpenAI 最新 API 版本'), true);
   assert.equal(web.likelyBrowserAutomationRequest('打开网页看看这个页面'), true);
 
+  const namedSearchDestination = web.classifyBrowserAutomation('打开百度搜索');
+  assert.equal(namedSearchDestination.shouldAutomate, true);
+  assert.equal(namedSearchDestination.destination, '百度搜索');
+  assert.deepEqual(namedSearchDestination.steps, ['navigate']);
+  const inlineSearch = web.classifyBrowserAutomation('打开百度搜索天气');
+  assert.equal(inlineSearch.destination, '百度');
+  assert.ok(inlineSearch.steps.includes('navigate'));
+  assert.ok(inlineSearch.steps.includes('search'));
+  const chainedSearch = web.classifyBrowserAutomation('打开百度，然后搜索天气');
+  assert.equal(chainedSearch.destination, '百度');
+  assert.ok(chainedSearch.steps.includes('search'));
+
   const englishNavigation = web.classifyBrowserAutomation('Open bilibili');
   assert.equal(englishNavigation.shouldAutomate, true);
   assert.equal(englishNavigation.destination, 'bilibili');

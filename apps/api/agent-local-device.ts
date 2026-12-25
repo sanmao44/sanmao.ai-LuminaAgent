@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { localPackageName, validLocalPackageDisplayName, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
-import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
-import type { LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalPackageApproval, LocalPackageDownload, LocalPackageState } from '@/packages/contracts/local-device';
+import { LOCAL_FILE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
+import type { LocalDownloadDestination, LocalDeviceBinding, LocalDevicePort, LocalDeviceRequest, LocalFileDownload, LocalPackageApproval, LocalPackageDownload, LocalPackageState } from '@/packages/contracts/local-device';
 import type { AgentExecutionStepListener, AgentToolStep } from '@/packages/contracts/agent-execution-step';
 import type { RuntimeObserver } from '@/packages/contracts/observability';
 import type { ToolDefinition, ToolGatingContext } from '@/packages/contracts/tool';
@@ -19,7 +19,7 @@ const capability = (name: string, description: string, install = false): ToolDef
   schema: { type: 'object', additionalProperties: false, properties: {} },
 });
 const installTool = capability('device_install', '安装指定版本的应用', true);
-const downloadTool = { ...capability('device_download', '下载并核对本机安装包', true), risk: 'write' as const };
+const downloadTool = { ...capability('device_download', '下载并核对本机文件或安装包', true), risk: 'write' as const };
 const inspect = capability('device_package', '核对本机安装状态与软件包版本');
 const localVersion: ToolDefinition = { ...inspect, description: '读取本机登记的软件版本', permissions: ['process'] };
 const packageSearch: ToolDefinition = { ...inspect, id: 'native:device_package_search', name: 'device_package_search',
@@ -32,6 +32,8 @@ type Options = {
   port: LocalDevicePort;
   binding: LocalDeviceBinding;
   signal: AbortSignal;
+  projectDirectory?: string;
+  projectWritable?: boolean;
   approvalPolicy?: McpApprovalPolicy;
   observer?: RuntimeObserver;
   onStep?: AgentExecutionStepListener;
@@ -99,6 +101,12 @@ function isVerifiedPackageDownload(result: LocalPackageDownload) {
   });
 }
 
+function isVerifiedLocalFileDownload(result: LocalFileDownload) {
+  return isAbsolute(result.path) && result.path.length <= 4_096 && !/[\p{Cc}\p{Cf}]/u.test(result.path)
+    && Number.isSafeInteger(result.size) && result.size > 0 && result.size <= LOCAL_FILE_DOWNLOAD_MAX_BYTES
+    && /^[a-f0-9]{64}$/u.test(result.sha256);
+}
+
 function readableSize(size: number) {
   if (size < 1024) return size + ' B';
   const units = ['KiB', 'MiB', 'GiB'];
@@ -106,6 +114,12 @@ function readableSize(size: number) {
   let unit = -1;
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
   return value.toFixed(2) + ' ' + units[unit];
+}
+
+function downloadDestination(requested: LocalDownloadDestination | undefined, options: Options): LocalDownloadDestination | undefined {
+  if (requested) return requested;
+  if (!options.projectDirectory) return 'downloads';
+  return options.projectWritable ? 'project' : undefined;
 }
 
 async function diskFact(drive: string | undefined, options: Options) {
@@ -153,6 +167,16 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
       const visible = names.slice(0, 40).map(name => '- `' + name.replace(/[\p{Cc}\p{Cf}\x60]/gu, ' ').trim().slice(0, 160) + '`');
       const omitted = names.length > visible.length ? '\n另有 ' + (names.length - visible.length) + ' 项未展开。' : '';
       return { ok: true, message: summary + '。' + scope + '\n' + visible.join('\n') + omitted };
+    }
+    if (request.kind === 'file') {
+      if (toolApprovalPolicy(downloadTool.id) === 'block') return incomplete('本机文件下载策略不允许此次操作，未下载。');
+      const destination = downloadDestination(request.destination, options);
+      if (!destination) return incomplete('当前项目文件夹为只读，文件未下载到其他位置。请启用该项目的写入权限，或明确指定下载到本机下载目录/桌面。');
+      const receipt = await step(options, downloadTool, '下载用户提供的文件并核对本机落盘结果',
+        () => options.port.downloadFile(request.url, options.signal, destination, options.projectDirectory), isVerifiedLocalFileDownload);
+      if (!isVerifiedLocalFileDownload(receipt)) return incomplete('文件下载回执未通过落盘核验；未报告下载完成。');
+      return { ok: true, message: `已下载并核对 ${basename(receipt.path)}（${readableSize(receipt.size)}，SHA-256 ${receipt.sha256}）。保存位置：${receipt.path}`,
+        downloadedFiles: [{ path: receipt.path, size: receipt.size, sha256: receipt.sha256 }] };
     }
     const { action } = request;
     let packageId: string;
@@ -223,13 +247,15 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
     if (action === 'inspect') return { ok: true, message: '本机 Windows 软件登记中未找到与 ' + name + ' 完全匹配的条目。' };
     if (!available) return incomplete(action === 'download' ? '没有核实可用的精确版本，未开始下载。' : '没有核实可用的精确版本，未安装。');
     if (action === 'download') {
-      let receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
+      const destination = downloadDestination(request.destination, options);
+      if (!destination) return incomplete('当前项目文件夹为只读，安装包未下载到其他位置。请启用该项目的写入权限，或明确指定下载到本机下载目录/桌面。');
+      let receipt = await step(options, downloadTool, '下载并校验 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, destination, options.projectDirectory), isVerifiedPackageDownload);
       // Only a completed, definite package-manager failure is safe to retry. Unknown
       // completion may have created or moved files, so never replay that operation.
       let retried = false;
       if (receipt.status === 'failed' && receipt.retryable === true && receipt.cleanup === 'removed') {
         retried = true;
-        receipt = await step(options, downloadTool, '下载失败，正在安全重试 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, request.destination), isVerifiedPackageDownload);
+        receipt = await step(options, downloadTool, '下载失败，正在安全重试 ' + name + ' ' + available, () => options.port.download(packageId, available, options.signal, destination, options.projectDirectory), isVerifiedPackageDownload);
       }
       if (!isVerifiedPackageDownload(receipt)) {
         if (receipt.status === 'unknown') return incomplete(receipt.directory && isAbsolute(receipt.directory)
@@ -272,6 +298,7 @@ export async function runDeviceTurn(request: LocalDeviceRequest, options: Option
     }
     return incomplete(request.kind === 'applications'
       ? '未能读取本机已登记的桌面软件列表，请检查本机注册表访问权限。'
+      : request.kind === 'file' ? '通用文件下载未完成，未将文件报告为已保存。请检查链接是否为可直接访问的 HTTPS 文件地址，或检查本机网络和下载目录权限。'
       : request.kind === 'package' && request.action === 'inspect' ? '未能从本机软件登记中确认安装版本。'
       : request.kind === 'package' && request.action === 'download'
         ? '未能核实软件来源或本机下载目录；没有确认安装包已下载。请检查 Windows 应用安装程序与网络。'

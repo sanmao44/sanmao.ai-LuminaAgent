@@ -80,6 +80,42 @@ test('a stalled range request times out and retries from the same verified offse
   assert.equal(receipt.sha256, createHash('sha256').update(content).digest('hex'));
   assert.deepEqual(await readFile(destination), content);
 });
+
+test('a server that ignores the size probe Range and returns HTTP 200 can still deliver a verified installer', async () => {
+  const content = Buffer.from('complete installer returned by a CDN without range support');
+  const destination = path.join(data, 'range-ignored.exe');
+  const requests = [];
+  const receipt = await downloadResumable({
+    url: 'https://downloads.example.test/installer.exe',
+    destination,
+    expectedSha256: createHash('sha256').update(content).digest('hex'),
+    maxBytes: content.length,
+    signal: new AbortController().signal,
+    fetch: async (_url, init) => {
+      requests.push(new Headers(init?.headers).get('range'));
+      return new Response(content, { status: 200, headers: { 'Content-Length': String(content.length) } });
+    },
+  });
+  assert.deepEqual(requests, ['bytes=0-0']);
+  assert.equal(receipt.size, content.length);
+  assert.equal(receipt.sha256, createHash('sha256').update(content).digest('hex'));
+  assert.deepEqual(await readFile(destination), content);
+});
+
+test('a full response to the size probe remains bounded by the package download limit', async () => {
+  const destination = path.join(data, 'range-ignored-oversized.exe');
+  const partial = destination + '.partial';
+  await assert.rejects(downloadResumable({
+    url: 'https://downloads.example.test/installer.exe',
+    destination,
+    expectedSha256: 'a'.repeat(64),
+    maxBytes: 8,
+    signal: new AbortController().signal,
+    fetch: async () => new Response(Buffer.alloc(9), { status: 200, headers: { 'Content-Length': '9' } }),
+  }), /DOWNLOAD_SIZE_LIMIT_EXCEEDED/u);
+  await assert.rejects(stat(destination), { code: 'ENOENT' });
+  await assert.rejects(stat(partial), { code: 'ENOENT' });
+});
 test('a range mismatch leaves the existing partial intact and never publishes an installer', async () => {
   const destination = path.join(data, 'mismatched.exe');
   const partial = destination + '.partial';

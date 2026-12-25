@@ -3810,6 +3810,35 @@ test('English browser follow-ups discover Browser MCP and re-observe after a cli
   assert.doesNotMatch(JSON.stringify(browserSteps), /收藏|Snapshot/u, '执行记录不复制网页正文');
 });
 
+test('successful one-step browser navigation settles from its tool receipt without a model follow-up', async () => {
+  const server = { id: 'playwright-test', name: 'Browser Control', catalogId: 'playwright', enabled: true, allowWrite: true, lazy: true };
+  const navigate = {
+    id: 'mcp:' + server.id + ':browser_navigate', name: server.id + '__browser_navigate', source: 'mcp',
+    description: 'Navigate the active page', schema: { type: 'object', properties: { url: { type: 'string' } } }, tags: ['mcp'],
+    risk: 'external_side_effect', gating: () => true,
+    mcp: { serverId: server.id, serverName: server.name, toolName: 'browser_navigate', readOnly: false, blocked: false },
+  };
+  const agent = harness({
+    mcpServers: [server], mcpTools: [navigate],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    callMcpTool: async () => ({ isError: false, text: 'Navigated to https://www.baidu.com/' }),
+    reply: (_payload, count) => count === 1
+      ? { content: null, tool_calls: [{ id: 'navigate-baidu', type: 'function', function: {
+        name: navigate.name, arguments: JSON.stringify({ url: 'https://www.baidu.com/' }),
+      } }] }
+      : { content: '百度已打开。' },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '打开百度搜索' }]);
+
+  assert.equal(agent.mcpCalls.length, 1);
+  assert.equal(agent.modelCalls.length, 1, 'a successful navigate receipt should end the run without another model round');
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.match(result.message, /已打开 百度搜索/u);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
 test('browser Agent cannot settle a click as completed without a fresh observation', async () => {
   const agent = harness({
     tabbitAvailable: true,
@@ -3944,6 +3973,7 @@ test('desktop Agent completes an open-only request after a successful App launch
     mcp: { serverId: server.id, serverName: server.name, toolName: 'Snapshot', readOnly: true, blocked: false },
   };
   const agent = harness({
+    describeProviderFailure: (error) => error instanceof Error ? error.stack || error.message : String(error),
     mcpServers: [server],
     mcpTools: [app, snapshot],
     callMcpTool: async (_server, name) => ({ isError: false, text: `${name} launched Firewall settings` }),
@@ -3953,9 +3983,9 @@ test('desktop Agent completes an open-only request after a successful App launch
   });
 
   const result = await agent.post([{ role: 'user', content: '打开防火墙' }]);
+  assert.equal(agent.calls.length, 1, `expected launch-only execution to skip model continuation, got ${agent.calls.length} calls; result=${JSON.stringify(result)}`);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['App']);
-  assert.match(result.message, /opened successfully/);
-  assert.equal(agent.calls.length, 2, 'successful App launch should avoid a redundant verification model call');
+  assert.match(String(result.message), /桌面工具返回成功/u, JSON.stringify(result));
 });
 
 test('desktop Agent verifies specified input against Type arguments and fresh observation text', async () => {
@@ -8051,6 +8081,36 @@ test('a selected project named 测试 can create and read back one file without 
   assert.equal(agent.projectTerminalCalls.length, 0, 'file-level readback is the acceptance evidence; project tests are not required');
   assert.deepEqual(agent.mcpCalls, []);
 });
+test('a standalone project file write delivers from its verified receipt without a model summary call', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-file-receipt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, 'agent-note.txt');
+  const content = 'Created and read back';
+  const writeCall = { id: 'create-verified-note', type: 'function', function: { name: 'project_files_write', arguments: JSON.stringify({
+    operation: 'create', path: 'agent-note.txt', content,
+  }) } };
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    reply: (payload, count) => {
+      assert.equal(count, 1, 'a successful native readback receipt ends this single-file request');
+      assert.ok((payload.tools || []).some((tool) => tool.function.name === 'project_files_write'));
+      return { content: null, tool_calls: [writeCall] };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '在当前选中的“测试”工作项目中，仅创建文件 agent-note.txt，写入内容“Created and read back”。不要创建其他文件，不要安装软件。' }], {
+    projectDirectory: root, interactionMode: 'work',
+  });
+
+  assert.equal(result.message, '项目文件已创建并读回核验：agent-note.txt。', JSON.stringify(result));
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(readFileSync(target, 'utf8'), content);
+  assert.equal(agent.projectTerminalCalls.length, 0, 'a verified single-file operation does not require an unrelated project command');
+  assert.deepEqual(agent.mcpCalls, []);
+});
 test('local file requests read the authorized project natively when Filesystem MCP is unavailable', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-filesystem-fallback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -8156,6 +8216,26 @@ test('managed main Agent executes an authorized read-only device request without
   assert.equal(agent.discoveryCalls.length, 0);
   assert.equal(agent.mcpCalls.length, 0);
 });
+test('managed AgentApplication leaves terminal progress settlement to AgentRun', async () => {
+  const finishes = [];
+  const runId = 'managed-progress-owner-01';
+  const agent = harness({
+    progress: {
+      beginAgentRun: async (id) => ({ runId: String(id) }),
+      finishAgentRun: async (id, options) => { finishes.push({ id, options }); },
+      reportAgentProgress: async () => {},
+      agentToolProgress: () => null,
+    },
+    reply: () => ({ content: '已完成。' }),
+  });
+  const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    runId, messages: [{ role: 'user', content: '你好' }], webMode: 'off',
+  }) }), { runId, signal: new AbortController().signal, now: Date.now, checkpoint: async () => {} });
+  if (output.kind === 'stream') await new Response(output.body).text();
+
+  assert.deepEqual(finishes, [], 'the managed run coordinator owns the final state, including streamed tool responses');
+});
+
 test('managed main Agent refuses a local install when the host device binding is absent', async () => {
   let deviceCalls = 0;
   const agent = harness({
@@ -8217,7 +8297,7 @@ test('contextual public file download invokes the native writer for the immediat
       const receipt = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === 'public-download-call');
       assert.match(receipt?.content || '', /"verified":true/u);
       assert.match(receipt?.content || '', /"sha256":"[a-f0-9]{64}"/u);
-      return { content: '已将文件下载到当前项目，并根据工具回执完成校验。' };
+      assert.fail('a verified single-file download should not depend on a model summary call');
     },
   });
 
@@ -8230,7 +8310,9 @@ test('contextual public file download invokes the native writer for the immediat
     interactionMode: 'work',
   });
 
-  assert.equal(result.message, '已将文件下载到当前项目，并根据工具回执完成校验。', JSON.stringify(result));
+  assert.ok(result.message.includes('已下载并完成读回校验：tool.zip（6 字节，SHA-256 '), JSON.stringify(result));
+  assert.match(result.message, /SHA-256 [a-f0-9]{64}/u);
+  assert.equal(agent.modelCalls.length, 1);
   assert.deepEqual(requests, [url]);
   assert.deepEqual(readFileSync(path.join(root, 'tool.zip')), bytes);
   assert.equal(agent.searchCalls.length, 0);
@@ -8272,7 +8354,8 @@ test('public file download still reaches disk when the model replies with prose 
     interactionMode: 'work',
   });
 
-  assert.equal(result.message, '下载回执已核验。');
+  assert.match(result.message, /^已下载并完成读回校验：agent\.zip（18 字节，SHA-256 [a-f0-9]{64}）。$/u);
+  assert.equal(agent.modelCalls.length, 1, 'a verified download receipt finishes without a summary round trip');
   assert.deepEqual(requests, [url]);
   assert.deepEqual(readFileSync(path.join(root, 'agent.zip')), bytes);
   assert.equal(agent.searchCalls.length, 0);
@@ -8319,7 +8402,8 @@ test('public file download pins the user URL and operation even when the model p
     interactionMode: 'work',
   });
 
-  assert.equal(result.message, '只下载了用户指定的文件。');
+  assert.match(result.message, /^已下载并完成读回校验：requested\.zip（15 字节，SHA-256 [a-f0-9]{64}）。$/u);
+  assert.equal(agent.modelCalls.length, 1, 'the pinned download finishes from its verified receipt');
   assert.deepEqual(requests, [requestedUrl]);
   assert.equal(existsSync(path.join(root, 'actual.zip')), false, 'a model-proposed create operation cannot replace the requested download');
   assert.equal(existsSync(path.join(root, 'requested.zip')), true);
@@ -8735,12 +8819,43 @@ test('an exact command requested through the controlled terminal runs without mo
     content: '请在当前项目使用受控终端运行 node --version，并告诉我真实输出。',
   }], { projectDirectory: root });
 
-  assert.equal(result.message, 'node --version 已执行，真实输出是 22.11.0。', JSON.stringify({ commands, finalReplyCalls, receiptContent, modelCalls: agent.modelCalls.length, result }));
-  assert.match(receiptContent, /"exitCode":0/u);
-  assert.match(receiptContent, /22\.11\.0/u);
+  assert.match(result.message, /真实退出码为 0/u, JSON.stringify({ commands, result }));
+  assert.match(result.message, /实际版本：22\.11\.0/u);
   assert.deepEqual(commands, ['node --version']);
-  assert.equal(finalReplyCalls, 1, 'the only model turn should summarize the real execution receipt');
-  assert.equal(agent.modelCalls.length, 1);
+  assert.equal(finalReplyCalls, 0, 'a successful exact command receipt is already sufficient to answer this request');
+  assert.equal(agent.modelCalls.length, 0, 'do not turn successful command execution into a model-dependent failure');
+});
+
+test('successful explicit single-command receipt completes without a failing model summary call for JSON and SSE', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-terminal-receipt-settlement-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const stream of [false, true]) {
+    const agent = harness({
+      filesystemRoots: [root],
+      publicSettings: { mcpApprovalPolicy: 'full' },
+      runProjectTerminal: async (request) => ({
+        ...request, exitCode: 0, stdout: 'v22.11.0', stderr: '', durationMs: 2,
+        timedOut: false, cancelled: false, outputTruncated: false,
+      }),
+      reply: () => assert.fail('a verified single-command receipt must not depend on a second model call'),
+    });
+    const output = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '请在当前项目使用受控终端运行 node --version，并告诉我真实输出。' }],
+      webMode: 'off', projectDirectory: root, stream,
+    }) }));
+    const result = stream
+      ? (await new Response(output.body).text()).trim().split(/\r?\n\r?\n/u)
+        .map((frame) => JSON.parse(frame.replace(/^data:\s*/u, ''))).find((event) => event.type === 'final')
+      : output.body;
+    if (!stream) assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(result.message, /真实退出码为 0/u);
+    assert.match(result.message, /实际版本：22\.11\.0/u);
+    assert.equal(result.resultState, undefined);
+    assert.equal(result.verificationGap, undefined);
+    assert.deepEqual(agent.projectTerminalCalls.map((call) => call.command), ['node --version']);
+    assert.equal(agent.modelCalls.length, 0);
+    assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+  }
 });
 
 test('explicit command request falls back through the project sandbox adapter when the model omits tool calls', async (t) => {
@@ -10211,6 +10326,59 @@ test('automatic mode executes a natural bug-fix request inside the sole authoriz
   assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
 });
 
+test('a provider failure after a verified project check does not mark the completed task as failed', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-verified-project-summary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const commands = [];
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) return { content: null, tool_calls: [call('summary-failure-observe', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      if (count === 2) return { content: null, tool_calls: [call('summary-failure-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      if (count === 3) return { content: null, tool_calls: [call('summary-failure-write', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+        { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+      ] })] };
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+        return { content: null, tool_calls: [call('summary-failure-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        throw new Error('provider unavailable after successful project verification');
+      }
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '修复当前项目的 bug，并运行测试。' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
+  assert.match(result.message, /项目任务已完成/u);
+  assert.match(result.message, /1\/1.*通过/u);
+  assert.equal(result.verificationGap, undefined);
+  assert.equal(result.resultState, undefined);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
 test('real browser review and ZIP packaging deliver only the retested HTML after a script error', {
   skip: requireTs('./agent/browser-executable').browserExecutable() ? false : 'Local Chromium unavailable', timeout: 70_000,
 }, async (t) => {
@@ -10327,6 +10495,11 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
       const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
       return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
     },
+    downloadFile: async (url, _signal, destination) => {
+      assert.equal(destination, 'downloads');
+      actions.push('download-file:' + url);
+      return { path: path.resolve('Downloads', 'SANMAO.AI', 'tool.zip'), size: 42, sha256: 'b'.repeat(64) };
+    },
   } });
   const execute = (content, localDevice, extra = {}) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
     messages: [{ role: 'user', content }], webMode: 'auto', webSearch: true, managedRun: true, runId: 'device-action-test', ...extra,
@@ -10362,6 +10535,12 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   assert.equal(chromeDownload.body.ok, true);
   assert.match(chromeDownload.body.message, /已下载并核对 Google Chrome 1\.0/u);
   assert.match(chromeDownload.body.message, /ChromeSetup\.exe/u);
+  const fileStepStart = executionSteps.length;
+  const fileDownload = await execute('请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip', binding);
+  assert.equal(fileDownload.body.ok, true);
+  assert.match(fileDownload.body.message, /已下载并核对 tool\.zip/u);
+  assert.equal(fileDownload.body.downloadedFiles[0].path, path.resolve('Downloads', 'SANMAO.AI', 'tool.zip'));
+  assert.ok(executionSteps.slice(fileStepStart).some(step => step.toolName === 'device_download' && step.state === 'succeeded'));
   const software = await execute('请帮我下载哔哩哔哩的桌面版应用，并安装到电脑上。', binding);
   assert.equal(software.body.needsApproval, true);
   assert.equal(software.body.approval.calls[0].operation.packageId, 'Bilibili.Bilibili');
@@ -10403,8 +10582,41 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   }
   assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'resolve:QQ', 'Tencent.QQ.NT', 'download:Tencent.QQ.NT',
     'resolve:微信', 'Tencent.WeChat', 'download:Tencent.WeChat', 'resolve:Google Chrome', 'Google.Chrome', 'download:Google.Chrome',
-    'resolve:哔哩哔哩', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
+    'download-file:https://downloads.example.org/releases/tool.zip', 'resolve:哔哩哔哩', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
+});
+
+test('selected writable project receives direct file downloads and read-only projects never fall back', async () => {
+  const projectDirectory = process.cwd();
+  const binding = { owner: 'safe-owner', origin: 'http://localhost' };
+  const calls = [];
+  const createAgent = (filesystemWriteRoots) => harness({
+    filesystemRoots: [projectDirectory], filesystemWriteRoots,
+    device: {
+      downloadFile: async (url, _signal, destination, selectedProject) => {
+        calls.push({ url, destination, selectedProject });
+        const filePath = path.join(selectedProject, 'Downloads', 'SANMAO.AI', 'tool.zip');
+        return { path: filePath, size: 42, sha256: 'b'.repeat(64) };
+      },
+    },
+  });
+  const execute = (agent) => agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip' }],
+    webMode: 'off', interactionMode: 'work', managedRun: true, runId: 'project-download-route', projectDirectory,
+  }) }), { runId: 'project-download-route', checkpoint: async () => {}, recordCommandStep: () => {},
+    signal: new AbortController().signal }, undefined, binding);
+
+  const writable = await execute(createAgent([projectDirectory]));
+  assert.equal(writable.body.ok, true, JSON.stringify(writable.body));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    url: 'https://downloads.example.org/releases/tool.zip', destination: 'project', selectedProject: projectDirectory,
+  });
+  assert.equal(writable.body.downloadedFiles[0].path, path.join(projectDirectory, 'Downloads', 'SANMAO.AI', 'tool.zip'));
+
+  const readOnly = await execute(createAgent([]));
+  assert.match(readOnly.body.message, /只读/u);
+  assert.equal(calls.length, 1, 'read-only project requests do not silently write to Downloads');
 });
 
 test('a disk follow-up cannot inherit an assistant statement or an unrelated user request', async () => {
@@ -10943,4 +11155,58 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
   assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND, command]);
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n');
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/.started'), 'utf8'), 'ok', 'the generated executable wrote its real startup marker inside the authorized project');
+});
+
+test('a project write after the last successful check reopens acceptance when the final model call fails', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-post-check-write-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'src'));
+  const target = path.join(root, 'src', 'bug.js');
+  writeFileSync(target, 'export const value = 1;\n');
+  const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const commands = [];
+  const agent = harness({
+    filesystemRoots: [root],
+    filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      const observation = request.command === PROJECT_OBSERVATION_COMMAND;
+      return { ...request, exitCode: 0,
+        stdout: observation ? JSON.stringify({ markers: ['package.json'], scripts: ['test'] }) : '# tests 1\n# pass 1\n',
+        stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const lastTool = payload.messages.findLast((message) => message.role === 'tool');
+      if (count === 1) return { content: null, tool_calls: [call('post-write-observe', 'project_terminal', { command: PROJECT_OBSERVATION_COMMAND })] };
+      if (count === 2) return { content: null, tool_calls: [call('post-write-read', 'project_files_read', { operation: 'read', path: 'src/bug.js' })] };
+      if (count === 3) return { content: null, tool_calls: [call('post-write-edit', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+        { oldText: 'export const value = 1;', newText: 'export const value = 2;' },
+      ] })] };
+      if (count === 4) {
+        assert.match(lastTool?.content || '', /"verified":true/u);
+        return { content: null, tool_calls: [call('post-write-test', 'project_terminal', { command: 'npm test' })] };
+      }
+      if (count === 5) {
+        assert.match(lastTool?.content || '', /"exitCode":0/u);
+        return { content: null, tool_calls: [call('post-write-after-check-edit', 'project_files_write', { operation: 'edit', path: 'src/bug.js', edits: [
+          { oldText: 'export const value = 2;', newText: 'export const value = 3;' },
+        ] })] };
+      }
+      if (count === 6) throw new Error('provider unavailable after a new unverified project write');
+      throw new Error('unexpected model turn ' + count);
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '修复当前项目的 bug，并运行测试。' }], {
+    interactionMode: 'work',
+    projectDirectory: root,
+  });
+
+  assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
+  assert.equal(readFileSync(target, 'utf8'), 'export const value = 3;\n');
+  assert.match(result.message, /任务未完成/u);
+  assert.equal(result.verificationGap, 'project_check');
+  assert.equal(result.resultState, 'partial');
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });

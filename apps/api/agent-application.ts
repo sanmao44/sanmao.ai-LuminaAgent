@@ -117,7 +117,7 @@ import { createAgentExecutionContext } from '@/packages/agent-core/execution-con
 import type { AgentVerificationGap } from '@/packages/contracts/agent-plan';
 import { shouldPresentAgentExecutionPlan } from '@/packages/contracts/agent-plan';
 import { AGENT_PLAN_UPDATE_TOOL_NAME, type AgentPlanUpdatePort } from '@/packages/contracts/agent-plan-update';
-import { verificationReasons } from '@/packages/agent-core/delivery-verification';
+import { verificationReasons, verifiedProjectDownloadReceipt, verifiedProjectFileOperationReceipt } from '@/packages/agent-core/delivery-verification';
 import { applyAgentPlanToolEvent, createAgentExecutionPlan, markAgentExecutionPlanNeedsReview, replanAgentExecutionPlan, updateRemainingAgentExecutionPlan } from '@/packages/agent-core/execution-plan';
 import { isSafeTransientModelFailure, safeProviderRetryAfterMs, safeTransientModelFailureSignal, submissionUnconfirmed, waitForProvider } from '@/packages/model-runtime/provider-recovery';
 import { connectorBlocker, connectorDirective, connectorInstruction, resolveConnectorSelection } from '@/packages/agent-core/connector-request';
@@ -765,7 +765,11 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     if (showHtmlProgress) reportProgress({ stage, message: HTML_PROGRESS_MESSAGES[stage], previousOutcome });
   };
   const finishExecutionProgress = async (outcome: AgentProgressOutcome) => {
-    if (!showHtmlProgress && !showWorkspaceProgress) return {};
+    // Managed AgentRun owns the terminal outcome. The request application may
+    // return a successful tool result after an optional model summary failed;
+    // finishing progress here would pin the projection as failed before
+    // AgentRun settles the actual result.
+    if (input.execution || (!showHtmlProgress && !showWorkspaceProgress)) return {};
     const snapshot = await finishAgentRun(agentRunId, { outcome });
     const steps = showWorkspaceProgress ? workspaceExecutionSteps(snapshot?.steps) : htmlGenerationSteps(snapshot?.steps);
     return steps.length ? { progressSteps: steps } : {};
@@ -930,6 +934,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         : undefined;
       const result = await runDeviceTurn(device, {
         runId: execution.runId, binding: input.localDevice, signal: requestController.signal,
+        ...(typeof projectDirectory === 'string' ? { projectDirectory } : {}), projectWritable,
         port: infrastructure.device, approvalPolicy, observer: createAgentRuntimeObserver(),
         checkpoint: async (completed, metadata) => { await checkpoint(completed, metadata); },
         onStep: step => {
@@ -1555,6 +1560,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         ? '识别为软件/工具开发任务，将在已授权项目中实现并核验。'
         : '识别为软件/工具开发任务，将交付可运行文件，不生成介绍文档。';
     }
+    let verifiedPublicDownload: ReturnType<typeof verifiedProjectDownloadReceipt>;
     let assetDiscoveryRequest = false;
     const commandExecutionRequest = !conversationMode && !connector && requestModeAllowsExecution && !isCanvasNodeExecution
       && isExplicitControlledCommandExecutionRequest(latestInstruction);
@@ -1718,7 +1724,9 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       const release = releaseRuntimeRequest;
       const response = createAgentStream(upstream, { ...(metadata.approval || metadata.needsInput ? {} : verificationFields()), ...metadata, ...oneTakeResponseFields, ...reviewResult(), commandSteps: publicExecutionSteps, deliverable: requestedDeliverable, ...(buildIntentPreview ? { intentPreview: buildIntentPreview() } : {}), followUpsFromText: metadata.followUpsFromText || ((text: string) => [...followUpsFromText(text, 'chat'), ...followUpsFromText(text, 'image')]) }, requestController.signal, async (result) => {
         signal.removeEventListener('abort', abortFromClient);
-        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : metadata.approval ? 'waiting' : 'completed' });
+        if (!input.execution) {
+          await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : result.status === 'error' || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : metadata.approval ? 'waiting' : 'completed' });
+        }
         await settleLlmLog?.(result);
         await release();
       });
@@ -4628,6 +4636,7 @@ const auditMcpCall = (
       requestedInputText: desktopRequestedInputText,
       screenshotRequested: desktopCaptureRequested,
       screenshotExplicitlyForbidden: desktopCaptureExplicitlyForbidden,
+      openOnlyRequested: desktopInstructionPolicy.openOnlyRequested,
       evidence: desktopExecutionEvidence,
     });
     const desktopCompletionPrompt = (gap: DesktopCompletionGap) => gap === 'input-mismatch'
@@ -4746,6 +4755,46 @@ const auditMcpCall = (
     let browserCompletionPrompts = 0;
     let desktopCompletionPrompts = 0;
     const browserUses: BrowserToolUse[] = [];
+    const hasSingleSuccessfulBrowserNavigation = () => {
+      const steps = requestRoute.browserIntent.steps;
+      if (steps.length !== 1 || steps[0] !== 'navigate' || executionCalls.length !== 1 || deferredCalls.length || browserUses.length !== 1) return false;
+      if (browserExternalBlocker(browserUses)) return false;
+      const use = browserUses[0];
+      const name = browserToolName(use.name);
+      return use.ok === true && (name === 'browser_navigate'
+        || (name === 'tabbit_browser' && use.args?.action === 'nodejs'));
+    };
+    const hasSingleVerifiedPublicFileDownload = () => {
+      if (!publicFileDownloadRequest || !verifiedPublicDownload || !requestedPublicFileDownloadUrl
+        || executionCalls.length !== 1 || deferredCalls.length) return undefined;
+      const call = executionCalls[0];
+      if (call.function.name !== projectFilesWriteTool.name) return undefined;
+      let args: unknown;
+      try { args = parseToolArguments(String(call.function.arguments || '{}')); } catch { return undefined; }
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
+      const request = args as Record<string, unknown>;
+      return request.operation === 'download' && request.url === requestedPublicFileDownloadUrl ? verifiedPublicDownload : undefined;
+    };
+    const hasSingleVerifiedProjectFileOperation = () => {
+      const standaloneInstruction = latestInstruction
+        .replace(/```[\s\S]*?```/gu, ' ')
+        .replace(/`[^`]*`/gu, ' ')
+        .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|“[^”]*”|‘[^’]*’/gu, ' ');
+      const standaloneRequest = filesystemActionRequest && !projectCodeExecutionRequest && !planMode && !conversationMode
+        && !publicFileDownloadRequest && !followupText && !artifactFollowupText && !generated.length && !generatedFiles.length && !webSearchData
+        && !/[;\r\n]/u.test(standaloneInstruction)
+        && !/(?:同时|然后|随后|之后|顺便|另外|以及|还要|再|\band\s+then\b|\bthen\b|\balso\b|\band\b)/iu.test(standaloneInstruction);
+      if (!standaloneRequest || executionCalls.length !== 1 || deferredCalls.length) return undefined;
+      const call = executionCalls[0];
+      if (call.function.name !== projectFilesWriteTool.name || !call.id) return undefined;
+      let request: unknown;
+      try { request = parseToolArguments(String(call.function.arguments || '{}')); } catch { return undefined; }
+      if (!request || typeof request !== 'object' || Array.isArray(request)) return undefined;
+      const result = toolResults.find((message) => message.tool_call_id === call.id);
+      try {
+        return verifiedProjectFileOperationReceipt(request, JSON.parse(String(result?.content || '')));
+      } catch { return undefined; }
+    };
     // 同一个调用原地打转的检测表：同 server + 工具 + 参数连续拿到同样的结果就该停了。
     const mcpRepeatTracker: McpRepeatTracker = new Map();
     let stalledMcpReason = '';
@@ -5220,7 +5269,7 @@ const auditMcpCall = (
             desktopExecutionEvidence.push({
               name: desktopMeta.toolName,
               readOnly: desktopMeta.readOnly,
-              ok: outcome?.ok === true,
+              ok: outcome?.ok === true || usedMcpTools.findLast((use) => use.server === desktopMeta.serverName && use.name === desktopMeta.toolName)?.ok === true,
               ...(appLaunch ? { appLaunch } : {}),
               ...(isTypingTool ? { typing: true } : {}),
               ...(isObservationTool ? { observation: true } : {}),
@@ -5257,6 +5306,11 @@ const auditMcpCall = (
                const readPath = readArgs && typeof readArgs === 'object' && 'path' in readArgs && typeof readArgs.path === 'string'
                  ? readArgs.path.trim() : undefined;
                const editArgs = parseToolArguments(String(call.function.arguments || '{}'));
+               if (publicFileDownloadRequest && requestedPublicFileDownloadUrl && call.function.name === projectFilesWriteTool.name) {
+                 verifiedPublicDownload = !result.deferred && !result.stalled
+                   ? verifiedProjectDownloadReceipt(editArgs, outcome, requestedPublicFileDownloadUrl)
+                   : undefined;
+               }
                const editPath = editArgs && typeof editArgs === 'object' && !Array.isArray(editArgs)
                  && 'path' in editArgs && typeof editArgs.path === 'string' ? editArgs.path.trim() : '';
                const isLocalFilesystemTool = outcomeServer?.catalogId === 'filesystem' && outcomeServer.transport === 'stdio'
@@ -5727,7 +5781,58 @@ const auditMcpCall = (
       artifactFollowupText = followups.artifactText;
       toolTrace.push(...followups.trace);
     }
-    let mcpFollowupText = '';
+    // A successful explicit command receipt fully answers a single-command request; skip an unnecessary model round trip.
+    const completedExplicitTerminalCommand = (() => {
+      const call = executionCalls.length === 1 ? executionCalls[0] : undefined;
+      if (!commandExecutionRequest || !directControlledTerminalCommand || !call
+        || call.function.name !== projectTerminalTool.name || deferredCalls.length || initialExecution.stalled) return '';
+      let args: unknown;
+      try { args = JSON.parse(String(call.function.arguments || '{}')); } catch { return ''; }
+      if (!args || typeof args !== 'object' || Array.isArray(args)
+        || (args as { command?: unknown }).command !== directControlledTerminalCommand || !call.id) return '';
+      const receiptMessage = toolResults.find((message) => message.tool_call_id === call.id);
+      let receipt: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(String(receiptMessage?.content || ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+        receipt = parsed as Record<string, unknown>;
+      } catch { return ''; }
+      if (receipt.ok !== true || receipt.exitCode !== 0 || receipt.background === true) return '';
+      const observation = receipt.observation && typeof receipt.observation === 'object' && !Array.isArray(receipt.observation)
+        ? receipt.observation as Record<string, unknown> : undefined;
+      const details: string[] = [];
+      if (typeof observation?.version === 'string') details.push('实际版本：' + observation.version);
+      const tests = observation?.tests;
+      if (tests && typeof tests === 'object' && !Array.isArray(tests)) {
+        const summary = tests as Record<string, unknown>;
+        const total = summary.total;
+        const passed = summary.passed;
+        const failed = summary.failed;
+        if (typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+          && typeof passed === 'number' && Number.isSafeInteger(passed) && passed >= 0
+          && typeof failed === 'number' && Number.isSafeInteger(failed) && failed >= 0) {
+          details.push('测试结果：' + passed + '/' + total + ' 通过，' + failed + ' 失败');
+        }
+      }
+      return '已在当前授权项目沙箱中执行命令 ' + JSON.stringify(directControlledTerminalCommand)
+        + '，真实退出码为 0。' + (details.length ? ' ' + details.join('；') + '。' : '');
+    })();
+    // A successful launch receipt fully answers a single-step open request; skip the extra model round trip.
+    const completedDesktopLaunch = desktopAutomationRequest
+      && desktopInstructionPolicy.openOnlyRequested
+      && !followupText && !artifactFollowupText && !generated.length && !generatedFiles.length && !webSearchData
+      && executionCalls.length === 1 && deferredCalls.length === 0
+      && desktopExecutionEvidence.length === 1
+      && desktopExecutionEvidence[0].appLaunch === true && desktopExecutionEvidence[0].ok;
+    let browserNavigationCompleted = hasSingleSuccessfulBrowserNavigation();
+    const publicFileDownloadReceipt = hasSingleVerifiedPublicFileDownload();
+    const publicFileDownloadCompleted = Boolean(publicFileDownloadReceipt);
+    const verifiedProjectFileOperation = hasSingleVerifiedProjectFileOperation();
+    const verifiedProjectFileOperationCompleted = Boolean(verifiedProjectFileOperation);
+    let mcpFollowupText = completedExplicitTerminalCommand || (completedDesktopLaunch ? '目标应用已启动，桌面工具返回成功。'
+      : browserNavigationCompleted ? '已打开 ' + (requestRoute.browserIntent.destination || '目标网页') + '。'
+        : publicFileDownloadReceipt ? '已下载并完成读回校验：' + publicFileDownloadReceipt.path + '（' + publicFileDownloadReceipt.sizeBytes + ' 字节，SHA-256 ' + publicFileDownloadReceipt.sha256 + '）。'
+          : verifiedProjectFileOperation ? `项目文件已${verifiedProjectFileOperation.operation === 'create' ? '创建' : '修改'}并读回核验：${verifiedProjectFileOperation.path}。` : '');
     let filesystemReadSettlement: 'answer' | 'stopped' | undefined;
     let mcpFollowupFailure = '';
     const allMcpFollowupTools = callableTools.filter((tool: any) => {
@@ -5891,7 +5996,7 @@ const auditMcpCall = (
     const hasRecoverableInitialToolFailure = mcpToolCallCount > 0 || hasInitialMcpFailure || hasInitialTerminalExitFailure || hasInitialPlanUpdateCall;
     const hasRecoveryToolSchema = mcpFollowupTools.length > 0 || callableTools.some((tool) => tool.function.name === AGENT_PLAN_UPDATE_TOOL_NAME)
       || ((hasInitialTerminalExitFailure || shouldContinueProjectTerminalSteps) && mcpRecoveryFallbackTools.length > 0);
-    if (!followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData
+    if (!completedExplicitTerminalCommand && !completedDesktopLaunch && !browserNavigationCompleted && !publicFileDownloadCompleted && !verifiedProjectFileOperationCompleted && !followupText && !artifactFollowupText && !generated.length && !generatedDeliveryCount && !webSearchData
       && (hasRecoverableInitialToolFailure || shouldContinueProjectTerminalSteps) && hasRecoveryToolSchema) {
       /** 这一步（补轮的一轮）之前的历史、模型回复与已执行结果：撞上确认时要用它们存档。 */
       let stepResults: ChatMessage[] = [];
@@ -6024,10 +6129,12 @@ const auditMcpCall = (
         },
         // Allow a final answer from the last receipt. The loop enforces the call budget before dispatch.
         shouldContinue: () => !deferredCalls.length && !stalledMcpReason && mcpTurnBudget > 0
-          && (ordinaryMcp || mcpToolCallCount < mcpToolCallLimit),
+          && (ordinaryMcp || mcpToolCallCount < mcpToolCallLimit)
+          && !hasSingleSuccessfulBrowserNavigation(),
         continueOnEmpty: async () => {
           const pendingProjectJobs = await continueWhileProjectJobsAreActive();
           if (pendingProjectJobs) return pendingProjectJobs;
+          if (desktopAutomationRequest && !desktopCompletionGap()) return false;
           if (desktopAutomationRequest) {
             if (stalledMcpReason || desktopCompletionPrompts >= MCP_DESKTOP_RECOVERY_PROMPT_MAX || mcpToolCallCount >= mcpToolCallLimit || mcpTurnBudget <= 0) return false;
             desktopCompletionPrompts += 1;
@@ -6043,7 +6150,7 @@ const auditMcpCall = (
           const pendingProjectJobs = await continueWhileProjectJobsAreActive();
           if (pendingProjectJobs) return pendingProjectJobs;
           const verificationGap = desktopCompletionGap();
-          if (desktopAutomationRequest && (verificationGap || /(?:尚未|未完成|无法|失败|继续|正在|还需)/.test(text))) {
+          if (desktopAutomationRequest && verificationGap) {
             if (stalledMcpReason || desktopCompletionPrompts >= MCP_DESKTOP_RECOVERY_PROMPT_MAX || mcpToolCallCount >= mcpToolCallLimit || mcpTurnBudget <= 0) return false;
             desktopCompletionPrompts += 1;
             return verificationGap
@@ -6078,6 +6185,21 @@ const auditMcpCall = (
         if (recoveredOutcome?.ok) recoveredOutcome.recoveredFailureCallId = failedCallId;
       }
       mcpFollowupText = mcpLoop.text;
+      browserNavigationCompleted = hasSingleSuccessfulBrowserNavigation();
+      if (browserNavigationCompleted) {
+        const destination = requestRoute.browserIntent.destination || '目标网页';
+        mcpFollowupText = '已打开 ' + destination + '。';
+      }
+      const verifiedProjectChecks = mcpLoop.verifiedProjectChecks;
+      const verifiedProjectCompletion = !mcpLoop.text && !mcpFollowupText
+        && ['provider_error', 'context_budget'].includes(mcpFollowupFailure)
+        && !mcpLoop.verificationGap && verifiedProjectChecks
+        && verifiedProjectChecks.passed === verifiedProjectChecks.total
+        && !deferredCalls.length && !stalledMcpReason && !desktopAutomationRequest && !browserAutomationRequest
+        ? verifiedProjectChecks : undefined;
+      if (verifiedProjectCompletion) {
+        mcpFollowupText = '项目任务已完成，验收检查 ' + verifiedProjectCompletion.passed + '/' + verifiedProjectCompletion.total + ' 项通过（依据实际终端回执）。';
+      }
       if (!desktopAutomationRequest && !browserAutomationRequest && mcpLoop.text.trim()) filesystemReadSettlement = 'answer';
       toolTrace.push(...mcpLoop.trace);
       if (mcpLoop.jobMessage && !deferredCalls.length) {
@@ -6152,7 +6274,7 @@ const auditMcpCall = (
         mcpFollowupText = '本轮工具预算已用完，系统正在从安全检查点自动继续。任务仍未完成。' + '\n\n' + mcpFollowupText;
       }
       if (!mcpLoop.text && !deferredCalls.length && !desktopAutomationRequest && !browserAutomationRequest && mcpFollowupText
-        && !filesystemEditPreviewRecoveryText(toolOutcomes) && !verifiedReadbackOnModelFailure) {
+        && !filesystemEditPreviewRecoveryText(toolOutcomes) && !verifiedReadbackOnModelFailure && !verifiedProjectCompletion && !verifiedProjectFileOperationCompleted) {
         const stopReason = mcpFollowupFailure === 'provider_error' ? '模型续轮请求失败' : mcpFollowupStopMessage(mcpStop, mcpLoop.trace.length);
         failVerification('tool_incomplete', `任务未完成：${stopReason || '工具续轮未返回最终答案'}`);
         if (toolOutcomes.some((outcome) => outcome.filesystemTextRead && outcome.filesystemTextRead.kind !== 'content')) filesystemReadSettlement = 'stopped';
@@ -6190,7 +6312,7 @@ const auditMcpCall = (
           signal: '浏览器执行已被取消',
           stopped: mcpTurnBudget <= 0 ? '浏览器工具执行耗时已达上限' : '浏览器执行达到调用次数上限',
         };
-        const reason = blocker || stalledMcpReason || stopReasons[mcpLoop.stopReason]
+        const reason = browserNavigationCompleted ? '' : blocker || stalledMcpReason || stopReasons[mcpLoop.stopReason]
           || (gap || mutationObservationGap || browserTextNeedsContinuation(mcpLoop.text) || !mcpLoop.text ? '模型未能继续执行剩余操作' : '');
         if (reason) {
           const remaining = gap === 'input' ? '评论尚未输入' : gap === 'submit' ? '评论尚未提交' : gap === 'verify' ? '评论提交结果尚未确认，请勿重复发送' : mutationObservationGap ? '最近一次页面变更后尚未重新观察页面状态' : '尚未确认全部目标完成';
@@ -6525,7 +6647,9 @@ const auditMcpCall = (
     });
   } finally {
     if (!streamOwnsRuntimeRequest) {
-      await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : waitingForApproval ? 'waiting' : 'completed' });
+      if (!input.execution) {
+        await finishAgentRun(agentRunId, { outcome: requestController.signal.aborted ? 'cancelled' : llmFailure || (failedVerification && !imageCandidateResponseReturned) ? 'failed' : waitingForApproval ? 'waiting' : 'completed' });
+      }
       if (!llmFailure) await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
       await releaseRuntimeRequest();
     }

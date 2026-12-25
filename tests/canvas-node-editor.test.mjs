@@ -19,6 +19,7 @@ const continuationModel = continuationModules("./lib/canvas/model");
 const continuationReuse = continuationModules("./lib/canvas/reuse");
 const continuationRequest = continuationModules("./lib/canvas/image-reference-request");
 const continuationOutpaint = continuationModules("./lib/canvas/outpaint-result");
+const continuationOutpaintPrompt = continuationModules("./lib/canvas/outpaint-prompt");
 const continuationPresets = continuationModules("./lib/creation/image-presets");
 const continuationSettings = continuationModules("./lib/creation/settings");
 const layoutOptions = createTsRequire(process.cwd())("./lib/canvas/layout-options");
@@ -657,6 +658,7 @@ function imageContinuationFixture({ outpaint = false } = {}) {
     ...continuationReuse,
     ...continuationRequest,
     ...continuationOutpaint,
+    ...continuationOutpaintPrompt,
     ...continuationPresets,
     ...continuationSettings,
     ...generationParams,
@@ -720,6 +722,11 @@ test("current-image reference choice reaches repeat generation without changing 
       ? [fixture.source.id, fixture.reference.id]
       : [fixture.reference.id]);
   }
+});
+
+test("outpaint prompt uses a concise default and preserves explicit user text", () => {
+  assert.equal(continuationOutpaintPrompt.canvasOutpaintPrompt(undefined), continuationOutpaintPrompt.DEFAULT_CANVAS_OUTPAINT_PROMPT);
+  assert.equal(continuationOutpaintPrompt.canvasOutpaintPrompt("  Keep the original subject unchanged.  "), "Keep the original subject unchanged.");
 });
 
 test("outpaint continuation locks its source and target canvas while omitting an inherited local-edit mask", async () => {

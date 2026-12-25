@@ -26,6 +26,7 @@ const DESKTOP_CONTEXT_PATTERN = /(?:windows|电脑|桌面|窗口|本地(?:软件
 const WINDOWS_SYSTEM_TARGET_PATTERN = /(?:防火墙|windows\s*(?:defender|安全中心|更新)|安全中心|系统设置|控制面板|任务管理器|设备管理器|网络设置|网络适配器|个性化|辅助功能|终端|命令提示符|电源选项|蓝牙|音量|服务管理器|事件查看器|注册表|组策略|本地安全策略|系统信息|资源监视器|性能监视器|firewall|settings?|control panel|task manager|device manager|defender|registry|group policy|services?)/i;
 const LOCAL_DESTINATION_PATTERN = /(?:网络设置|设备管理器|个性化|辅助功能|控制面板|任务管理器|终端|命令提示符|文件夹|目录|项目|工作区|剪贴板|计算器|记事本|设置|应用|程序|窗口|菜单|系统|本地|桌面|文件|网络适配器|音量|蓝牙|wifi|wi-?fi|settings?|device manager|task manager|terminal|folder|workspace|clipboard)/i;
 const BROWSER_SEARCH_PATTERN = /(?:搜索|查找|检索|搜一下|搜索一下|find|search|look\s*up)/i;
+const BROWSER_INLINE_SEARCH_PATTERN = /^(.*?)(?:搜索一下|搜一下|搜索|查找|检索)(.+)$/i;
 const BROWSER_SELECTION_PATTERN = /(?:第\s*[一二三四五六七八九十\d]+|第一条|第一个|最(?:多|少|高|低|新|旧)|最高|最低|下载量|排名|排序|哪个|哪一个|挑选|选择|most|highest|lowest|top\s*\d+)/i;
 const BROWSER_DOWNLOAD_ACTION_PATTERN = /(?:下载|保存|导出)(?!量|数|次数)|\b(?:download|save)\b/i;
 const BROWSER_DOWNLOAD_METRIC_PATTERN = /(?:最多下载|下载最多|下载量|下载数|下载次数)/i;
@@ -81,6 +82,12 @@ function browserDestinationFrom(text: string) {
   const rawCandidate = englishMatch?.[1] || match?.[1] || '';
   const candidate = String(rawCandidate).replace(ENGLISH_BROWSER_CHAIN_ACTION_PATTERN, '').replace(CHINESE_BROWSER_CHAIN_ACTION_PATTERN, '').replace(/[.!]+$/g, '').replace(/^['"“”‘’\s]+|['"“”‘’\s]+$/g, '').trim();
   if (!candidate || LOCAL_DESTINATION_PATTERN.test(candidate) || WINDOWS_SYSTEM_TARGET_PATTERN.test(candidate)) return '';
+  // A search engine's name can itself contain “搜索” (for example 百度搜索).
+  // Treat that word as an action only when a query follows it: “打开百度搜索”
+  // means navigate to the named destination, while “打开百度搜索天气” is a
+  // navigation followed by a search for 天气.
+  const inlineSearch = candidate.match(BROWSER_INLINE_SEARCH_PATTERN);
+  if (inlineSearch?.[1].trim() && inlineSearch[2].trim()) return inlineSearch[1].trim();
   return candidate;
 }
 
@@ -95,7 +102,8 @@ export function classifyBrowserAutomation(input: string): BrowserAutomationInten
   const genericNavigation = /(?:打开|访问|进入)\s*(?:浏览器|网页|网站|页面)/i.test(text)
     || /^\s*(?:please\s+)?(?:open|visit|go\s+to|navigate\s+to)\s+(?:the\s+)?(?:browser|web\s*page|website|page)\b/i.test(text);
   const browserContext = BROWSER_CONTEXT_PATTERN.test(text);
-  const hasSearch = BROWSER_SEARCH_PATTERN.test(text);
+  const searchScope = destination ? text.replace(destination, '') : text;
+  const hasSearch = BROWSER_SEARCH_PATTERN.test(searchScope);
   const hasSelection = BROWSER_SELECTION_PATTERN.test(text);
   const hasDownloadAction = BROWSER_DOWNLOAD_ACTION_PATTERN.test(text) && !BROWSER_DOWNLOAD_METRIC_PATTERN.test(text);
   const hasInteraction = BROWSER_INTERACTION_PATTERN.test(text);

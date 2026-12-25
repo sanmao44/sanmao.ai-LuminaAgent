@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { downloadResumable } from './resumable-download';
+import { downloadLocalFile, ensureProjectDownloadsDirectory } from './local-file-download';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, homedir, release, totalmem, type, uptime } from 'node:os';
@@ -8,6 +9,7 @@ import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { matchesInstalledPackage, validLocalPackageId, validPackageVersion } from '@/packages/agent-core/local-device-request';
 import { LOCAL_PACKAGE_DOWNLOAD_MAX_BYTES, LOCAL_PACKAGE_DOWNLOAD_MAX_FILES } from '@/packages/contracts/local-device';
 import type { LocalDevicePort, LocalInstallerDownloader, LocalPackageDownload } from '@/packages/contracts/local-device';
+import type { PinnedPublicHttpsRequestFactory } from '@/lib/mcp/public-remote';
 
 // Select the Microsoft App Installer alias explicitly, never a project executable on PATH.
 function winget(args: string[], signal: AbortSignal, timeout = 22_000, platform: NodeJS.Platform = process.platform): Promise<{ code: number; output: string }> {
@@ -89,6 +91,7 @@ type LocalDeviceDependencies = {
   readWindows?: WindowsQuery;
   useResumableDownload?: boolean;
   resumableDownload?: LocalInstallerDownloader;
+  requestPublicHttps?: PinnedPublicHttpsRequestFactory;
 };
 
 const readWindows: WindowsQuery = async (query, signal) => {
@@ -188,15 +191,16 @@ async function createDownloadDirectory(
   homeDirectory: string,
   packageId: string,
   version: string,
-  destination: 'downloads' | 'desktop',
+  destination: 'downloads' | 'desktop' | 'project',
   signal: AbortSignal,
   query: WindowsQuery,
   stable = false,
+  projectDirectory?: string,
 ) {
   if (!isAbsolute(homeDirectory)) throw new Error('DOWNLOAD_HOME_UNAVAILABLE');
   const baseDirectory = destination === 'desktop'
     ? await resolveDesktopDirectory(signal, query)
-    : join(homeDirectory, 'Downloads');
+    : destination === 'project' ? await ensureProjectDownloadsDirectory(projectDirectory) : join(homeDirectory, 'Downloads');
   if (destination === 'downloads') await mkdir(baseDirectory, { recursive: true });
   const realBaseDirectory = await realpath(baseDirectory);
   const applicationRoot = join(realBaseDirectory, 'SANMAO.AI');
@@ -393,13 +397,14 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         return code === 0 ? 'completed' : 'failed';
       } catch { return 'unknown'; }
     },
-    async download(packageId, version, signal, destination = 'downloads'): Promise<LocalPackageDownload> {
+    async download(packageId, version, signal, destination = 'downloads', projectDirectory?: string): Promise<LocalPackageDownload> {
       const args = exactArgs(packageId);
       if (platform !== 'win32' || !validPackageVersion(version)) throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');
-      if (destination !== 'downloads' && destination !== 'desktop') throw new Error('INVALID_DESTINATION');
+      if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+      if (destination === 'project') await ensureProjectDownloadsDirectory(projectDirectory);
       await checkSource(signal);
       if (resumableDownload) {
-        const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, true);
+        const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, true, projectDirectory);
         try {
           const receipt = await resumableDownload(packageId, version, directory, signal);
           return { status: 'completed', directory, files: [{ path: receipt.path, size: receipt.size, sha256: receipt.sha256 }] };
@@ -409,7 +414,7 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
           return { status: 'unknown', directory, files };
         }
       }
-      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query);
+      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, false, projectDirectory);
       let status: LocalPackageDownload['status'] = 'unknown';
       let retryable = false;
       try {
@@ -428,6 +433,15 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         ? await removeFailedDownloadDirectory(directory) ? 'removed' as const : 'failed' as const
         : undefined;
       return { status, directory, files, ...(retryable ? { retryable: true } : {}), ...(cleanup ? { cleanup } : {}) };
+    },
+    async downloadFile(url, signal, destination = 'downloads', projectDirectory?: string) {
+      if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+      const desktopDirectory = destination === 'desktop'
+        ? platform === 'win32' ? await resolveDesktopDirectory(signal, query) : join(homeDirectory, 'Desktop')
+        : undefined;
+      return downloadLocalFile({ url, homeDirectory, destination, ...(desktopDirectory ? { desktopDirectory } : {}), signal,
+        ...(projectDirectory ? { projectDirectory } : {}),
+        ...(dependencies.requestPublicHttps ? { requestPublicHttps: dependencies.requestPublicHttps } : {}) });
     },
   };
 }

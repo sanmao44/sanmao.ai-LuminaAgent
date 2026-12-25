@@ -72,6 +72,48 @@ async function responseBytes(response: Response, signal: AbortSignal, maxBytes: 
   return Buffer.concat(chunks, size);
 }
 
+async function saveFullResponse(response: Response, partial: string, signal: AbortSignal, maxBytes: number) {
+  if (response.status !== 200 || !response.body) throw new Error('DOWNLOAD_RANGE_UNSUPPORTED');
+  const lengthHeader = response.headers.get('content-length');
+  const declaredLength = lengthHeader === null ? undefined : Number(lengthHeader);
+  if (declaredLength !== undefined && (!Number.isSafeInteger(declaredLength) || declaredLength < 0 || declaredLength > maxBytes)) {
+    throw new Error('DOWNLOAD_SIZE_LIMIT_EXCEEDED');
+  }
+  const reader = response.body.getReader();
+  const output = await open(partial, 'w', 0o600);
+  let size = 0;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const next = await reader.read();
+      signal.throwIfAborted();
+      if (next.done) break;
+      if (!next.value) continue;
+      size += next.value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('DOWNLOAD_SIZE_LIMIT_EXCEEDED');
+      }
+      const bytes = Buffer.from(next.value);
+      let written = 0;
+      while (written < bytes.length) {
+        const result = await output.write(bytes, written, bytes.length - written);
+        if (result.bytesWritten <= 0) throw new Error('DOWNLOAD_WRITE_INCOMPLETE');
+        written += result.bytesWritten;
+      }
+    }
+    await output.sync();
+  } finally {
+    reader.releaseLock();
+    await output.close();
+  }
+  if (!size) throw new Error('DOWNLOAD_SIZE_UNCONFIRMED');
+  if (declaredLength !== undefined && response.headers.get('content-encoding') === null && size !== declaredLength) {
+    throw new Error('DOWNLOAD_SIZE_MISMATCH');
+  }
+  return size;
+}
+
 async function sha256(path: string, signal: AbortSignal) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
@@ -140,11 +182,15 @@ async function performResumableDownload(options: ResumableDownloadOptions): Prom
       signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]),
     });
     try {
-      if (probe.status !== 206) throw new Error('DOWNLOAD_RANGE_UNSUPPORTED');
-      const range = contentRange(probe.headers.get('content-range'));
-      if (!range || range.from !== 0 || range.to !== 0 || range.total <= 0) throw new Error('DOWNLOAD_RANGE_UNCONFIRMED');
-      if (range.total > maxBytes) throw new Error('DOWNLOAD_SIZE_LIMIT_EXCEEDED');
-      total = range.total;
+      if (probe.status === 200) {
+        total = await saveFullResponse(probe, partial, signal, maxBytes);
+      } else {
+        if (probe.status !== 206) throw new Error('DOWNLOAD_RANGE_UNSUPPORTED');
+        const range = contentRange(probe.headers.get('content-range'));
+        if (!range || range.from !== 0 || range.to !== 0 || range.total <= 0) throw new Error('DOWNLOAD_RANGE_UNCONFIRMED');
+        if (range.total > maxBytes) throw new Error('DOWNLOAD_SIZE_LIMIT_EXCEEDED');
+        total = range.total;
+      }
     } finally {
       await probe.body?.cancel().catch(() => {});
     }

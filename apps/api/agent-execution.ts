@@ -136,6 +136,7 @@ export type McpCapabilityFollowupResult = {
   trace: ToolLoopTraceStep[];
   stopReason: string;
   verificationGap?: AgentVerificationGap;
+  verifiedProjectChecks?: { passed: number; total: number };
   jobMessage?: string;
   remoteDelivery?: AgentRemoteDelivery;
   jobPending?: true;
@@ -668,6 +669,8 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
         receiptContent = unique ? receipts[0].content : undefined;
         deliveryCheck.observe(call.function.name, call.function.arguments, receiptContent);
       }
+      if (options.verification?.projectWork && options.projectWriteToolName
+        && call.function.name === options.projectWriteToolName) deliveryCheck.invalidate();
       if (call.function.name === options.verification?.terminalName
         && options.projectObservationCommand && projectTerminalCommand(call) === options.projectObservationCommand) {
         discoveredProjectObservation = projectTerminalObservation(receiptContent);
@@ -1116,9 +1119,17 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
   const stopReason = options.failureRecovery && recovery.state === 'stopped' && !deferredCalls.length
     ? 'tool_failure'
     : verificationGap && ['no_tool_calls', 'stopped'].includes(outcome.stopReason) ? 'verification_gap' : outcome.stopReason;
+  const projectCompletion = options.verification?.projectWork
+    ? deliveryCheck.completion(terminalCommandFailures.some((entry) => !entry.superseded))
+    : undefined;
+  const verifiedProjectChecks = projectCompletion?.complete && !blockedByPolicy && recovery.state === 'none'
+    && !deferredCalls.length && outcome.stopReason !== 'signal'
+    ? { passed: projectCompletion.passedChecks, total: projectCompletion.totalChecks }
+    : undefined;
   return {
     text: recovery.state === 'stopped' || verificationGap ? '' : outcome.text,
     ...(verificationGap ? { verificationGap } : {}),
+    ...(verifiedProjectChecks ? { verifiedProjectChecks } : {}),
     trace: outcome.trace,
     stopReason,
     stepMessages,

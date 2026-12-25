@@ -6,6 +6,13 @@ const loadTs = createTsRequire(process.cwd());
 const desktopInstructionPolicy = loadTs('./packages/agent-core/desktop-instruction-policy');
 const browserFreshness = loadTs('./lib/agent/browser-freshness');
 
+test('open-only desktop intent is narrow and leaves multi-step requests for verification', () => {
+  assert.equal(desktopInstructionPolicy.classifyDesktopInstruction('请帮我打开防火墙。').openOnlyRequested, true);
+  assert.equal(desktopInstructionPolicy.classifyDesktopInstruction('打开防火墙并添加允许规则').openOnlyRequested, false);
+  assert.equal(desktopInstructionPolicy.classifyDesktopInstruction('打开记事本，在窗口输入测试文字').openOnlyRequested, false);
+  assert.equal(desktopInstructionPolicy.classifyDesktopInstruction('请打开Windows桌面的记事本，在窗口输入SANMAO_MCP_AGENT_CHECK，然后截图核验').openOnlyRequested, false);
+});
+
 const SERVER_ID = 'windows-mcp';
 const SERVER_NAME = 'Windows MCP';
 
@@ -231,6 +238,7 @@ test('successful App launch alone satisfies an open-only desktop instruction', (
     requestedInputText: null,
     screenshotRequested: false,
     screenshotExplicitlyForbidden: false,
+    openOnlyRequested: true,
     evidence: [{ name: 'App', readOnly: false, ok: true, appLaunch: true }],
   }), '');
 });
@@ -253,6 +261,7 @@ test('FlaUI tool names satisfy desktop verification without another wait round t
     requestedInputText: null,
     screenshotRequested: false,
     screenshotExplicitlyForbidden: false,
+    openOnlyRequested: true,
     evidence: [{ name: 'windows_launch', readOnly: false, ok: true, appLaunch: true }],
   }), '');
   assert.equal(desktopInstructionPolicy.desktopCompletionGap({

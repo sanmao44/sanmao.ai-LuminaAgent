@@ -1163,6 +1163,10 @@ function launchLiveRun(
           replay: canReplayWaitingRun ? 'safe' : 'manual',
           recordedAt: nowIso(),
         };
+        if (managedInput.body.source !== 'canvas' && !Array.isArray(result.progressSteps)) {
+          const progress = await finishAgentRun(record.runId, { outcome: 'waiting' });
+          if (progress?.steps?.length) result.progressSteps = progress.steps;
+        }
         const persisted = await writeRun(live, {
           state: 'waiting_for_input',
           error: undefined,

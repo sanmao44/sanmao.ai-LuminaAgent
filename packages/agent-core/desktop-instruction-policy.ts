@@ -6,6 +6,7 @@ export type DesktopInstructionPolicy = {
   requestedInputText: string | null;
   screenshotRequested: boolean;
   screenshotExplicitlyForbidden: boolean;
+  openOnlyRequested: boolean;
 };
 
 export type DesktopCompletionGap = 'input' | 'input-mismatch' | 'action-failed' | 'verify' | 'observation-mismatch' | '';
@@ -87,6 +88,16 @@ const COORDINATED_INTENT = /^\s*[,，]?\s*(?:and|or|nor|and\/or|和|或|或者|�
 const CHINESE_INTENT_NEGATION = /(?:请)?(?:不要|请勿|切勿|禁止|严禁|不准|避免|无需|不需要|不必|不用|不想|不|别)(?:任何|再|给我|帮我|去|进行|获取|拍|制作|截取|做)?\s*$/i;
 const ENGLISH_INTENT_NEGATION = /(?:\b(?:please\s+)?(?:do\s+not|don['’]t|dont|must\s+not|mustn['’]t|should\s+not|shouldn['’]t|never|avoid)|\bnot|\bno(?:\s+(?:(?:need|reason)\s+to))?|\bwithout)\s*(?:(?:ever|need(?:\s+to)?|take|taking|type|typing|enter(?:ing)?|input(?:ting)?|capture|capturing|get|getting|make|making|snap|snapping)\s+)*(?:(?:a|the|any|some)\s+)?$/i;
 
+const OPEN_ONLY_INSTRUCTION = /^(?:(?:请|麻烦|帮我|帮忙|为我|please|can\s+you|could\s+you|kindly|help\s+me)\s*)*(?:打开|启动|运行|open|launch)\s*([\p{L}\p{N}][\p{L}\p{N}\p{M}\s._-]{0,79}?)(?:一下|吧)?[。.!！]?$/iu;
+const ADDITIONAL_DESKTOP_ACTION = /(?:然后|接着|之后|同时|并且|并|再|截图|截屏|输入|键入|点击|单击|选择|安装|下载|检查|验证|修复|填写|提交|修改|调整|保存|删除|复制|移动|搜索|浏览|\b(?:and|then|also|after\s+that)\b)/iu;
+
+export function isDesktopOpenOnlyInstruction(instruction: string): boolean {
+  const text = instruction.trim().replace(/\s+/gu, ' ');
+  const match = OPEN_ONLY_INSTRUCTION.exec(text);
+  const target = match?.[1]?.trim();
+  return Boolean(target && !ADDITIONAL_DESKTOP_ACTION.test(target));
+}
+
 function classifyLatestIntent(instruction: string, pattern: RegExp) {
   const matches = [...instruction.matchAll(pattern)] as DesktopIntentMatch[];
   let previousEnd = -1;
@@ -118,6 +129,7 @@ export function classifyDesktopInstruction(instruction: string): DesktopInstruct
     requestedInputText: input.requested ? extractDesktopRequestedInputText(instruction) : null,
     screenshotRequested: screenshot.requested,
     screenshotExplicitlyForbidden: screenshot.explicitlyForbidden,
+    openOnlyRequested: isDesktopOpenOnlyInstruction(instruction),
   };
 }
 
@@ -127,6 +139,7 @@ export function desktopCompletionGap(input: {
   requestedInputText: string | null;
   screenshotRequested: boolean;
   screenshotExplicitlyForbidden: boolean;
+  openOnlyRequested: boolean;
   evidence: readonly DesktopExecutionEvidence[];
 }): DesktopCompletionGap {
   if (!input.active) return '';
@@ -142,7 +155,8 @@ export function desktopCompletionGap(input: {
   // model round trip and can leave the request looking stuck after App returns
   // a successful launch result. Clicks, typing, and other writes still require
   // a fresh observation below.
-  if (!input.inputRequested
+  if (input.openOnlyRequested
+    && !input.inputRequested
     && !input.screenshotRequested
     && actionEvidence.length > 0
     && actionEvidence.every((tool) => tool.appLaunch === true)) return '';

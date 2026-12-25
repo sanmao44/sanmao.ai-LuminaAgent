@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -75,6 +75,73 @@ test('local intent understands disk follow-ups and keeps package actions literal
   for (const text of ['可以下载 Chrome 吗？','能不能安装微信吗？','怎么下载 Chrome','如何安装微信','举例：安装微信','转述“安装微信”','下载哔哩哔哩的视频','下载 https://bilibili.com/video/x',
     '从网站下载并安装微信','安装微信和QQ','清理C盘并查看空间','请帮我装 foo.exe','装个浏览器','内存是什么','安装微信;shutdown',
     '安装微信\n和QQ','请搜索电脑C盘还有多少存储空间？','如何查询C盘空间','install git --custom xyz','下载 GitHub 技能']) assert.equal(select(text), undefined, text);
+});
+
+test('explicit HTTPS file links route to a general local downloader without stealing video requests', () => {
+  assert.deepEqual(select('请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip'), {
+    kind: 'file', url: 'https://downloads.example.org/releases/tool.zip',
+  });
+  assert.deepEqual(select('Please download https://downloads.example.org/releases/tool.zip to my Downloads'), {
+    kind: 'file', url: 'https://downloads.example.org/releases/tool.zip',
+  });
+  assert.deepEqual(select('把这个链接下载到桌面 https://downloads.example.org/releases/tool.zip'), {
+    kind: 'file', url: 'https://downloads.example.org/releases/tool.zip', destination: 'desktop',
+  });
+  const longUrl = `https://downloads.example.org/file.zip?signature=${'a'.repeat(220)}`;
+  assert.deepEqual(select(`请把这个文件下载到本机：${longUrl}`), { kind: 'file', url: longUrl });
+  for (const prompt of [
+    '请看看这个链接是否安全：https://downloads.example.org/releases/tool.zip',
+    '请下载这个文件：https://downloads.example.org/releases/tool.zip',
+    '下载这个文件：https://downloads.example.org/releases/tool.zip',
+    '请下载到当前项目：https://downloads.example.org/releases/tool.zip',
+    '下载这个视频：https://downloads.example.org/releases/video.mp4',
+    '下载 https://www.bilibili.com/video/BV1234567890',
+    'download https://youtube.com/watch?v=abc',
+    '下载 https://downloads.example.org/a.zip 和 https://downloads.example.org/b.zip',
+  ]) assert.equal(select(prompt), undefined, prompt);
+});
+
+test('general public file download writes a verified local artifact and reports an execution step', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const bytes = Buffer.from([0, 1, 2, 255, 13, 10]);
+  const url = 'https://downloads.example.org/releases/tool.zip';
+  const requests = [];
+  const port = createLocalDevicePort({ platform: 'linux', homeDirectory: data, requestPublicHttps: async (target, init) => {
+    requests.push({ target: String(target), method: init.method, signal: init.signal });
+    return { response: new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } }), dispose: async () => {} };
+  } });
+  const steps = [];
+  const response = await app.runDeviceTurn(select(`请下载这个文件到本机：${url}`), {
+    runId: 'general-file-download', signal, binding: local, port, onStep: step => steps.push(step),
+  });
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已下载并核对 tool\.zip/u);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].target, url);
+  assert.equal(requests[0].method, 'GET');
+  assert.deepEqual(steps.filter(step => step.state === 'succeeded').map(step => step.toolName), ['device_download']);
+  const [file] = response.downloadedFiles;
+  assert.equal(file.path, path.join(data, 'Downloads', 'SANMAO.AI', 'tool.zip'));
+  assert.equal(file.size, bytes.length);
+  assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(await readFile(file.path), bytes);
+
+  const duplicate = await port.downloadFile(url, signal);
+  assert.equal(duplicate.path, path.join(data, 'Downloads', 'SANMAO.AI', 'tool (2).zip'));
+  assert.deepEqual(await readFile(duplicate.path), bytes);
+});
+
+test('general file downloads reject non-HTTPS and oversized responses before creating a deliverable', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  let requests = 0;
+  const port = createLocalDevicePort({ platform: 'linux', homeDirectory: data, requestPublicHttps: async () => {
+    requests += 1;
+    return { response: new Response(null, { status: 200, headers: { 'content-length': String(2 * 1024 * 1024 * 1024 + 1) } }), dispose: async () => {} };
+  } });
+  await assert.rejects(port.downloadFile('http://downloads.example.org/releases/unsafe.zip', signal), /DOWNLOAD_URL_UNSAFE/u);
+  await assert.rejects(port.downloadFile('https://downloads.example.org/releases/oversized.zip', signal), /DOWNLOAD_SIZE_LIMIT/u);
+  assert.equal(requests, 1);
+  assert.equal(await stat(path.join(data, 'Downloads', 'SANMAO.AI', 'oversized.zip')).then(() => true, () => false), false);
 });
 
 test('local intent routes installed application inventory and explicit desktop download requests', () => {
@@ -762,4 +829,51 @@ test('WinGet only downloads into a verified redirected desktop and never falls b
     await assert.rejects(port.download('Tencent.QQ.NT', '9.9.9', signal, 'desktop'));
   }
   assert.equal(commands.filter(command => command === 'download').length, 1);
+});
+
+test('software package downloads can land in the writable project folder', async t => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const projectDirectory = path.join(data, 'selected-project-download');
+  await mkdir(projectDirectory);
+  t.after(() => rm(projectDirectory, { recursive: true, force: true }));
+  const bytes = Buffer.from('synthetic project-local installer');
+  let outputDirectory;
+  const port = createLocalDevicePort({
+    platform: 'win32',
+    homeDirectory: data,
+    runWinget: async args => {
+      if (args[0] === 'source') return { code: 0, output: JSON.stringify({
+        Name: 'winget', Arg: 'https://cdn.winget.microsoft.com/cache',
+        Type: 'Microsoft.PreIndexed.Package', Identifier: 'Microsoft.Winget.Source_8wekyb3d8bbwe',
+      }) };
+      if (args[0] === 'search') return { code: 0, output: wingetSearchOutput('QQ', 'Tencent.QQ.NT', '9.9.9') };
+      assert.equal(args[0], 'download');
+      outputDirectory = args[args.indexOf('--download-directory') + 1];
+      await writeFile(path.join(outputDirectory, 'QQSetup.exe'), bytes);
+      return { code: 0, output: '' };
+    },
+  });
+  const response = await app.runDeviceTurn(select('下载 QQ 桌面版程序'), {
+    runId: 'project-package-download', signal, binding: local, port,
+    projectDirectory, projectWritable: true,
+  });
+  assert.equal(response.ok, true);
+  assert.ok(outputDirectory.startsWith(path.join(projectDirectory, 'Downloads') + path.sep));
+  assert.deepEqual(await readFile(response.downloadedFiles[0].path), bytes);
+});
+
+test('project download target rejects a Downloads symlink that escapes the authorized folder', async t => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const projectDirectory = path.join(data, 'project-with-download-link');
+  const outside = path.join(data, 'outside-project');
+  await mkdir(projectDirectory);
+  await mkdir(outside);
+  t.after(() => Promise.all([
+    rm(projectDirectory, { recursive: true, force: true }),
+    rm(outside, { recursive: true, force: true }),
+  ]));
+  await (await import('node:fs/promises')).symlink(outside, path.join(projectDirectory, 'Downloads'), 'junction');
+  const port = createLocalDevicePort({ platform: 'win32', homeDirectory: data,
+    runWinget: async () => assert.fail('unsafe destination must be rejected before WinGet') });
+  await assert.rejects(port.download('Tencent.QQ.NT', '9.9.9', signal, 'project', projectDirectory), /PROJECT_DOWNLOAD_DIRECTORY_UNSAFE/u);
 });

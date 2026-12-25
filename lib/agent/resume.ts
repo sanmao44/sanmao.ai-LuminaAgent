@@ -759,6 +759,7 @@ export async function resumeAgentRun(input: {
     requestedInputText: desktopInstructionPolicy.requestedInputText,
     screenshotRequested: desktopInstructionPolicy.screenshotRequested,
     screenshotExplicitlyForbidden: desktopInstructionPolicy.screenshotExplicitlyForbidden,
+    openOnlyRequested: desktopInstructionPolicy.openOnlyRequested,
     evidence: desktopExecutionEvidence,
   });
   const recordDesktopEvidence = (

@@ -4,9 +4,42 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { createDeliveryVerification } = load('./packages/agent-core/delivery-verification');
+const { createDeliveryVerification, verifiedProjectDownloadReceipt, verifiedProjectFileOperationReceipt } = load('./packages/agent-core/delivery-verification');
 const { executeMcpTool } = load('./packages/tool-runtime/mcp-executor');
 const hash = (text) => createHash('sha256').update(text).digest('hex');
+test('a project download receipt settles only for the exact URL and a verified safe file result', () => {
+  const url = 'https://downloads.example.org/tool.zip';
+  const request = { operation: 'download', url };
+  const result = { ok: true, operation: 'download', path: 'Downloads/tool.zip', sizeBytes: 12, sha256: 'a'.repeat(64), verified: true };
+  assert.deepEqual(verifiedProjectDownloadReceipt(request, result, url), {
+    path: 'Downloads/tool.zip', sizeBytes: 12, sha256: 'a'.repeat(64),
+  });
+  for (const [args, receipt] of [
+    [{ ...request, url: 'https://downloads.example.org/other.zip' }, result],
+    [request, { ...result, verified: false }],
+    [request, { ...result, ok: false }],
+    [request, { ...result, path: '../outside.zip' }],
+    [request, { ...result, path: 'C:/outside.zip' }],
+    [request, { ...result, sizeBytes: Number.MAX_SAFE_INTEGER + 1 }],
+    [request, { ...result, sha256: 'not-a-digest' }],
+  ]) assert.equal(verifiedProjectDownloadReceipt(args, receipt, url), undefined);
+});
+test('a project file operation settles only for the same safe target and verified native readback', () => {
+  for (const operation of ['create', 'edit']) {
+    const request = { operation, path: 'src/agent.ts' };
+    const result = { ok: true, operation, path: 'src/agent.ts', verified: true };
+    assert.deepEqual(verifiedProjectFileOperationReceipt(request, result), { operation, path: 'src/agent.ts' });
+    for (const [args, receipt] of [
+      [{ ...request, path: 'src/other.ts' }, result],
+      [request, { ...result, operation: 'download' }],
+      [request, { ...result, ok: false }],
+      [request, { ...result, verified: false }],
+      [request, { ...result, path: '../outside.ts' }],
+      [request, { ...result, path: '.env' }],
+      [{ ...request, operation: 'create_tree' }, result],
+    ]) assert.equal(verifiedProjectFileOperationReceipt(args, receipt), undefined);
+  }
+});
 const scope = {
   projectWork: false, plan: { objective: '', acceptanceCriteria: [] }, terminalName: 'project_terminal',
   tools: ['read_text_file', 'write_file', 'move_file', 'edit_file', 'list_directory', 'create_directory',
@@ -110,4 +143,14 @@ test('a superseded or failed check cannot be reported as passing after another c
   assert.deepEqual(check.summary([]).pending, ['test']);
   assert.equal(check.summary([]).pendingReadbacks, 1);
   assert.deepEqual(fixture('修复项目并运行测试').check.summary([]).passed, []);
+});
+
+test('project completion requires a passed check and a later native write invalidates it', () => {
+  const { observe, check, gap } = fixture('修复项目代码并运行测试');
+  assert.deepEqual(check.completion(false), { complete: false, passedChecks: 0, totalChecks: 1 });
+  observe('project_terminal', { command: 'npm test' }, { exitCode: 0 });
+  assert.deepEqual(check.completion(false), { complete: true, passedChecks: 1, totalChecks: 1 });
+  check.invalidate();
+  assert.equal(gap(), 'project_check');
+  assert.deepEqual(check.completion(false), { complete: false, passedChecks: 0, totalChecks: 1 });
 });

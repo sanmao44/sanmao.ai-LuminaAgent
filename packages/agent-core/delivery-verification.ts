@@ -1,3 +1,4 @@
+import { isSensitiveAgentProjectWorkspacePath } from '../contracts/project-terminal';
 import type { AgentVerificationCheck, AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary, AgentVerificationTarget } from '../contracts/agent-plan';
 import { checkIdentity, commandCheck, inspection, matchesCheck, requestedChecks, testReportContradictsSuccess } from './project-verification';
 
@@ -16,6 +17,53 @@ export const verificationReasons: Record<AgentVerificationGap, string> = {
   files_incomplete: '尚未核验全部所需文件',
 };
 
+export type VerifiedProjectDownloadReceipt = { path: string; sizeBytes: number; sha256: string };
+
+export type VerifiedProjectFileOperationReceipt = { operation: 'create' | 'edit'; path: string };
+
+function safeProjectRelativeFilePath(value: unknown) {
+  if (typeof value !== 'string' || value.length > 1_024) return undefined;
+  const normalized = value.replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '');
+  if (!normalized || normalized.startsWith('/') || /^[a-z]:/iu.test(normalized)
+    || /[\u0000-\u001f\u007f]/u.test(normalized)
+    || normalized.split('/').some((part) => !part || part === '.' || part === '..')
+    || isSensitiveAgentProjectWorkspacePath(normalized)) return undefined;
+  return normalized;
+}
+
+/** A standalone native project write can settle from its readback-verified receipt. */
+export function verifiedProjectFileOperationReceipt(
+  request: unknown,
+  result: unknown,
+): VerifiedProjectFileOperationReceipt | undefined {
+  const args = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : undefined;
+  const receipt = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : undefined;
+  if (!args || !receipt || (args.operation !== 'create' && args.operation !== 'edit')
+    || receipt.ok !== true || receipt.verified !== true || receipt.operation !== args.operation) return;
+  const requestedPath = safeProjectRelativeFilePath(args.path);
+  const savedPath = safeProjectRelativeFilePath(receipt.path);
+  if (!requestedPath || !savedPath || requestedPath !== savedPath) return;
+  return { operation: args.operation, path: savedPath };
+}
+
+/** A download can settle without another model call only from its exact, verified project-tool receipt. */
+export function verifiedProjectDownloadReceipt(
+  request: unknown,
+  result: unknown,
+  expectedUrl: string,
+): VerifiedProjectDownloadReceipt | undefined {
+  const args = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : undefined;
+  const receipt = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : undefined;
+  if (!args || !receipt || !expectedUrl || args.operation !== 'download' || args.url !== expectedUrl
+    || receipt.ok !== true || receipt.operation !== 'download' || receipt.verified !== true
+    || typeof receipt.path !== 'string' || typeof receipt.sizeBytes !== 'number' || !Number.isSafeInteger(receipt.sizeBytes)
+    || receipt.sizeBytes < 0 || typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(receipt.sha256)) return;
+  const path = receipt.path.split(String.fromCharCode(92)).join('/');
+  if (!path || path.length > 1_024 || path.startsWith('/') || /^[a-z]:/iu.test(path)
+    || Array.from(path).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+    || path.split('/').some((part) => !part || part === '.' || part === '..')) return;
+  return { path, sizeBytes: receipt.sizeBytes, sha256: receipt.sha256 };
+}
 type Fields = Record<string, unknown>;
 function parse(value: unknown): Fields {
   try {
@@ -95,6 +143,16 @@ export function createDeliveryVerification(scope: AgentVerificationScope | undef
   };
   return {
     gap,
+    /** A task may bypass optional prose only after at least one requested check has passed. */
+    completion(retest: boolean) {
+      return {
+        complete: required.length > 0 && !gap(retest),
+        passedChecks: required.length - remaining().length,
+        totalChecks: required.length,
+      };
+    },
+    /** A native project writer is outside the MCP target map but still invalidates earlier checks. */
+    invalidate() { passed.clear(); },
     /** Allow exactly one automatic observation per acknowledged local mutation. */
     takeReadbacks(allowed: ReadonlySet<string>, limit: number) {
       const reads: { name: string; path: string }[] = [];

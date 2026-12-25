@@ -14,6 +14,7 @@ test('successful production builds stamp the fingerprint captured before compila
 
     const exitCode = await buildProductionApp({
       root,
+      distDirectory: '.next',
       fingerprint: async () => 'a'.repeat(64),
       runBuild: async () => 0,
     });
@@ -33,6 +34,7 @@ test('failed production builds do not stamp a current source fingerprint', async
 
     const exitCode = await buildProductionApp({
       root,
+      distDirectory: '.next',
       fingerprint: async () => 'b'.repeat(64),
       runBuild: async () => 1,
     });
