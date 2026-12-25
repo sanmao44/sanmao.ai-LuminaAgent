@@ -333,7 +333,7 @@ export function isExplicitProjectTypecheckRequest(input: string) {
 export function isCommandExecutionToolName(value: unknown) {
   const name = String(value || '').trim().toLowerCase();
   const leaf = name.split('__').at(-1) || name;
-  return /^(?:project_terminal_(?:jobs|job_cancel)|(?:(?:run|execute|exec)_)?(?:project_)?(?:command|(?:shell|terminal|bash|powershell|cmd)(?:_command)?)(?:_(?:run|execute|exec))?)$/.test(leaf);
+  return /^(?:project_terminal_(?:jobs|job_cancel)|project_worktree|(?:(?:run|execute|exec)_)?(?:project_)?(?:command|(?:shell|terminal|bash|powershell|cmd)(?:_command)?)(?:_(?:run|execute|exec))?)$/.test(leaf);
 }
 
 /**

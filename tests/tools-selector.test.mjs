@@ -59,6 +59,7 @@ test('内置工具的风险分级固定，改级别必须是有意为之', () =>
       canvas_patch: 'write',
       video_download: 'write',
       project_terminal: 'dangerous',
+      project_worktree: 'dangerous',
       project_terminal_jobs: 'read',
       project_terminal_job_cancel: 'dangerous',
       project_terminal_job_detach: 'dangerous',

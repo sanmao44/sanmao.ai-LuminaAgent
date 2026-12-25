@@ -10,7 +10,7 @@ test('注册表登记全部内置工具，且每个工具都声明了 schema / �
   assert.deepEqual(tools.TOOL_REGISTRY.map((tool) => tool.name), [
     'document_generate', 'spreadsheet_generate', 'presentation_generate', 'image_generate', 'image_edit',
     'file_generate', 'archive_generate', 'web_search', 'skill_search', 'skill_read', 'skill_install',
-    'mcp_manage', 'canvas_patch', 'video_download', 'project_terminal', 'project_terminal_jobs', 'project_terminal_job_cancel', 'project_terminal_job_detach', 'project_files_read', 'project_files_write', 'agent_plan_update',
+    'mcp_manage', 'canvas_patch', 'video_download', 'project_terminal', 'project_worktree', 'project_terminal_jobs', 'project_terminal_job_cancel', 'project_terminal_job_detach', 'project_files_read', 'project_files_write', 'agent_plan_update',
   ]);
   assert.equal(new Set(tools.TOOL_REGISTRY.map((tool) => tool.name)).size, tools.TOOL_REGISTRY.length);
   for (const tool of tools.TOOL_REGISTRY) {
@@ -47,6 +47,7 @@ test('门控由注册表统一决定：普通对话不下发任何工具', () =>
   assert.deepEqual(namesFor({ ...NONE, mcpAdmin: true }), ['mcp_manage']);
   assert.deepEqual(namesFor({ ...NONE, canvas: true }), ['canvas_patch']);
   assert.deepEqual(namesFor({ ...NONE, projectTerminalExecution: true }), ['project_terminal', 'project_terminal_jobs', 'project_terminal_job_cancel', 'project_terminal_job_detach']);
+  assert.deepEqual(namesFor({ ...NONE, projectWorktreeExecution: true }), ['project_worktree']);
   assert.deepEqual(namesFor({ ...NONE, projectFilesystemRead: true }), ['project_files_read']);
   assert.deepEqual(namesFor({ ...NONE, projectFilesystemWrite: true }), ['project_files_write']);
   assert.deepEqual(namesFor({ ...NONE, agentPlanUpdate: true }), ['agent_plan_update']);
@@ -74,6 +75,7 @@ test('能力标签支撑执行类别和调用判断', () => {
   assert.equal(tools.toolExecutionKind('canvas_patch'), 'canvas');
   assert.equal(tools.toolExecutionKind('video_download'), 'video-download');
   assert.equal(tools.toolExecutionKind('project_terminal'), 'command');
+  assert.equal(tools.toolExecutionKind('project_worktree'), 'command');
   assert.equal(tools.toolExecutionKind('project_terminal_jobs'), 'command');
   assert.equal(tools.toolExecutionKind('project_terminal_job_cancel'), 'command');
   assert.equal(tools.toolExecutionKind('project_terminal_job_detach'), 'command');
@@ -82,6 +84,7 @@ test('能力标签支撑执行类别和调用判断', () => {
   assert.equal(tools.toolExecutionKind('agent_plan_update'), 'plan-update');
   assert.deepEqual(tools.toolPermissions('agent_plan_update'), ['agent:plan']);
   assert.equal(tools.toolRisk('project_terminal'), 'dangerous');
+  assert.equal(tools.toolRisk('project_worktree'), 'dangerous');
   assert.deepEqual(tools.toolPermissions('project_terminal'), ['process', 'fs:read', 'fs:write']);
   assert.deepEqual(tools.toolPermissions('project_terminal_jobs'), ['process', 'fs:read']);
   assert.deepEqual(tools.toolPermissions('project_terminal_job_cancel'), ['process', 'fs:write']);

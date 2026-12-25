@@ -15,9 +15,11 @@ import { executeArtifactCapability, type ArtifactCapabilityInfrastructure } from
 import { executeProjectCommandCapability } from './project-command-capability';
 import type { AgentProjectCommandPort } from '../contracts/project-command';
 import type { AgentProjectTerminalJobsPort, AgentProjectTerminalPort } from '../contracts/project-terminal';
+import { AGENT_PROJECT_WORKTREE_TOOL_NAME, type AgentProjectWorktreePort } from '../contracts/project-worktree';
 import type { AgentProjectFilesystemPort } from '../contracts/project-filesystem';
 import type { AgentCommandReceipt, AgentCommandStep } from '../contracts/local-command';
 import { executeProjectTerminalCapability } from './project-terminal-capability';
+import { executeProjectWorktreeCapability } from './project-worktree-capability';
 import { executeProjectTerminalJobCancelCapability, executeProjectTerminalJobDetachCapability, executeProjectTerminalJobsCapability } from './project-terminal-jobs-capability';
 import { executeProjectFilesystemCapability } from './project-filesystem-capability';
 import { executeAssetDiscoveryCapability } from './asset-discovery-capability';
@@ -54,6 +56,7 @@ export interface ToolExecutionAdapterBindings {
   projectCommand?: AgentProjectCommandPort;
   projectTerminal?: AgentProjectTerminalPort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
+  projectWorktree?: AgentProjectWorktreePort;
   projectTerminalDirectory?: string;
   projectFilesystem?: AgentProjectFilesystemPort;
   projectFilesystemDirectory?: string;
@@ -67,7 +70,7 @@ export interface ToolExecutionAdapterBindings {
 export type ToolCallRun = { results: ChatMessage[]; deferred?: true; stalled?: true };
 export type ToolExecutionAdapterDependencies = ToolExecutionAdapterBindings & { state: ToolRuntimeState };
 export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDependencies) {
-  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, allowedPublicDownloadUrls, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
+  const { state, observer, toolExecutionKind, mcpTools, toolDefinitions = mcpTools, reportToolProgress, agentToolProgress, latest, requestController, normalizeGeneratedFile, deliverGeneratedFile, skillContext, skillPorts, skillInstaller, canvasDocument, parseToolArguments, validateCanvasPatch, imagePorts, mcpPorts, artifactInfrastructure, saveArtifactToProject, agentRunId, executionPublicState, videoDownload, deliverVideoToProject, videoStoragePath, projectCommand, projectTerminal, projectTerminalJobs, projectWorktree, projectTerminalDirectory, projectFilesystem, projectFilesystemDirectory, authorizeFullAccessProjectWrite, allowedPublicDownloadUrls, onProjectTerminalStep, assetDiscovery, agentPlanUpdate } = dependencies;
   return async (input: { call: ToolRuntimeCall; policy: ToolPolicyDecision; args: Record<string, unknown>; executionContext?: unknown }): Promise<ToolCallRun> => {
     const { call, policy, args } = input;
     const executionContext = input.executionContext as { stepCalls: readonly ToolCall[]; callIndex: number } | undefined;
@@ -141,6 +144,15 @@ export function createToolExecutionAdapter(dependencies: ToolExecutionAdapterDep
         });
       }
       if (kind === 'command') {
+        if (call.function.name === AGENT_PROJECT_WORKTREE_TOOL_NAME) {
+          const execution = await executeProjectWorktreeCapability({
+            call, args, signal: requestController.signal, port: projectWorktree,
+            directory: projectTerminalDirectory, runId: agentRunId,
+            ...(onProjectTerminalStep ? { onStep: onProjectTerminalStep } : {}),
+          });
+          results.push(execution.message);
+          return { results };
+        }
         if (call.function.name === 'project_terminal') {
           const receipt: AgentCommandReceipt | undefined = onProjectTerminalStep
             ? { id: call.id || 'project-terminal', onStep: onProjectTerminalStep }

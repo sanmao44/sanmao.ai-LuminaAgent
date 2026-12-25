@@ -122,6 +122,8 @@ import type { AgentProjectTerminalPort } from '@/packages/contracts/project-term
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
 import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
 import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
+import type { AgentProjectWorktreePort } from '@/packages/contracts/project-worktree';
+import { createProjectWorktreePort } from '@/lib/agent/project-worktree';
 import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
 import { createAgentProjectFilesystemPort } from '@/lib/agent/project-filesystem';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
@@ -177,6 +179,7 @@ export type AgentApplicationInfrastructure = {
   projectCommand: AgentProjectCommandPort;
   projectTerminal: AgentProjectTerminalPort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
+  projectWorktree?: AgentProjectWorktreePort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
@@ -364,10 +367,12 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     parseGithubSkillTarget: (source) => parseGithubSkillTarget(source),
     fetchSkillFilesFromGithub: (target, options) => fetchSkillFilesFromGithub({ ...target, ref: target.ref || '', dir: target.dir || '' }, options),
   });
+  const projectTerminal = createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots });
   return {
     projectTypecheck: createProjectTypecheckPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
-    projectTerminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+    projectTerminal,
+    projectWorktree: createProjectWorktreePort({ terminal: projectTerminal }),
     projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,
