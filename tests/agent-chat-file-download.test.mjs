@@ -72,3 +72,19 @@ test('downloads remote artifacts and maps missing files to the existing error', 
     restoreBrowserFakes(original);
   }
 });
+
+test('streams a local delivered artifact through its authenticated download URL without buffering it', async () => {
+  const { original, anchors } = installBrowserFakes();
+  try {
+    globalThis.fetch = async () => assert.fail('stream downloads must not buffer the complete installer');
+    await downloader.downloadChatFile({
+      id: 'local-installer', name: 'bilibili-setup.exe', mimeType: 'application/octet-stream', size: 12,
+      downloadUrl: '/api/agent/download?path=opaque', streamDownload: true,
+    });
+    assert.equal(anchors[0].href, '/api/agent/download?path=opaque');
+    assert.equal(anchors[0].download, 'bilibili-setup.exe');
+    assert.equal(anchors[0].clicked, true);
+  } finally {
+    restoreBrowserFakes(original);
+  }
+});

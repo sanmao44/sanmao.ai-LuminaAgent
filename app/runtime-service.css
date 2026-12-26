@@ -136,6 +136,104 @@
   color: var(--danger);
 }
 
+.runtime-service-progress {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.runtime-service-progress-label {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.runtime-service-progress-label span {
+  overflow-wrap: anywhere;
+}
+
+.runtime-service-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.runtime-service-progress-meta b {
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.runtime-service-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 2px 0 0;
+  list-style: none;
+}
+
+.runtime-service-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.runtime-service-steps li::before {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--line);
+  content: '';
+}
+
+.runtime-service-steps li.complete {
+  color: var(--text-2);
+}
+
+.runtime-service-steps li.complete::before {
+  background: var(--success);
+}
+
+.runtime-service-steps li.current {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.runtime-service-steps li.current::before {
+  background: var(--accent);
+}
+
+.runtime-service-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.runtime-service-progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 350ms ease;
+}
+
 .runtime-service-card .runtime-restart-button {
   justify-self: start;
   min-height: 42px;
@@ -162,6 +260,13 @@
   .runtime-service-card .runtime-restart-button {
     width: 100%;
     min-height: 44px;
+  }
+}
+
+@media (max-width: 560px) {
+  .runtime-service-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 7px;
   }
 }
 

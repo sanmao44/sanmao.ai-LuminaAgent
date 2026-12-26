@@ -1182,6 +1182,7 @@ test("canvas artifacts keep download and preview entry points", () => {
   assert.match(component, /onClick=\{\(\) => openCanvasAgentDockFile\(file, notify\)\}/);
   assert.match(component, /\/api\/artifacts\/\$\{encodeURIComponent\(id\)\}\?preview=1&theme=\$\{theme\}/);
   assert.match(component, /async function downloadCanvasAgentDockFile\(file: AgentGeneratedFile\) \{/);
+  assert.match(component, /<CanvasAgentDockFileDownload file=\{file\}/);
   assert.match(styles, /\.canvas-agent-dock-files\{/);
   assert.match(styles, /\.canvas-agent-dock-file-actions button\{/);
 });

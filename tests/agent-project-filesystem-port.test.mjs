@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -122,6 +122,36 @@ test('create_tree rejects traversal, duplicate paths, sensitive files, and write
   });
   assert.equal(readOnly.ok, false);
   assert.equal(await stat(path.join(root, 'safe')).then(() => true, () => false), false);
+});
+
+test('project archive preserves built deliverables while excluding protected and dependency data', async (t) => {
+  const { root, port } = await fixture(t);
+  const project = path.join(root, 'tools', 'tiny-tool');
+  await mkdir(path.join(project, 'src'), { recursive: true });
+  await mkdir(path.join(project, 'dist'), { recursive: true });
+  await mkdir(path.join(project, 'build'), { recursive: true });
+  await mkdir(path.join(project, '.next', 'cache'), { recursive: true });
+  await mkdir(path.join(project, 'node_modules', 'ignore-me'), { recursive: true });
+  await mkdir(path.join(project, '.git'), { recursive: true });
+  await writeFile(path.join(project, 'package.json'), '{"scripts":{"start":"node src/main.js"}}');
+  await writeFile(path.join(project, 'src', 'main.js'), 'console.log("final version")');
+  await writeFile(path.join(project, 'dist', 'tiny-tool.exe'), Buffer.from([0x4d, 0x5a, 0, 1]));
+  await writeFile(path.join(project, 'build', 'release.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+  await writeFile(path.join(project, '.env'), 'SECRET=hidden');
+  await writeFile(path.join(project, 'node_modules', 'ignore-me', 'index.js'), 'ignored dependency');
+  await writeFile(path.join(project, '.git', 'config'), 'ignored repository metadata');
+  await writeFile(path.join(project, '.next', 'cache', 'entry'), 'ignored build cache');
+
+  const result = await port.collectArtifactFiles({ directory: root, path: 'tools/tiny-tool' });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.files.map((file) => file.path).sort(), ['build/release.bin', 'dist/tiny-tool.exe', 'package.json', 'src/main.js']);
+  assert.equal(new TextDecoder().decode(result.files.find((file) => file.path === 'src/main.js')?.data), 'console.log("final version")');
+  assert.deepEqual(Buffer.from(result.files.find((file) => file.path === 'dist/tiny-tool.exe')?.data || []), Buffer.from([0x4d, 0x5a, 0, 1]));
+  assert.equal(result.totalBytes, Buffer.byteLength('{"scripts":{"start":"node src/main.js"}}') + Buffer.byteLength('console.log("final version")') + 8);
+
+  const outside = await port.collectArtifactFiles({ directory: root, path: '../sibling' });
+  assert.equal(outside.ok, false, 'the internal archive port still enforces the selected project boundary');
 });
 
 test('download writes user-authorized public bytes into the project and verifies SHA-256', async (t) => {

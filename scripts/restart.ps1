@@ -15,9 +15,19 @@ $lockPath = Join-Path $dataDir 'update-staging\update.lock'
 $statusPath = Join-Path $dataDir 'runtime-restart\status.json'
 $drainPath = Join-Path $dataDir 'runtime-draining.json'
 $backupDir = Join-Path $dataDir ('runtime-restart\previous-' + ($OperationId -replace '[^0-9A-Za-z_-]', '_'))
+$stagingDir = Join-Path $root ('.next-runtime-restart-' + ($OperationId -replace '[^0-9A-Za-z_-]', '_'))
+$script:restartStartedAt = (Get-Date).ToUniversalTime().ToString('o')
 $script:claimed = $false
+$script:oldServiceStopped = $false
+$script:buildSwitched = $false
+try {
+  $previousStatus = Get-Content -LiteralPath $statusPath -Raw -ErrorAction Stop | ConvertFrom-Json
+  if ([string]$previousStatus.operationId -eq $OperationId -and $previousStatus.startedAt) {
+    $script:restartStartedAt = [string]$previousStatus.startedAt
+  }
+} catch {}
 
-function Write-RestartStatus([string]$State, [string]$Error = '', [bool]$RolledBack = $false) {
+function Write-RestartStatus([string]$State, [string]$Error = '', [bool]$RolledBack = $false, [int]$ProgressPercent = -1, [string]$ProgressMessage = '') {
   try {
     $parent = Split-Path -Parent $statusPath
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -25,10 +35,13 @@ function Write-RestartStatus([string]$State, [string]$Error = '', [bool]$RolledB
       operationId = $OperationId
       helperPid = $PID
       state = $State
+      startedAt = $script:restartStartedAt
       updatedAt = (Get-Date).ToUniversalTime().ToString('o')
       rolledBack = $RolledBack
     }
     if ($Error) { $payload.error = $Error }
+    if ($ProgressPercent -ge 0) { $payload.progressPercent = [Math]::Max(0, [Math]::Min(100, $ProgressPercent)) }
+    if ($ProgressMessage) { $payload.progressMessage = $ProgressMessage }
     $temporary = "$statusPath.$OperationId.tmp"
     # Windows PowerShell's UTF8 encoding includes a BOM. Node's JSON.parse does
     # not accept that marker, so write the handoff status as BOM-free UTF-8.
@@ -90,58 +103,73 @@ function Invoke-SanmaoScript([string]$Script, [string[]]$Arguments) {
 
 try {
   Claim-RestartLock
-  Write-RestartStatus 'stopping'
+  $buildDir = Join-Path $root '.next'
+  $startScript = Join-Path $PSScriptRoot 'start.ps1'
+  $buildArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-ForceBuild', '-BuildOnly', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
+  Write-RestartStatus 'building' '' $false 0 '正在准备新版本构建，当前服务仍可使用。'
+  if ((Invoke-SanmaoScript $startScript $buildArguments) -ne 0) { throw '新版本构建失败，旧服务仍在运行' }
+  if (-not (Test-Path -LiteralPath (Join-Path $stagingDir 'BUILD_ID') -PathType Leaf)) { throw '新版本构建产物不完整，旧服务仍在运行' }
+  Assert-RestartLock
+
   $stopScript = Join-Path $PSScriptRoot 'stop.ps1'
   $stopArguments = @('-Port', [string]$Port, '-OperationToken', $OperationToken)
   $stopOk = $false
   for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Write-RestartStatus 'stopping' '' $false 90 ("新版本已构建，正在停止旧服务（第 {0}/3 次尝试）…" -f $attempt)
     if ((Invoke-SanmaoScript $stopScript $stopArguments) -eq 0) { $stopOk = $true; break }
     if ($attempt -lt 3) {
-      Write-RestartStatus 'stopping'
+      Write-RestartStatus 'stopping' '' $false 92 '旧服务仍在退出，正在等待后重试…'
       Start-Sleep -Seconds 3
     }
   }
-  if (-not $stopOk) { throw '旧服务未能安全停止' }
+  if (-not $stopOk) { throw '旧服务未能安全停止；当前构建尚未切换' }
+  $script:oldServiceStopped = $true
 
   if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
-  $buildDir = Join-Path $root '.next'
   if (Test-Path -LiteralPath $buildDir) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backupDir) | Out-Null
     Move-Item -LiteralPath $buildDir -Destination $backupDir
-    $buildCache = Join-Path $backupDir 'cache'
-    if (Test-Path -LiteralPath $buildCache -PathType Container) {
-      New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
-      Move-Item -LiteralPath $buildCache -Destination (Join-Path $buildDir 'cache')
-    }
   }
+  Move-Item -LiteralPath $stagingDir -Destination $buildDir
+  $script:buildSwitched = $true
 
-  Write-RestartStatus 'building'
-  $startScript = Join-Path $PSScriptRoot 'start.ps1'
-  $startArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-ForceBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
-  if ((Invoke-SanmaoScript $startScript $startArguments) -ne 0) { throw '新版本构建或启动失败' }
+  Write-RestartStatus 'starting' '' $false 93 '新构建已切换，正在启动服务并执行健康检查。'
+  $startArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
+  if ((Invoke-SanmaoScript $startScript $startArguments) -ne 0) { throw '新版本启动失败' }
 
   if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
   Remove-Item -LiteralPath $drainPath -Force -ErrorAction SilentlyContinue
-  Write-RestartStatus 'completed'
+  Write-RestartStatus 'completed' '' $false 100 '服务已就绪，正在载入最新页面。'
   exit 0
 } catch {
   $message = $_.Exception.Message
-  Write-RestartStatus 'failed' $message
+  Write-RestartStatus 'failed' $message $false -1 '新服务启动失败，请查看错误信息或启动器日志。'
   $buildDir = Join-Path $root '.next'
   $rollbackSucceeded = $false
+  try { if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
   if (Test-Path -LiteralPath $backupDir) {
     try {
       if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
       Move-Item -LiteralPath $backupDir -Destination $buildDir
-      Write-RestartStatus 'rolling-back' $message $true
+      Write-RestartStatus 'rolling-back' $message $true -1 '正在恢复上一个可用构建并重新启动服务…'
       $startScript = Join-Path $PSScriptRoot 'start.ps1'
       $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
       $rollbackSucceeded = (Invoke-SanmaoScript $startScript $rollbackArguments) -eq 0
     } catch {}
   }
-  if ($rollbackSucceeded) { Write-RestartStatus 'failed-rolled-back' $message $true }
-  else { Write-RestartStatus 'failed' $message $false }
+  if (-not $rollbackSucceeded -and $script:oldServiceStopped -and -not $script:buildSwitched -and (Test-Path -LiteralPath (Join-Path $buildDir 'BUILD_ID') -PathType Leaf)) {
+    try {
+      Write-RestartStatus 'rolling-back' $message $true -1 '新构建未切换，正在重新启动原有版本…'
+      $startScript = Join-Path $PSScriptRoot 'start.ps1'
+      $rollbackArguments = @('-Port', [string]$Port, '-NonInteractive', '-FreeRelay', '-SkipBuild', '-OperationToken', $OperationToken, '-RuntimeOperationId', $OperationId)
+      $rollbackSucceeded = (Invoke-SanmaoScript $startScript $rollbackArguments) -eq 0
+    } catch {}
+  }
+  if ($rollbackSucceeded) { Write-RestartStatus 'failed-rolled-back' $message $true -1 '已恢复旧服务，可以继续使用。' }
+  elseif (-not $script:oldServiceStopped) { Write-RestartStatus 'failed' $message $false -1 '新构建未切换，原有构建已保留。' }
+  else { Write-RestartStatus 'failed' $message $false -1 '旧服务恢复失败，请使用桌面启动器处理。' }
   exit 1
 } finally {
+  try { if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
   if ($script:claimed) { Remove-OwnedMarkers }
 }

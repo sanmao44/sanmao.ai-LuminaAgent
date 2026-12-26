@@ -1,21 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
 import RuntimeNetworkModeControl from './RuntimeNetworkModeControl';
+import { formatRuntimeRestartElapsed, runtimeRestartProgressView, runtimeRestartSteps } from './runtime-restart-progress';
 
-type RestartState = 'starting' | 'stopping' | 'building' | 'rolling-back' | 'completed' | 'failed' | 'failed-rolled-back';
+type RestartState = RuntimeRestartState;
 
-type RuntimeStatus = {
-  version?: string;
-  buildId?: string;
-  port?: number;
-  networkMode?: 'local' | 'lan';
-  sourceStale?: boolean;
-  dependenciesChanged?: boolean;
-  activeRequests?: number;
-  draining?: boolean;
-  restartStatus?: { operationId?: string; state?: RestartState; error?: string; rolledBack?: boolean } | null;
-};
+type RuntimeStatus = Pick<RuntimeServiceStatus,
+  'version' | 'buildId' | 'port' | 'networkMode' | 'sourceStale' | 'dependenciesChanged' | 'activeRequests' | 'draining'
+> & { restartStatus?: RuntimeRestartStatus | null };
 
 const restartInProgress = new Set<RestartState>(['starting', 'stopping', 'building', 'rolling-back']);
 
@@ -36,6 +30,7 @@ export default function RuntimeServiceControl() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [operationId, setOperationId] = useState('');
+  const [now, setNow] = useState(() => Date.now());
   const reloadScheduled = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -72,7 +67,7 @@ export default function RuntimeServiceControl() {
 
   const postAction = async (force: boolean) => {
     setBusy(true);
-    setMessage(force ? '正在强制重启服务…' : '正在准备重启服务…');
+    setMessage(force ? '正在强制准备新版本构建…' : '正在准备新版本构建，当前服务仍可使用…');
     try {
       const response = await fetch('/api/runtime', {
         method: 'POST',
@@ -94,7 +89,7 @@ export default function RuntimeServiceControl() {
         return;
       }
       setOperationId(result.operationId || '');
-      setMessage('重启任务已启动，正在停止旧服务并构建…');
+      setMessage('新版本正在构建，当前服务仍可使用…');
     } catch (error) {
       setBusy(false);
       setMessage(error instanceof Error ? error.message : '重启请求失败');
@@ -103,8 +98,19 @@ export default function RuntimeServiceControl() {
 
   const restart = status?.restartStatus?.state;
   const inProgress = busy || Boolean(restart && restartInProgress.has(restart));
+  const activeRestart = status?.restartStatus && (!operationId || status.restartStatus.operationId === operationId)
+    ? status.restartStatus
+    : null;
+  const progressView = runtimeRestartProgressView(activeRestart, message);
+  const elapsed = formatRuntimeRestartElapsed(activeRestart?.startedAt, now);
   const lan = status?.networkMode === 'lan';
   const dependencyWarning = status?.dependenciesChanged === true;
+
+  useEffect(() => {
+    if (!inProgress) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [inProgress]);
 
   return (
     <>
@@ -134,7 +140,35 @@ export default function RuntimeServiceControl() {
       </details>
       {dependencyWarning ? <div className="runtime-service-hint warning">检测到依赖文件发生变化，请使用正式更新流程，不要用普通重启。</div> : null}
       {status?.sourceStale && !dependencyWarning ? <div className="runtime-service-hint warning">检测到源码尚未构建，点击重启后会重新构建。</div> : null}
-      {message ? <div className={`runtime-service-message ${restart === 'failed' || restart === 'failed-rolled-back' ? 'error' : ''}`}>{message}</div> : null}
+      {inProgress ? (
+        <div className="runtime-service-progress" aria-live="polite">
+          <div className="runtime-service-progress-label">
+            <span>{progressView.message}</span>
+          </div>
+          {elapsed || progressView.percent !== null ? (
+            <div className="runtime-service-progress-meta">
+              {elapsed ? <span>已用 {elapsed}</span> : <span />}
+              {progressView.percent !== null ? <b>约 {progressView.percent}%</b> : null}
+            </div>
+          ) : null}
+          {progressView.percent !== null ? (
+            <div className="runtime-service-progress-track" role="progressbar" aria-label="重启与载入代码估算进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressView.percent}>
+              <span style={{ width: `${progressView.percent}%` }} />
+            </div>
+          ) : null}
+          {progressView.showSteps ? (
+            <ol className="runtime-service-steps" aria-label="重启步骤">
+              {runtimeRestartSteps.map((step, index) => (
+                <li key={step} className={index < progressView.activeStep ? 'complete' : index === progressView.activeStep ? 'current' : ''} aria-current={index === progressView.activeStep ? 'step' : undefined}>
+                  {step}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
+      ) : message ? (
+        <div className={`runtime-service-message ${restart === 'failed' || restart === 'failed-rolled-back' ? 'error' : ''}`}>{message}</div>
+      ) : null}
       <button type="button" className="secondary-action runtime-restart-button" disabled={lan || dependencyWarning || inProgress} onClick={() => void postAction(false)}>
         {lan ? '请先关闭局域网共享，再重启代码' : inProgress ? '正在重启…' : '重启并载入最新代码'}
       </button>

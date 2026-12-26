@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { downloadResumable } from './resumable-download';
 import { downloadLocalFile, ensureProjectDownloadsDirectory } from './local-file-download';
+import { aptPackageIdFor, createAptPackageManager, createAptRunner, type AptRunner } from './apt-package-manager';
+import { createHomebrewPackageManager, createHomebrewRunner, type HomebrewInstaller, type HomebrewRunner } from './homebrew-package-manager';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { arch, cpus, freemem, homedir, release, totalmem, type, uptime } from 'node:os';
@@ -87,6 +89,9 @@ type LocalDeviceDependencies = {
   platform?: NodeJS.Platform;
   homeDirectory?: string;
   runWinget?: WingetRunner;
+  runApt?: AptRunner;
+  runBrew?: HomebrewRunner;
+  installHomebrew?: HomebrewInstaller;
   repairWingetPackageManager?: WingetRepairRunner;
   readWindows?: WindowsQuery;
   useResumableDownload?: boolean;
@@ -131,6 +136,22 @@ async function resolveDesktopDirectory(signal: AbortSignal, query: WindowsQuery)
   const details = await lstat(desktop);
   if (!details.isDirectory() || details.isSymbolicLink() || relative(resolve(desktop), await realpath(desktop))) throw new Error('DESKTOP_LOCATION_UNSAFE');
   return desktop;
+}
+
+async function resolveLocalDesktopDirectory(homeDirectory: string) {
+  if (!isAbsolute(homeDirectory)) throw new Error('DESKTOP_LOCATION_UNAVAILABLE');
+  const home = await realpath(homeDirectory);
+  for (const candidate of [join(home, 'Desktop'), join(home, '桌面')]) {
+    try {
+      const details = await lstat(candidate);
+      const resolved = await realpath(candidate);
+      if (details.isDirectory() && !details.isSymbolicLink() && isChildPath(home, resolved)) return resolved;
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') continue;
+      throw error;
+    }
+  }
+  throw new Error('DESKTOP_LOCATION_UNAVAILABLE');
 }
 
 function isChildPath(parent: string, child: string) {
@@ -196,10 +217,11 @@ async function createDownloadDirectory(
   query: WindowsQuery,
   stable = false,
   projectDirectory?: string,
+  desktopDirectory?: string,
 ) {
   if (!isAbsolute(homeDirectory)) throw new Error('DOWNLOAD_HOME_UNAVAILABLE');
   const baseDirectory = destination === 'desktop'
-    ? await resolveDesktopDirectory(signal, query)
+    ? desktopDirectory ?? await resolveDesktopDirectory(signal, query)
     : destination === 'project' ? await ensureProjectDownloadsDirectory(projectDirectory) : join(homeDirectory, 'Downloads');
   if (destination === 'downloads') await mkdir(baseDirectory, { recursive: true });
   const realBaseDirectory = await realpath(baseDirectory);
@@ -213,7 +235,8 @@ async function createDownloadDirectory(
   const root = await realpath(applicationRoot);
   if (!isChildPath(realBaseDirectory, root)) throw new Error('DOWNLOAD_ROOT_UNSAFE');
   const safeId = packageId.replace(/[^A-Za-z0-9._-]/gu, '_');
-  const directory = join(root, safeId + '_' + version + (stable ? '_resumable' : '_' + randomUUID()));
+  const safeVersion = version.replace(/[^A-Za-z0-9._+-]/gu, '_');
+  const directory = join(root, safeId + '_' + safeVersion + (stable ? '_resumable' : '_' + randomUUID()));
   if (stable) await mkdir(directory, { recursive: true });
   else await mkdir(directory);
   const resolved = await realpath(directory);
@@ -328,6 +351,10 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
   const platform = dependencies.platform || process.platform;
   const homeDirectory = dependencies.homeDirectory || homedir();
   const runWinget: WingetRunner = dependencies.runWinget || ((args, signal, timeout) => winget(args, signal, timeout, platform));
+  const runApt = dependencies.runApt ?? createAptRunner(platform);
+  const apt = createAptPackageManager({ platform, runApt });
+  const runBrew = dependencies.runBrew ?? createHomebrewRunner(platform);
+  const homebrew = createHomebrewPackageManager({ platform, runBrew, installHomebrew: dependencies.installHomebrew });
   const repairWinget = dependencies.repairWingetPackageManager || ((signal) => repairWingetPackageManager(signal, platform));
   const query = dependencies.readWindows || readWindows;
   const checkSource = (signal: AbortSignal) => verifySource(signal, runWinget);
@@ -335,6 +362,7 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
     || (dependencies.useResumableDownload ? manifestInstallerDownloader(runWinget) : undefined);
 
   return {
+    packageManager: platform === 'win32' ? 'winget' : platform === 'linux' ? 'apt' : platform === 'darwin' ? 'homebrew' : undefined,
     async applications(signal) {
       if (platform !== 'win32') throw new Error('APPLICATION_INVENTORY_UNAVAILABLE');
       const names = new Map<string, string>();
@@ -359,6 +387,8 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
         uptime: uptime(), memory: totalmem(), freeMemory: freemem() };
     },
     async preparePackageManager(signal) {
+      if (platform === 'linux') return apt.prepare(signal);
+      if (platform === 'darwin') return homebrew.prepare(signal);
       if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
       try {
         await checkSource(signal);
@@ -371,6 +401,8 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       }
     },
     async resolvePackage(query, signal) {
+      if (platform === 'linux') return apt.resolvePackage(query, signal);
+      if (platform === 'darwin') return homebrew.resolvePackage(query, signal);
       if (platform !== 'win32') throw new Error('WINGET_UNAVAILABLE');
       if (typeof query !== 'string' || query.trim().length < 2 || query.length > 80 || /[\p{Cc}\p{Cf}`'"“”《》<>/\\;|&]/u.test(query)) {
         throw new Error('INVALID_PACKAGE_QUERY');
@@ -384,6 +416,8 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       return byId ? readWingetPackageIdMatches(query, result) : readWingetPackageNameMatches(query, result);
     },
     async inspect(packageId, signal, purpose = 'inspect') {
+      if (platform === 'linux') return apt.inspect(packageId, signal, purpose);
+      if (platform === 'darwin') return homebrew.inspect(packageId, signal, purpose);
       const args = exactArgs(packageId);
       if (purpose === 'inspect') {
         if (platform !== 'win32') throw new Error('APPLICATION_INVENTORY_UNAVAILABLE');
@@ -400,6 +434,8 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       return { installed, available };
     },
     async install(packageId, version, signal) {
+      if (platform === 'linux') return apt.install(packageId, version, signal);
+      if (platform === 'darwin') return homebrew.install(packageId, version, signal);
       const args = exactArgs(packageId);
       if (!validPackageVersion(version)) throw new Error('INVALID_VERSION');
       await checkSource(signal);
@@ -409,6 +445,62 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
       } catch { return 'unknown'; }
     },
     async download(packageId, version, signal, destination = 'downloads', projectDirectory?: string): Promise<LocalPackageDownload> {
+      if (platform === 'linux') {
+        if (version !== undefined && !validPackageVersion(version)) throw new Error('INVALID_VERSION');
+        if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+        const id = aptPackageIdFor(packageId);
+        const state = await apt.inspect(id, signal, 'download');
+        const resolvedVersion = version ?? state.available;
+        if (!resolvedVersion || state.available !== resolvedVersion) return { status: 'failed', directory: '', files: [] };
+        const desktopDirectory = destination === 'desktop' ? await resolveLocalDesktopDirectory(homeDirectory) : undefined;
+        const directory = await createDownloadDirectory(homeDirectory, id, resolvedVersion, destination, signal, query,
+          false, projectDirectory, desktopDirectory);
+        let status: LocalPackageDownload['status'] = 'unknown';
+        let retryable = false;
+        try {
+          const result = await runApt('apt-get', ['download', `${id}=${resolvedVersion}`], signal, 300_000, directory);
+          status = result.code === 0 ? 'completed' : 'failed';
+          retryable = result.code !== 0;
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
+        const files = await listDownloadedFiles(directory, signal).catch(error => {
+          if (signal.aborted) throw error;
+          return [];
+        });
+        if (status === 'completed' && (files.length !== 1 || !/\.deb$/iu.test(files[0]?.path ?? ''))) status = 'unknown';
+        const cleanup = retryable
+          ? await removeFailedDownloadDirectory(directory) ? 'removed' as const : 'failed' as const
+          : undefined;
+        return { status, directory, files, ...(retryable ? { retryable: true } : {}), ...(cleanup ? { cleanup } : {}) };
+      }
+      if (platform === 'darwin') {
+        if (version !== undefined && !validPackageVersion(version)) throw new Error('INVALID_VERSION');
+        if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
+        const state = await homebrew.inspect(packageId, signal, 'download');
+        const resolvedVersion = version ?? state.available;
+        if (!resolvedVersion || state.available !== resolvedVersion) return { status: 'failed', directory: '', files: [] };
+        const desktopDirectory = destination === 'desktop' ? join(homeDirectory, 'Desktop') : undefined;
+        const directory = await createDownloadDirectory(homeDirectory, packageId, resolvedVersion, destination, signal,
+          query, false, projectDirectory, desktopDirectory);
+        try {
+          const expected = await homebrew.downloadCaskInstaller(packageId, resolvedVersion, directory, signal);
+          const files = await listDownloadedFiles(directory, signal);
+          if (files.length !== 1 || files[0].size !== expected.size || files[0].sha256 !== expected.sha256) {
+            const cleaned = await removeFailedDownloadDirectory(directory);
+            return { status: 'failed', directory: cleaned ? '' : directory, files: cleaned ? [] : files,
+              ...(cleaned ? { cleanup: 'removed' as const } : { cleanup: 'failed' as const }) };
+          }
+          return { status: 'completed', directory, files };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const files = await listDownloadedFiles(directory, signal).catch(() => []);
+          if (error instanceof Error && error.message === 'BREW_FORMULA_NO_INSTALLER') {
+            return { status: 'failed', directory, files };
+          }
+          return { status: 'unknown', directory, files };
+        }
+      }
       const args = exactArgs(packageId);
       if (platform !== 'win32' || version !== undefined && !validPackageVersion(version)) {
         throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');

@@ -35,6 +35,33 @@ test('chat file list renders preview and download actions from page-owned callba
   assert.match(markup, /下载/);
 });
 
+test('a managed artifact is delivered as a direct one-click download link', () => {
+  const markup = renderToStaticMarkup(createElement(AgentChatFileList, {
+    files: [{ ...file, name: 'PS2AE-最终版.zip', content: undefined, downloadUrl: '/api/artifacts/valid-id' }],
+    Icon,
+    onDownload: () => assert.fail('managed same-origin artifacts should use the direct delivery link'),
+    isPreviewable: () => false,
+    fileTypeLabel: () => 'ZIP · ',
+    formatSize: () => '2.0 KB',
+  }));
+  assert.match(markup, /<a class="message-file-direct-download" href="\/api\/artifacts\/valid-id" download="PS2AE-最终版\.zip"/u);
+  assert.match(markup, /下载 PS2AE-最终版\.zip/u);
+  assert.doesNotMatch(markup, /message-file-download/u);
+});
+
+test('external download URLs never become embedded chat links and retain the controlled download callback', () => {
+  const markup = renderToStaticMarkup(createElement(AgentChatFileList, {
+    files: [{ ...file, content: undefined, downloadUrl: 'https://example.invalid/file.zip' }],
+    Icon,
+    onDownload: () => {},
+    isPreviewable: () => false,
+    fileTypeLabel: () => 'ZIP · ',
+    formatSize: () => '2.0 KB',
+  }));
+  assert.doesNotMatch(markup, /href="https:\/\/example\.invalid/u);
+  assert.match(markup, /message-file-download/u);
+});
+
 test('chat file list keeps source files non-downloadable even when a handler is supplied', () => {
   const markup = renderToStaticMarkup(createElement(AgentChatFileList, {
     files: [{ ...file, sourceSize: 64 }],

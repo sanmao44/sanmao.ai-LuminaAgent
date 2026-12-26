@@ -131,8 +131,10 @@ test('PS2AE desktop dispatch requires a local supported port and respects tool p
     assert.equal((await instance.launch(local, signal)).status, 'blocked');
   }
   assert.equal(calls.length, 0);
-  for (status of ['cancelled', 'busy', 'unavailable', 'failed']) {
-    assert.equal((await app.launch(true, signal)).status, status);
+  for (status of ['cancelled', 'busy', 'unavailable', 'starting', 'failed']) {
+    const result = await app.launch(true, signal);
+    assert.equal(result.status, status);
+    if (status === 'starting') assert.match(result.message, /已找到并启动 Photoshop/);
   }
   const verified = { status: 'optimized', path: 'D:/test_AE.psd', detail: 'ok', ticket: 'proof' };
   status = [verified];
@@ -144,10 +146,10 @@ test('PS2AE desktop dispatch requires a local supported port and respects tool p
     assert.equal(partial.message, `已整理 1 份，${{cleanup:'仅安全清理',backup:'仅备份',failed:'未完成'}[mode]} 1 份`);
   }
   assert.equal(observer.snapshot().filter(e => e.identity === PS2AE.launch && e.phase === 'completed').length, 1);
-  assert.deepEqual(calls, Array.from({ length: 8 }, () => [signal]));
+  assert.deepEqual(calls, Array.from({ length: 9 }, () => [signal]));
   const aborted = AbortSignal.abort();
   await assert.rejects(app.launch(true, aborted), { name: 'AbortError' });
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
 });
 
 test('PS2AE HTTP serves only fixed assets and never dispatches host Photoshop for LAN users or supplied arguments', async () => {

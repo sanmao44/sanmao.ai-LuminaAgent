@@ -115,3 +115,61 @@ test('new generated artifacts save to the selected project without granting gene
   assert.equal(invalidId.ok, false);
   assert.equal(invalidId.errorCode, 'INVALID_ARTIFACT_ID');
 });
+
+test('已验证的 create_tree 项目生成真实可解压的交付 ZIP', async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'sanmao-project-deliverable-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const project = path.join(temporary, 'project');
+  await mkdir(project);
+  const load = createTsRequire(process.cwd());
+  const { createAgentProjectFilesystemPort } = load('./lib/agent/project-filesystem');
+  const { createArtifactStore, generateArchiveArtifact, readArchiveEntries } = load('./lib/artifacts/index');
+  const { createProjectTreeArchive, observeProjectTreeDeliveryReceipts } = load('./apps/api/agent-project-artifact-application');
+  const store = createArtifactStore({ root: path.join(temporary, 'artifacts'), cleanup: false });
+  const filesystem = createAgentProjectFilesystemPort({
+    listAuthorizedRoots: () => [project], listAuthorizedWriteRoots: () => [project], dataDir: path.join(temporary, 'data'),
+  });
+  const written = await filesystem.execute({ directory: project, request: {
+    operation: 'create_tree', path: 'tools/tiny-tool', files: [
+      { path: 'package.json', content: '{"scripts":{"start":"node src/main.js"}}' },
+      { path: 'src/main.js', content: 'console.log("initial")' },
+    ],
+  }, writeAuthorization: 'full-access-selected-project' });
+  assert.equal(written.ok, true);
+  await writeFile(path.join(project, 'tools', 'tiny-tool', 'src', 'main.js'), 'console.log("verified final")');
+  await mkdir(path.join(project, 'tools', 'tiny-tool', 'dist'), { recursive: true });
+  await writeFile(path.join(project, 'tools', 'tiny-tool', 'dist', 'tiny-tool.exe'), Buffer.from([0x4d, 0x5a, 0, 1]));
+
+  const evidence = { verifiedTerminalAfterWrite: false };
+  observeProjectTreeDeliveryReceipts({
+    evidence,
+    calls: [
+      { id: 'tree', function: { name: 'project_files_write' } },
+      { id: 'run', function: { name: 'project_terminal' } },
+    ],
+    results: [
+      { tool_call_id: 'tree', content: JSON.stringify(written) },
+      { tool_call_id: 'run', content: JSON.stringify({ ok: true, exitCode: 0, background: false }) },
+    ],
+    writeToolName: 'project_files_write', terminalToolName: 'project_terminal',
+  });
+  assert.equal(evidence.projectPath, 'tools/tiny-tool');
+  assert.equal(evidence.verifiedTerminalAfterWrite, true);
+
+  const file = await createProjectTreeArchive({
+    directory: project,
+    projectPath: evidence.projectPath,
+    filesystem,
+    signal: new AbortController().signal,
+    generate: (input, _store, options) => generateArchiveArtifact(input, store, options),
+  });
+  assert.equal(file.name, 'tiny-tool-项目交付包.zip');
+  assert.match(file.downloadUrl, /^\/api\/artifacts\/[0-9a-f-]{36}$/u);
+  assert.ok(file.size > 0);
+  const stored = await store.read(file.artifactId);
+  assert.ok(stored);
+  const entries = readArchiveEntries(await readFile(stored.filePath));
+  assert.deepEqual(Object.keys(entries).sort(), ['dist/tiny-tool.exe', 'package.json', 'src/main.js']);
+  assert.equal(new TextDecoder().decode(entries['src/main.js']), 'console.log("verified final")');
+  assert.deepEqual(Buffer.from(entries['dist/tiny-tool.exe']), Buffer.from([0x4d, 0x5a, 0, 1]));
+});

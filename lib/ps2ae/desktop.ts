@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { revealPs2AeOutput, verifyPs2AeOutputs } from './outputs';
+import { downloadPs2AeOutput, revealPs2AeOutput, verifyPs2AeOutputs } from './outputs';
 import { stageDesigns } from './local-files';
 import type { Ps2AeBatch, Ps2AeLaunch, Ps2AeOutput, Ps2AePort } from '@/packages/contracts/ps2ae';
 import { photoshopProgram, readPs2AeScript } from './scripts';
@@ -58,7 +58,8 @@ Function Base64Utf8(value)
   Set node = xml.createElement("b64")
   node.DataType = "bin.base64"
   node.nodeTypedValue = bytes
-  Base64Utf8 = node.Text
+  ' MSXML wraps base64 at 72 columns; keep the receipt on a single stdout line.
+  Base64Utf8 = Replace(Replace(CStr(node.Text), vbCr, ""), vbLf, "")
 End Function
 Function ConnectPhotoshop()
   Dim candidate, current
@@ -80,30 +81,44 @@ Function ConnectPhotoshop()
   End If
   Set ConnectPhotoshop = Nothing
 End Function
+Function PhotoshopReady(candidate)
+  PhotoshopReady = False
+  If candidate Is Nothing Then Exit Function
+  Err.Clear
+  ready = candidate.DoJavaScript("app.bringToFront(); ""ready"";")
+  If Err.Number = 0 Then PhotoshopReady = True
+  Err.Clear
+End Function
 
 Set app = ConnectPhotoshop()
-If app Is Nothing Then
+appReady = PhotoshopReady(app)
+launchRequested = False
+If Not appReady And app Is Nothing Then
   photoshopPath = env("SANMAO_PS2AE_PATH")
   If Len(photoshopPath) > 0 Then
+    Err.Clear
     shell.Run Chr(34) & photoshopPath & Chr(34), 1, False
-    For i = 1 To 180
-      WScript.Sleep 500
-      Set app = ConnectPhotoshop()
-      If Not app Is Nothing Then Exit For
-    Next
+    launchRequested = (Err.Number = 0)
+    Err.Clear
   End If
 End If
-If app Is Nothing Then
-  WScript.Echo "MISSING"
+If Not appReady And (launchRequested Or Not app Is Nothing) Then
+  For i = 1 To 300
+      WScript.Sleep 500
+      Set app = ConnectPhotoshop()
+      appReady = PhotoshopReady(app)
+      If appReady Then Exit For
+  Next
+End If
+If Not appReady Then
+  If launchRequested Or Not app Is Nothing Then
+    WScript.Echo "STARTING"
+  Else
+    WScript.Echo "MISSING"
+  End If
   WScript.Quit 2
 End If
 
-Err.Clear
-ready = app.DoJavaScript("app.bringToFront(); ""ready"";")
-If Err.Number <> 0 Then
-  WScript.Echo "ERROR"
-  WScript.Quit 3
-End If
 WScript.Echo "READY"
 
 Err.Clear
@@ -172,16 +187,18 @@ function dispatch(signal: AbortSignal, photoshopPath: string | null | undefined,
       child.kill();
       finish('failed');
     };
-    const timer = setTimeout(cancel, 60_000);
+    const timer = setTimeout(cancel, 180_000);
     signal.addEventListener('abort', cancel, { once: true });
     child.on('error', () => finish('failed'));
     child.stdin.on('error', () => finish('failed'));
     child.once('close', () => {
       if (done) return;
       if (!sent) return finish('failed');
-      const resultLine = output.split(/\r?\n/u).find(value => value.startsWith('RESULT:'));
-      if (!resultLine) return finish('failed');
-      const report = Buffer.from(resultLine.slice(7).trim(), 'base64').toString('utf8');
+      const resultStart = output.indexOf('RESULT:');
+      if (resultStart < 0) return finish('failed');
+      const encodedResult = output.slice(resultStart + 7).match(/^[A-Za-z0-9+/=\r\n\t ]+/u)?.[0].replace(/\s/gu, '');
+      if (!encodedResult) return finish('failed');
+      const report = Buffer.from(encodedResult, 'base64').toString('utf8');
       void verifyPs2AeOutputs(report).then(rows => finish(rows.length ? rows : 'cancelled'), () => finish('failed'));
     });
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -194,6 +211,7 @@ function dispatch(signal: AbortSignal, photoshopPath: string | null | undefined,
       output = output.slice(newline + 1);
       if (handshake === 'BUSY') return finish('busy');
       if (handshake === 'MISSING') return finish('unavailable');
+      if (handshake === 'STARTING') return finish('starting');
       if (handshake !== 'READY' || signal.aborted) return cancel();
       sent = true;
       clearTimeout(timer);
@@ -208,5 +226,5 @@ export const ps2AeDesktop: Ps2AePort = {
   desktop: process.platform === 'win32',
   available: async () => !!(await discoverPhotoshopExecutable()),
   chooseExecutable: choosePhotoshopExecutable,
-  script: readPs2AeScript, launch, reveal: revealPs2AeOutput,
+  script: readPs2AeScript, launch, reveal: revealPs2AeOutput, download: downloadPs2AeOutput,
 };

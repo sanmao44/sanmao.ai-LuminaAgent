@@ -30,7 +30,7 @@ import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
 import { runAgentBrowserLink } from '@/apps/api/agent-browser-link';
 import { createWorkspaceTextDelivery } from '@/apps/api/agent-text-delivery';
 import { projectArtifactDelivery } from '@/lib/agent/project-artifact-delivery';
-import { createTurnProjectArtifactDelivery } from '@/apps/api/agent-project-artifact-application';
+import { createProjectTreeArchive, createTurnProjectArtifactDelivery, observeProjectTreeDeliveryReceipts } from '@/apps/api/agent-project-artifact-application';
 import { declaredWorkspaceSources, workspaceTextSource } from '@/apps/api/agent-workspace-sources';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import type { AgentMcpDiscovery } from '@/apps/api/agent-composition';
@@ -4660,6 +4660,13 @@ const auditMcpCall = (
     let canvasPatch: CanvasPatch | undefined;
     const generations: Array<{ prompt: string; aspectRatio: string; modelId: string; modelName: string; providerName: string; mode: 'generate' | 'edit' }> = [];
     const generatedFiles: GeneratedFile[] = [];
+    const projectTreeDeliveryEvidence: { projectPath?: string; verifiedTerminalAfterWrite: boolean } = { verifiedTerminalAfterWrite: false };
+    let projectArchiveDeliveryNote = '';
+    const withProjectArchiveDeliveryNote = (message: string) => {
+      const current = message.trim();
+      if (!projectArchiveDeliveryNote || current.includes(projectArchiveDeliveryNote)) return current;
+      return [current, projectArchiveDeliveryNote].filter(Boolean).join('\n\n');
+    };
     /** 其中来自浏览器下载的份数：下载是 MCP 调用的正常结果，不算「这一轮已经产出交付物」。 */
     let browserDownloadCount = 0;
     const toolResults: ChatMessage[] = [];
@@ -5761,6 +5768,7 @@ const auditMcpCall = (
 
     const initialExecution = await toolRuntime.executeCalls(executionCalls);
     requestController.signal.throwIfAborted();
+    observeProjectTreeDeliveryReceipts({ evidence: projectTreeDeliveryEvidence, calls: executionCalls, results: initialExecution.results, writeToolName: projectFilesWriteTool.name, terminalToolName: projectTerminalTool.name });
     toolResults.push(...initialExecution.results as ChatMessage[]);
     deferredCalls = initialExecution.deferredCalls;
 
@@ -6221,7 +6229,10 @@ const auditMcpCall = (
           return `${browserContinuationPrompt(recovery)} 若只是等待或元素暂时不可见，请换用合适的快照、滚动或等待方式重试；只有全部动作都已验证成功，或确认遇到登录、验证码等无法由助手解决的外部阻塞时，才能停止。`;
         },
         setDeferredCalls: (calls) => { deferredCalls = calls; },
-        onExecutedResults: (results) => { stepResults.push(...results as ChatMessage[]); },
+        onExecutedResults: (calls, results) => {
+          stepResults.push(...results as ChatMessage[]);
+          observeProjectTreeDeliveryReceipts({ evidence: projectTreeDeliveryEvidence, calls, results, writeToolName: projectFilesWriteTool.name, terminalToolName: projectTerminalTool.name });
+        },
         allowedToolNames: mcpFollowupAllowedToolNames,
         readOnlyToolNames: mcpFollowupReadOnlyToolNames,
         ...(canAutomaticallyRunProjectTerminal() ? { terminalCommandRecovery: {
@@ -6600,22 +6611,57 @@ const auditMcpCall = (
       if (wantsStream) return streamResult(null, { fallback: filesystemEditRecoveryText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, mcpTools: usedMcpTools, toolTrace });
       return applicationJson({ ok: true, message: filesystemEditRecoveryText, images: generated, batchItems, files: generatedFiles, generations, deliverable: requestedDeliverable, mcpTools: usedMcpTools, toolTrace });
     }
+    if (typeof projectDirectory === 'string' && projectTreeDeliveryEvidence.projectPath
+      && projectTreeDeliveryEvidence.verifiedTerminalAfterWrite && !deferredCalls.length && !failedVerification) {
+      try {
+        const archive = await createProjectTreeArchive({
+          directory: projectDirectory,
+          projectPath: projectTreeDeliveryEvidence.projectPath,
+          filesystem: filesystemInfrastructure.projectFiles,
+          signal: requestController.signal,
+          generate: (input, store, options) => generateArchiveArtifact(input, store, options),
+        });
+        const deliveredArchive = archive;
+        generatedFiles.push(deliveredArchive);
+        projectArchiveDeliveryNote = `项目交付包已生成：[下载项目 ZIP](${deliveredArchive.downloadUrl})（${deliveredArchive.name}），包含完整目录结构。`;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'ZIP 生成失败。';
+        const message = `项目文件已写入并完成终端验收，但 ZIP 交付包未能生成：${reason} 项目仍保留在所选目录的 ${projectTreeDeliveryEvidence.projectPath} 中。`;
+        failVerification('files_incomplete', message);
+        await settleLlmLog?.({ status: 'error', responseChars: message.length, error: 'project_archive_delivery_failed' });
+        const delivery = { images: generated, batchItems, files: generatedFiles, generations,
+          model: actualModel || agentRuntime.model.displayName, mcpTools: usedMcpTools, toolTrace,
+          resultState: 'partial' as const, verificationGap: 'files_incomplete' as const,
+          ...await finishExecutionProgress('failed') };
+        return wantsStream ? streamResult(null, { ...delivery, fallback: message })
+          : applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable });
+      }
+    }
     if (filesystemReadDeliveryText) {
       const readFailure = toolOutcomeText('', toolOutcomes, filesystemReadSettlement);
       if (!readFailure) {
-        llmResponseChars = filesystemReadDeliveryText.length;
+        const message = withProjectArchiveDeliveryNote(filesystemReadDeliveryText);
+        llmResponseChars = message.length;
         await settleLlmLog?.({ status: 'success', responseChars: llmResponseChars });
         const delivery = { images: generated, batchItems, files: generatedFiles, generations,
           model: actualModel || agentRuntime.model.displayName, mcpTools: usedMcpTools, toolTrace };
-        if (wantsStream) return streamResult(null, { fallback: filesystemReadDeliveryText, ...delivery });
-        return applicationJson({ ok: true, message: filesystemReadDeliveryText, ...delivery, deliverable: requestedDeliverable, toolSupport: true });
+        if (wantsStream) return streamResult(null, { fallback: message, ...delivery });
+        return applicationJson({ ok: true, message, ...delivery, deliverable: requestedDeliverable, toolSupport: true });
       }
     }
     if (wantsStream) {
       const imagePostGenerationStatus = canvasImageDeliveryRequest
         ? { stage: 'delivery', message: '图片已生成，正在返回结果…' }
         : { stage: 'caption', message: '图片已生成，正在整理创作建议…' };
-      if (followupText || artifactFollowupText || mcpFollowupText) return streamResult(null, { fallback: followupText || artifactFollowupText || mcpFollowupText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '正在整理回复…' }] });
+      if (projectArchiveDeliveryNote) return streamResult(null, {
+        fallback: withProjectArchiveDeliveryNote(followupText || artifactFollowupText || mcpFollowupText || finalText),
+        images: generated, batchItems, files: generatedFiles, generations,
+        model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(),
+        webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools,
+        toolTrace, ...(canvasPatch ? { canvasPatch } : {}),
+        statuses: [{ type: 'status', stage: 'answering', message: '项目已验收，正在返回交付文件…' }],
+      });
+      if (followupText || artifactFollowupText || mcpFollowupText) return streamResult(null, { fallback: [followupText || artifactFollowupText || mcpFollowupText, projectArchiveDeliveryNote].filter(Boolean).join('\n\n'), images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '正在整理回复…' }] });
       if ((artifactGenerationRequest || fileGenerationRequest) && (generatedDeliveryCount > 0 || generatedFiles.length > 0) && !generated.length && !webSearchData) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', stage: 'answering', message: '文件已生成，正在返回下载信息…' }] });
       try {
         if (generated.length && preparedCaption) return streamResult(null, { fallback: finalText, images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace, ...(canvasPatch ? { canvasPatch } : {}), statuses: [{ type: 'status', ...imagePostGenerationStatus }] });
@@ -6652,6 +6698,7 @@ const auditMcpCall = (
       finalText = `${finalText}（整理回答失败：${llmFailure.slice(0, 200)}）`;
       await settleLlmLog?.({ status: 'error', responseChars: 0, error: llmFailure });
     }
+    finalText = withProjectArchiveDeliveryNote(String(finalText || ''));
     llmResponseChars = String(finalText || '').length;
     if (planMode) return planModeResponse(finalText);
     return applicationJson({ ok: true, message: finalText, ...reviewResult(), images: generated, batchItems, files: generatedFiles, generations, model: actualModel || agentRuntime.model.displayName, deliverable: requestedDeliverable, ...oneTakeResponseFields, ...(canvasPatch ? { canvasPatch } : {}), toolSupport: true, webSearch: searchMetadata(), webSearchDecision: searchDecisionMetadata(), skills: usedSkills, mcpTools: usedMcpTools, toolTrace });

@@ -163,6 +163,8 @@ export type AgentGeneratedFile = {
   encoding?: 'utf8' | 'base64';
   artifactId?: string;
   downloadUrl?: string;
+  /** Stream a server-owned large local download directly through the browser. */
+  streamDownload?: boolean;
   projectSaved?: boolean;
   projectFileName?: string;
   projectSaveError?: string;

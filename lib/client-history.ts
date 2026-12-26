@@ -13,6 +13,7 @@ import type { LocalEditAnnotation } from './local-edit';
 import type { ConversationMemory } from './agent-memory';
 import type { ProvenanceEdge } from './provenance/types';
 import type { ImageLayerSet } from '@/packages/contracts/creative';
+import type { Ps2AeConversationTask } from '@/packages/contracts/ps2ae';
 
 export type GallerySource = 'generate' | 'agent' | 'edit' | 'canvas' | 'upscale';
 
@@ -75,6 +76,7 @@ export type ChatFile = {
   size?: number;
   artifactId?: string;
   downloadUrl?: string;
+  streamDownload?: boolean;
   projectSaved?: boolean;
   projectFileName?: string;
   projectSaveError?: string;
@@ -128,6 +130,8 @@ export type ChatHistoryMessage = AgentProjectContext & {
   verificationGap?: AgentAssistantRunStatus['verificationGap'];
   /** Link to the active assistant run so this conversation can reconnect after a reload. */
   assistantRun?: AgentProjectContext & { runId: string; retryVersionId?: string; previousVersionIndex?: number; pendingSince: number; task?: string; durationSeconds?: number; deliverable?: string; model?: string; imageModelId?: string };
+  /** Local Photoshop task and verified outputs returned to this conversation. */
+  ps2AeTask?: Ps2AeConversationTask;
   /** A user instruction accepted as live guidance for an in-progress assistant run. */
   agentGuidance?: { runId: string; queueItemId: string; assistantMessageId?: string };
   /** Latest durable status retained when a managed Agent run reaches a terminal or interrupted state. */

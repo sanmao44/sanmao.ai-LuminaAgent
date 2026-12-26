@@ -113,7 +113,7 @@ export type McpCapabilityFollowupOptions = {
   continueOnEmpty?: () => string | false | Promise<string | false>;
   continueOnText?: (input: { text: string }) => string | false | Promise<string | false>;
   setDeferredCalls?: (calls: ToolRuntimeCall[]) => void;
-  onExecutedResults?: (results: ToolLoopMessage[]) => void;
+  onExecutedResults?: (calls: readonly ToolRuntimeCall[], results: ToolLoopMessage[]) => void;
   allowedToolNames?: readonly string[];
   /** Tools explicitly marked read-only by the active MCP capability catalog. */
   readOnlyToolNames?: readonly string[];
@@ -1110,7 +1110,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
           verification: pending ? '仍有写入目标未通过核对，不要重放已成功的写入。' : gap() ? '尚有待核验项目。' : '写入目标已核对。',
         }) }));
       }
-      if (execution.results.length) options.onExecutedResults?.(execution.results as ToolLoopMessage[]);
+      if (execution.results.length) options.onExecutedResults?.(runtimeCalls, execution.results as ToolLoopMessage[]);
       return [...rejectedCalls.map((call) => rejectedReplayIds.has(String(call.id || ''))
         ? rejectedToolResult(call, '这条调用与本轮已失败的工具和参数完全相同，为避免重复空转已拦截。请使用尚未尝试的只读替代工具，或根据现有观察说明阻塞点。')
         : rejectedToolResult(call)), ...execution.results] as ToolLoopMessage[];

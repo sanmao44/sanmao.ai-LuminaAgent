@@ -28,6 +28,12 @@ function isVideoFile(file: ChatFile) {
 /** Downloads either an authenticated artifact URL or the inline file content stored in history. */
 export async function downloadChatFile(file: ChatFile): Promise<void> {
     if (file.downloadUrl) {
+        // Large local installers already exist on the host. Let the browser
+        // stream them directly instead of buffering a second full copy in JS.
+        if (file.streamDownload) {
+            triggerDownload(file.downloadUrl, file.name || 'SANMAO-file');
+            return;
+        }
         // Keep large local videos as a browser stream. Fetching them into a Blob
         // first duplicates hundreds of megabytes in memory and makes a click
         // appear to do nothing while the browser buffers the entire file.

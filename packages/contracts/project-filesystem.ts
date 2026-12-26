@@ -14,6 +14,10 @@ export type AgentProjectFilesystemRequest =
   | { operation: 'edit'; path: string; edits: Array<{ oldText: string; newText: string }> }
   | { operation: 'download'; url: string; path?: string };
 
+export type AgentProjectArchiveFile = { path: string; data: Uint8Array };
+export type AgentProjectArchiveReadResult =
+  | { ok: true; path: string; files: AgentProjectArchiveFile[]; totalBytes: number }
+  | { ok: false; path?: string; error: string };
 export type AgentProjectFilesystemResult = {
   ok: boolean;
   operation: AgentProjectFilesystemRequest['operation'];
@@ -38,4 +42,6 @@ export type AgentProjectFilesystemPort = {
     allowedPublicDownloadUrls?: readonly string[];
     signal?: AbortSignal;
   }): Promise<AgentProjectFilesystemResult>;
+  /** Server-side delivery archive input; this method is not exposed as a model tool. */
+  collectArtifactFiles?(input: { directory: string; path: string; signal?: AbortSignal }): Promise<AgentProjectArchiveReadResult>;
 };

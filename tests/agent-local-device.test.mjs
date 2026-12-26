@@ -137,6 +137,10 @@ test('general public file download writes a verified local artifact and reports 
   assert.deepEqual(steps.filter(step => step.state === 'succeeded').map(step => step.toolName), ['device_download']);
   const [file] = response.downloadedFiles;
   assert.equal(file.path, path.join(data, 'Downloads', 'SANMAO.AI', 'tool.zip'));
+  assert.deepEqual(response.files.map(({ name, size, streamDownload }) => ({ name, size, streamDownload })), [
+    { name: 'tool.zip', size: file.size, streamDownload: true },
+  ]);
+  assert.equal(response.files[0].downloadUrl, '/api/agent/download?path=' + encodeURIComponent(file.path));
   assert.equal(file.size, bytes.length);
   assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.deepEqual(await readFile(file.path), bytes);
@@ -274,6 +278,8 @@ test('curated software IDs download directly without a blocking name search', as
   });
   assert.equal(response.ok, true);
   assert.match(response.message, /已下载并核对 Visual Studio Code 当前版本/u);
+  assert.deepEqual(response.files.map(file => file.name), ['VSCodeSetup.exe']);
+  assert.equal(response.files[0].streamDownload, true);
   assert.deepEqual(actions, ['prepare', 'download:Microsoft.VisualStudioCode:undefined']);
 });
 test('WinGet name lookup is source-pinned, exact-name filtered, and rejects unknown output formats', async () => {
@@ -735,6 +741,301 @@ test('full access repairs a missing WinGet client once, revalidates the source, 
   assert.equal(commands[0], 'source');
   assert.equal(commands[1], 'source', 'the source must be verified immediately after repair');
   assert.equal(commands.includes('install'), true);
+});
+
+test('Linux APT installs an exact configured package version and verifies it from the host after install', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  let installed = false;
+  const version = '1:8.5.0-1ubuntu1';
+  const runApt = async (command, args, receivedSignal) => {
+    assert.equal(receivedSignal, signal);
+    calls.push({ command, args });
+    if (args[0] === '--version') return { code: 0, output: command + ' 2.0' };
+    if (command === 'apt-cache' && args[0] === 'policy') return { code: 0,
+      output: `curl:\n  Installed: ${installed ? version : '(none)'}\n  Candidate: ${version}\n` };
+    if (command === 'apt-get' && args[0] === 'install') { installed = true; return { code: 0, output: 'installed' }; }
+    assert.fail('Unexpected APT command: ' + command + ' ' + args.join(' '));
+  };
+  const port = createLocalDevicePort({ platform: 'linux', runApt });
+  const response = await app.runDeviceTurn(select('安装 curl'), {
+    runId: 'device-install-linux-apt', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(port.packageManager, 'apt');
+  assert.equal(installed, true);
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已从本机重新读取并核实 curl 1:8\.5\.0-1ubuntu1/u);
+  assert.equal(calls.filter(call => call.command === 'apt-get' && call.args[0] === 'install').length, 1);
+  assert.deepEqual(calls.find(call => call.command === 'apt-get' && call.args[0] === 'install')?.args,
+    ['install', '--assume-yes', '--no-install-recommends', '--no-upgrade', '--no-remove', 'curl=1:8.5.0-1ubuntu1']);
+});
+
+test('Linux APT refuses to install a package when the configured source has no candidate', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  const port = createLocalDevicePort({ platform: 'linux', runApt: async (command, args) => {
+    calls.push({ command, args });
+    if (args[0] === '--version') return { code: 0, output: command + ' 2.0' };
+    if (command === 'apt-cache' && args[0] === 'policy') return { code: 0, output: 'not-a-package:\n  Installed: (none)\n  Candidate: (none)\n' };
+    assert.fail('APT must not invoke apt-get install for a package without a source candidate');
+  } });
+  const response = await app.runDeviceTurn(select('安装 not-a-package'), {
+    runId: 'device-install-linux-apt-missing', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(response.verificationGap, 'tool_incomplete');
+  assert.match(response.message, /没有找到名称完全匹配/u);
+  assert.equal(calls.some(call => call.command === 'apt-get' && call.args[0] === 'install'), false);
+});
+
+test('Linux APT downloads one verified .deb into the local deliverable directory without installing it', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  const version = '1:8.5.0-1ubuntu1';
+  const bytes = Buffer.from('mock deb package');
+  const projectDirectory = path.join(data, 'apt-download-project');
+  await mkdir(projectDirectory, { recursive: true });
+  const steps = [];
+  const port = createLocalDevicePort({ platform: 'linux', homeDirectory: data, runApt: async (command, args, receivedSignal, timeout, cwd) => {
+    assert.equal(receivedSignal, signal);
+    calls.push({ command, args, timeout, cwd });
+    if (args[0] === '--version') return { code: 0, output: command + ' 2.0' };
+    if (command === 'apt-cache' && args[0] === 'policy') return { code: 0,
+      output: `curl:\n  Installed: (none)\n  Candidate: ${version}\n` };
+    if (command === 'apt-get' && args[0] === 'download') {
+      assert.equal(typeof cwd, 'string');
+      await writeFile(path.join(cwd, 'curl_8.5.0-1ubuntu1_amd64.deb'), bytes);
+      return { code: 0, output: 'downloaded' };
+    }
+    assert.fail('APT download must not install software: ' + command + ' ' + args.join(' '));
+  } });
+  const directReceipt = await port.download('curl', undefined, signal, 'project', projectDirectory);
+  assert.equal(directReceipt.status, 'completed', JSON.stringify(directReceipt));
+  const response = await app.runDeviceTurn(select('只下载 curl，不要安装'), {
+    runId: 'device-download-linux-apt', signal, binding: local, approvalPolicy: 'full', port,
+    projectDirectory, projectWritable: true, onStep: step => steps.push(step),
+  });
+  assert.equal(response.ok, true);
+  assert.match(response.message, /已下载并核对 curl 当前版本/u, JSON.stringify(steps));
+  assert.equal(response.files.length, 1);
+  assert.equal(response.files[0].name, 'curl_8.5.0-1ubuntu1_amd64.deb');
+  assert.equal(response.files[0].streamDownload, true);
+  assert.equal(response.downloadedFiles[0].path.startsWith(path.join(projectDirectory, 'Downloads')), true);
+  assert.equal(response.downloadedFiles[0].sha256, createHash('sha256').update(bytes).digest('hex'));
+  const packageDownload = calls.find(call => call.command === 'apt-get' && call.args[0] === 'download');
+  assert.deepEqual(packageDownload.args, ['download', 'curl=1:8.5.0-1ubuntu1']);
+  assert.equal(calls.some(call => call.command === 'apt-get' && call.args[0] === 'install'), false);
+});
+
+test('Linux APT reports missing system elevation and does not replay an install', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  const port = createLocalDevicePort({ platform: 'linux', runApt: async (command, args) => {
+    calls.push({ command, args });
+    if (args[0] === '--version') return { code: 0, output: command + ' 2.0' };
+    if (command === 'apt-cache' && args[0] === 'policy') return { code: 0, output: 'curl:\n  Installed: (none)\n  Candidate: 8.5.0-1\n' };
+    if (command === 'apt-get' && args[0] === 'install') throw new Error('APT_PRIVILEGE_REQUIRED');
+    assert.fail('Unexpected APT command');
+  } });
+  const response = await app.runDeviceTurn(select('安装 curl'), {
+    runId: 'device-install-linux-apt-no-elevation', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(response.ok, false);
+  assert.match(response.message, /系统管理员授权/u);
+  assert.equal(calls.filter(call => call.command === 'apt-get' && call.args[0] === 'install').length, 1);
+});
+
+test('macOS Homebrew resolves and installs an exact Cask, then verifies the installed version', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  let installed = false;
+  const version = '1.2.3';
+  const runBrew = async (args, receivedSignal) => {
+    assert.equal(receivedSignal, signal);
+    calls.push(args);
+    if (args[0] === '--version') return { code: 0, output: 'Homebrew 4.5.0' };
+    if (args[0] === 'update') return { code: 0, output: '' };
+    if (args[0] === 'info') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token: 'google-chrome', tap: 'homebrew/cask', version, installed: installed ? version : null }],
+    }) };
+    if (args[0] === 'install') { installed = true; return { code: 0, output: 'installed' }; }
+    assert.fail('Unexpected Homebrew command: ' + args.join(' '));
+  };
+  const port = createLocalDevicePort({ platform: 'darwin', runBrew });
+  const response = await app.runDeviceTurn(select('安装 Chrome'), {
+    runId: 'device-install-macos-homebrew', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(port.packageManager, 'homebrew');
+  assert.equal(installed, true);
+  assert.equal(response.ok, true, JSON.stringify(response));
+  assert.match(response.message, /已从本机重新读取并核实 Google Chrome 1\.2\.3/u);
+  assert.equal(calls.filter(args => args[0] === 'install').length, 1);
+  assert.deepEqual(calls.find(args => args[0] === 'install'), ['install', '--cask', 'google-chrome']);
+  assert.equal(calls.some(args => args[0] === 'update'), true);
+});
+
+test('macOS Homebrew rejects a package from a third-party tap before install', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  const port = createLocalDevicePort({ platform: 'darwin', runBrew: async args => {
+    calls.push(args);
+    if (args[0] === 'info') return { code: 0, output: JSON.stringify({
+      formulae: [{ name: 'git', tap: 'untrusted/tools', versions: { stable: '2.1.0' }, installed: [] }],
+      casks: [],
+    }) };
+    assert.fail('Untrusted source must stop before any install');
+  } });
+  await assert.rejects(port.resolvePackage('git', signal), /BREW_UNTRUSTED_SOURCE/u);
+  assert.equal(calls.some(args => args[0] === 'install'), false);
+});
+
+test('macOS Homebrew can find an uncurated exact Cask by safe token and refuses formula/Cask ambiguity', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const calls = [];
+  const port = createLocalDevicePort({ platform: 'darwin', runBrew: async args => {
+    calls.push(args);
+    const kind = args[2];
+    const token = args[3];
+    if (args[0] !== 'info') assert.fail('Only exact package discovery is expected');
+    if (kind === '--formula' && token === 'docker-desktop') {
+      return { code: 1, output: 'Error: No available formula with the name "docker-desktop".' };
+    }
+    if (token === 'docker-desktop') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token, tap: 'homebrew/cask', version: '4.40.0', installed: null }],
+    }) };
+    if (token === 'shared-tool' && kind === '--formula') return { code: 0, output: JSON.stringify({
+      formulae: [{ name: token, tap: 'homebrew/core', versions: { stable: '1.0.0' }, installed: [] }],
+      casks: [],
+    }) };
+    if (token === 'shared-tool' && kind === '--cask') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token, tap: 'homebrew/cask', version: '1.0.0', installed: null }],
+    }) };
+    return { code: 1, output: 'Error: No available cask with the name "' + token + '".' };
+  } });
+  const docker = await port.resolvePackage('Docker Desktop', signal);
+  assert.deepEqual(docker, { matches: [{ packageId: 'brew.cask.docker-desktop', name: 'Docker Desktop (cask)' }], complete: true });
+  const ambiguous = await port.resolvePackage('shared-tool', signal);
+  assert.equal(ambiguous.matches.length, 2);
+  assert.deepEqual(ambiguous.matches.map(item => item.packageId), ['brew.formula.shared-tool', 'brew.cask.shared-tool']);
+  assert.equal(calls.filter(args => args[0] === 'info').length, 4);
+});
+
+test('macOS Homebrew downloads one SHA-checked Cask installer into the local deliverable directory', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const cacheDirectory = path.join(data, 'homebrew-cache');
+  const installerPath = path.join(cacheDirectory, 'GoogleChrome-1.2.3.dmg');
+  const bytes = Buffer.from('mock cask installer');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await mkdir(cacheDirectory, { recursive: true });
+  await writeFile(installerPath, bytes);
+  const calls = [];
+  const runBrew = async (args, receivedSignal) => {
+    assert.equal(receivedSignal, signal);
+    calls.push(args);
+    if (args[0] === '--version') return { code: 0, output: 'Homebrew 4.5.0' };
+    if (args[0] === 'update') return { code: 0, output: '' };
+    if (args[0] === 'info') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token: 'google-chrome', tap: 'homebrew/cask', version: '1.2.3', sha256, installed: null }],
+    }) };
+    if (args[0] === 'fetch') return { code: 0, output: '' };
+    if (args[0] === '--cache' && args.length === 1) return { code: 0, output: cacheDirectory };
+    if (args[0] === '--cache' && args[1] === '--cask') return { code: 0, output: installerPath };
+    assert.fail('Unexpected Homebrew command: ' + args.join(' '));
+  };
+  const port = createLocalDevicePort({ platform: 'darwin', homeDirectory: data, runBrew });
+  const response = await app.runDeviceTurn(select('下载 Chrome 安装包，暂时不要安装'), {
+    runId: 'device-download-macos-homebrew', signal, binding: local, approvalPolicy: 'full', port,
+  });
+  assert.equal(response.ok, true, JSON.stringify(response));
+  assert.equal(response.files.length, 1);
+  assert.equal(response.files[0].name, 'GoogleChrome-1.2.3.dmg');
+  assert.equal(response.files[0].streamDownload, true);
+  assert.equal(response.downloadedFiles[0].path.endsWith('GoogleChrome-1.2.3.dmg'), true);
+  assert.equal(response.downloadedFiles[0].sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(response.files[0].downloadUrl, '/api/agent/download?path=' + encodeURIComponent(response.downloadedFiles[0].path));
+  assert.deepEqual(calls.find(args => args[0] === 'fetch'), ['fetch', '--cask', '--force', '--quiet', 'google-chrome']);
+});
+
+test('macOS Homebrew rejects a Cask whose downloaded bytes do not match the official SHA-256', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const cacheDirectory = path.join(data, 'homebrew-cache-mismatch');
+  const installerPath = path.join(cacheDirectory, 'GoogleChrome-1.2.3.dmg');
+  await mkdir(cacheDirectory, { recursive: true });
+  await writeFile(installerPath, Buffer.from('not the declared installer'));
+  const runBrew = async args => {
+    if (args[0] === 'info') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token: 'google-chrome', tap: 'homebrew/cask', version: '1.2.3', sha256: 'a'.repeat(64), installed: null }],
+    }) };
+    if (args[0] === 'fetch') return { code: 0, output: '' };
+    if (args[0] === '--cache' && args.length === 1) return { code: 0, output: cacheDirectory };
+    if (args[0] === '--cache' && args[1] === '--cask') return { code: 0, output: installerPath };
+    assert.fail('Unexpected Homebrew command: ' + args.join(' '));
+  };
+  const port = createLocalDevicePort({ platform: 'darwin', homeDirectory: data, runBrew });
+  const receipt = await port.download('Google.Chrome', undefined, signal);
+  assert.equal(receipt.status, 'failed');
+  assert.equal(receipt.files.length, 0);
+  assert.equal(receipt.directory, '');
+});
+
+test('macOS Homebrew refuses to download a Cask without a verifiable SHA-256', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const commands = [];
+  const port = createLocalDevicePort({ platform: 'darwin', homeDirectory: data, runBrew: async args => {
+    commands.push(args);
+    if (args[0] === 'info') return { code: 0, output: JSON.stringify({
+      formulae: [],
+      casks: [{ token: 'google-chrome', tap: 'homebrew/cask', version: '1.2.3', sha256: 'no_check', installed: null }],
+    }) };
+    assert.fail('A cask without a valid SHA-256 must not reach fetch');
+  } });
+  const receipt = await port.download('Google.Chrome', undefined, signal);
+  assert.equal(receipt.status, 'unknown');
+  assert.equal(receipt.files.length, 0);
+  assert.equal(commands.some(args => args[0] === 'fetch'), false);
+});
+
+test('macOS Homebrew stops truthfully when the package manager is missing', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  const port = createLocalDevicePort({ platform: 'darwin', runBrew: async () => ({ code: 1, output: 'not installed' }) });
+  await assert.rejects(port.preparePackageManager(signal), /BREW_UNAVAILABLE/u);
+});
+
+test('macOS Homebrew bootstraps once when missing, verifies the new executable, then updates its index', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  let installed = false;
+  let bootstrapCalls = 0;
+  const commands = [];
+  const port = createLocalDevicePort({
+    platform: 'darwin',
+    runBrew: async args => {
+      commands.push(args);
+      if (!installed) throw new Error('BREW_UNAVAILABLE');
+      if (args[0] === '--version') return { code: 0, output: 'Homebrew 4.5.0' };
+      if (args[0] === 'update') return { code: 0, output: '' };
+      assert.fail('Unexpected Homebrew command: ' + args.join(' '));
+    },
+    installHomebrew: async () => { bootstrapCalls += 1; installed = true; },
+  });
+  await port.preparePackageManager(signal);
+  assert.equal(bootstrapCalls, 1);
+  assert.deepEqual(commands, [['--version'], ['--version'], ['update', '--quiet']]);
+});
+
+test('macOS Homebrew does not repeat a failed bootstrap', async () => {
+  const { createLocalDevicePort } = make(process.cwd())('./lib/agent/local-device');
+  let bootstrapCalls = 0;
+  const port = createLocalDevicePort({
+    platform: 'darwin',
+    runBrew: async () => { throw new Error('BREW_UNAVAILABLE'); },
+    installHomebrew: async () => { bootstrapCalls += 1; throw new Error('BREW_PRIVILEGE_REQUIRED'); },
+  });
+  await assert.rejects(port.preparePackageManager(signal), /BREW_PRIVILEGE_REQUIRED/u);
+  assert.equal(bootstrapCalls, 1);
 });
 
 test('a changed WinGet source is rejected without running the package-manager repair', async () => {

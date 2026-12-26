@@ -82,7 +82,7 @@ function AssistantGuidanceForm({ runId, request, onSubmitGuidance }: {
   );
 }
 
-export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true, showExecutionPlan = false, onStop }: {
+export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGuidance, showWaitingStop = true, showLifecycleControls = true, showExecutionPlan = false, wideTerminal = false, composerCompact = false, onStop }: {
   status: AgentRunPauseStatus;
   busy?: boolean;
   onAction: (action: AgentAssistantRunAction) => void;
@@ -91,6 +91,8 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   showWaitingStop?: boolean;
   showLifecycleControls?: boolean;
   showExecutionPlan?: boolean;
+  wideTerminal?: boolean;
+  composerCompact?: boolean;
   onStop?: () => void;
 }) {
   const connectionIssue = typeof status.connectionIssue === "string" ? status.connectionIssue.trim() : "";
@@ -113,7 +115,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     </div>
   ) : null;
 
-  if (status.state === "cancelling") return <>{executionPlan}{activeStatus}{connectionNotice}</>;
+  if (status.state === "cancelling") return <>{executionPlan}{composerCompact ? <div className={styles.composerStatusRow}>{activeStatus}{connectionNotice}</div> : <>{activeStatus}{connectionNotice}</>}</>;
   if (status.state === "waiting_for_input") {
     return (
       <div className={onSubmitGuidance || executionPlan ? styles.waitingPanel : styles.waiting}>
@@ -140,7 +142,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
     const automaticRecoveryPending = status.automaticRecoveryPending === true;
     const guidance = assistantRunGuidance(status);
     return (
-      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={`${styles.terminal}${wideTerminal ? ` ${styles.wideTerminal}` : ""}`} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
@@ -166,7 +168,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   if (["failed", "cancelled", "waiting_for_approval", "executing_approval"].includes(status.state)) {
     const guidance = assistantRunGuidance(status);
     return (
-      <>{executionPlan}{activeStatus}<div className={styles.terminal} role="status" aria-live="polite">
+      <>{executionPlan}{activeStatus}<div className={`${styles.terminal}${wideTerminal ? ` ${styles.wideTerminal}` : ""}`} role="status" aria-live="polite">
         {connectionNotice}
         <strong>{guidance.label}</strong>
         <span>{guidance.detail}</span>
@@ -176,7 +178,7 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   const pauseAvailable = status.state === "running" || status.state === "paused";
   const paused = status.state === "paused";
   const stopButton = onStop && (pauseAvailable || status.state === "pausing") ? (
-    <button type="button" className={styles.button} aria-label="停止当前任务" onClick={onStop}>停止任务</button>
+    <button type="button" className={`${styles.button}${composerCompact ? ` ${styles.composerStopButton}` : ""}`} aria-label="停止当前任务" onClick={onStop}>停止任务</button>
   ) : null;
   const pauseButton = showLifecycleControls && pauseAvailable ? (
     <button
@@ -192,5 +194,5 @@ export default function AgentRunPauseButton({ status, busy, onAction, onSubmitGu
   const controls = stopButton || (connectionNotice && pauseButton)
     ? <div className={styles.controls}>{connectionNotice}{pauseButton}{stopButton}</div>
     : pauseButton || connectionNotice;
-  return <>{executionPlan}{activeStatus}{controls}</>;
+  return <>{executionPlan}{composerCompact ? <div className={styles.composerStatusRow}>{activeStatus}{controls}</div> : <>{activeStatus}{controls}</>}</>;
 }

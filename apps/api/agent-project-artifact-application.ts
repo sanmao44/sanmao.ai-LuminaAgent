@@ -4,9 +4,81 @@ import type {
   AgentProjectArtifactSaveResult,
 } from '@/packages/contracts/project-artifact';
 import type { AgentGeneratedFile } from '@/packages/contracts/agent';
+import type { ArtifactDescriptor } from '@/packages/contracts/artifact';
+import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
+import { sanitizeArtifactFileName } from '@/lib/artifacts/sanitize';
 import { isValidArtifactId, type TextArtifactDeliveryPort } from '@/packages/contracts/artifact';
 import { projectDeliveryImageName } from '@/packages/contracts/project-artifact';
 import { isAgentProjectDirectory } from '@/packages/contracts/project-command';
+
+export function observeProjectTreeDeliveryReceipts(input: {
+  evidence: { projectPath?: string; verifiedTerminalAfterWrite: boolean };
+  calls: readonly { id?: string; function?: { name?: string } }[];
+  results: readonly { tool_call_id?: string; content?: unknown }[];
+  writeToolName: string;
+  terminalToolName: string;
+}) {
+  for (const call of input.calls) {
+    if (!call.id || !call.function?.name) continue;
+    const receipts = input.results.filter((result) => result.tool_call_id === call.id);
+    if (receipts.length !== 1) continue;
+    let receipt: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(String(receipts[0].content || ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      receipt = parsed as Record<string, unknown>;
+    } catch { continue; }
+    if (call.function.name === input.writeToolName) {
+      if (receipt.ok !== true) continue;
+      if (receipt.operation === 'create_tree' && receipt.verified === true
+        && typeof receipt.path === 'string' && Array.isArray(receipt.createdFiles) && receipt.createdFiles.length > 0) {
+        input.evidence.projectPath = receipt.path;
+        input.evidence.verifiedTerminalAfterWrite = false;
+      } else if (input.evidence.projectPath) {
+        input.evidence.verifiedTerminalAfterWrite = false;
+      }
+      continue;
+    }
+    if (call.function.name === input.terminalToolName && input.evidence.projectPath) {
+      input.evidence.verifiedTerminalAfterWrite = receipt.ok === true && receipt.exitCode === 0
+        && receipt.background !== true && receipt.timedOut !== true && receipt.cancelled !== true;
+    }
+  }
+}
+
+export async function createProjectTreeArchive(input: {
+  directory: string;
+  projectPath: string;
+  filesystem: AgentProjectFilesystemPort;
+  signal: AbortSignal;
+  generate: (
+    request: { filename: string; entries: readonly { name: string; data: Uint8Array }[] },
+    store: undefined,
+    options: { preservePaths: true },
+  ) => Promise<{ artifact: ArtifactDescriptor }>;
+}): Promise<AgentGeneratedFile> {
+  if (!filesystemCollectorAvailable(input.filesystem)) throw new Error('项目文件读取能力不可用，未创建 ZIP 交付包。');
+  const collected = await input.filesystem.collectArtifactFiles({
+    directory: input.directory, path: input.projectPath, signal: input.signal,
+  });
+  if (!collected.ok) throw new Error(collected.error || '项目文件读取失败，未创建 ZIP 交付包。');
+  const projectName = sanitizeArtifactFileName(collected.path.split('/').at(-1), 'project');
+  const generated = await input.generate({
+    filename: `${projectName}-项目交付包.zip`,
+    entries: collected.files.map((file) => ({ name: file.path, data: file.data })),
+  }, undefined, { preservePaths: true });
+  return {
+    name: generated.artifact.name,
+    mimeType: generated.artifact.mimeType,
+    size: generated.artifact.size,
+    artifactId: generated.artifact.id,
+    downloadUrl: generated.artifact.downloadUrl,
+  };
+}
+
+function filesystemCollectorAvailable(filesystem: AgentProjectFilesystemPort): filesystem is AgentProjectFilesystemPort & Required<Pick<AgentProjectFilesystemPort, 'collectArtifactFiles'>> {
+  return typeof filesystem.collectArtifactFiles === 'function';
+}
 
 export async function saveAgentProjectArtifact(
   input: AgentProjectArtifactSaveInput,

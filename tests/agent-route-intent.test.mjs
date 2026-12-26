@@ -564,9 +564,18 @@ function harness(options = {}) {
         body: JSON.stringify({ messages, webMode: 'off', ...extra }),
       });
       const output = await application.runAgentApplication({ body: await request.json(), signal: request.signal }, infrastructure);
-      assert.equal(output.kind, 'json', 'harness covers non-stream behavior');
-      const data = output.body;
-      return data;
+      if (output.kind === 'stream') {
+        const frames = (await new Response(output.body).text()).split(/\r?\n\r?\n/u).filter(Boolean);
+        const events = frames.flatMap((frame) => {
+          const value = frame.replace(/^data:\s*/u, '');
+          if (!value || value === '[DONE]') return [];
+          try { return [JSON.parse(value)]; } catch { return []; }
+        });
+        const final = events.findLast((event) => event.type === 'final');
+        assert.ok(final, 'stream should settle with an observable final event');
+        return final;
+      }
+      return output.body;
     },
     invoke: (input, execution) => application.runAgentApplication({ ...input, execution }, infrastructure),
     async postRaw(request, execution, currentProjectGrant, localDevice) {
@@ -11263,10 +11272,12 @@ test('完全访问临时授权只允许精确的已授权项目根目录写入',
   assert.equal(existsSync(path.join(root, '.env')), false);
 });
 
-test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 沙箱启动验收', async (t) => {
+for (const stream of [false, true]) test(`创建软件任务用 create_tree 写入多文件项目，再由真实 OS 沙箱启动验收（${stream ? 'SSE' : 'JSON'}）`, async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-tree-agent-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const command = 'node tools/tiny-tool/src/main.js';
+  const { createArtifactStore, generateArchiveArtifact, readArchiveEntries } = requireTs('./artifacts/index');
+  const artifactStore = createArtifactStore({ root: path.join(root, '.test-artifacts'), cleanup: false });
   const actualCommands = [];
   const sandbox = createProjectTerminalSandboxRunner();
   const projectTerminalPort = createProjectTerminalPort({
@@ -11301,6 +11312,7 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
     filesystemRoots: [root],
     filesystemWriteRoots: [],
     projectTerminalPort,
+    generateArchiveArtifact: (input, _store, options) => generateArchiveArtifact(input, artifactStore, options),
     publicSettings: { mcpApprovalPolicy: 'full' },
     reply: (payload) => {
       const offered = (payload.tools || []).map((tool) => tool.function.name);
@@ -11336,6 +11348,7 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
 
   const result = await agent.post([{ role: 'user', content: '在当前项目创建一个 Node 命令行小工具，生成启动文件和说明并运行验收。' }], {
     projectDirectory: root,
+    stream,
   });
 
   // On Windows without PSEC the real sandbox must reject even the initial inspection.
@@ -11360,7 +11373,14 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
       return;
     }
   }
-  assert.equal(result.message, '工具已写入项目目录并通过启动检查。', JSON.stringify({ result, actualCommands }));
+  assert.match(result.message, /项目交付包已生成/u, JSON.stringify({ result, actualCommands }));
+  assert.match(result.message, /\[下载项目 ZIP\]\(\/api\/artifacts\/[0-9a-f-]{36}\)/u);
+  assert.equal(result.files.length, 1, 'a successful multi-file project must return a real downloadable artifact');
+  assert.equal(result.files[0].name, 'tiny-tool-项目交付包.zip');
+  assert.match(result.files[0].downloadUrl, /^\/api\/artifacts\/[0-9a-f-]{36}$/u);
+  const archive = await artifactStore.read(result.files[0].artifactId);
+  assert.ok(archive);
+  assert.deepEqual(Object.keys(readArchiveEntries(readFileSync(archive.filePath))).sort(), ['.started', 'README.md', 'package.json', 'src/main.js']);
   assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND, command]);
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n');
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/.started'), 'utf8'), 'ok', 'the generated executable wrote its real startup marker inside the authorized project');

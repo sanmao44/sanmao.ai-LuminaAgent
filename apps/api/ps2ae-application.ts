@@ -25,5 +25,9 @@ export function createPs2AeApplication(port: Ps2AePort, blocked: (id: string) =>
       if (!(await status(local)).canLaunch) return { status: 'blocked', message: '请在本机定位成品。' };
       return runPs2AeTool({ kind: 'reveal', reveal: () => port.reveal(ticket), blocked, signal, runId: randomUUID(), observer: observer() });
     },
+    async download(local: boolean, ticket: string) {
+      if (!local || !port.desktop) return null;
+      return port.download(ticket);
+    },
   };
 }

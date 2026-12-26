@@ -13,18 +13,18 @@ export function deliveryList(reply: Ps2AeReply) {
   return [
     `${PS2AE.name} · ${reply.message}`,
     ...(reply.outputs || []).map((item, index) => item.status === 'failed'
-      ? `${index + 1}. 未完成：${item.detail}`
+      ? `${index + 1}. 未完成：${item.detail}${item.path ? `\n${item.path}` : ''}`
       : `${index + 1}. ${labels[item.status]}\n${item.path}\n${item.detail}`),
     'AE 导入：合成 - 保持图层大小。请核对颜色、混合模式和文字位置。',
     `可选导航：选中总合成，通过「文件 → 脚本 → 运行脚本文件」选择 ${PS2AE_ASSETS.navigator}。`,
   ].join('\n\n').replace(/\r?\n/g, '\r\n');
 }
 
-export default function Ps2AeResult({ reply, dismiss }: { reply: Ps2AeReply; dismiss: () => void }) {
+export default function Ps2AeResult({ reply, dismiss, inline = false }: { reply: Ps2AeReply; dismiss?: () => void; inline?: boolean }) {
   const [notice, setNotice] = useState('');
   const [opening, setOpening] = useState(false);
   const saved = reply.outputs?.some(row => row.status !== 'failed');
-  const manual = reply.status === 'unavailable' || reply.status === 'blocked';
+  const manual = reply.status === 'unavailable' || reply.status === 'starting' || reply.status === 'blocked';
   async function reveal(ticket: string) {
     if (opening) return;
     setOpening(true);
@@ -46,25 +46,37 @@ export default function Ps2AeResult({ reply, dismiss }: { reply: Ps2AeReply; dis
     downloadChatBlob(blob, 'ps图层整理-处理清单.txt');
   }
   return (
-    <section className={styles.result} aria-label="ps图层整理结果">
+    <section className={`${styles.result} ${inline ? styles.inlineResult : ''}`} aria-label="ps图层整理结果">
       <div className={styles.row}>
         <strong role="status">{reply.message}</strong>
         <div className={styles.tools}>
           {saved && <button type="button" title="下载含本机路径和处理报告的 TXT 文件" onClick={saveList}>保存清单</button>}
-          <button type="button" onClick={dismiss} aria-label="关闭整理结果">关闭</button>
+          {dismiss && <button type="button" onClick={dismiss} aria-label="关闭整理结果">关闭</button>}
         </div>
       </div>
       {reply.outputs?.map((item, index) => item.status === 'failed'
-        ? <div className={styles.failure} key={index}>{item.detail}</div>
+        ? <div className={styles.failure} key={index}>
+          <div>{item.detail}</div>
+          {item.path && <div className={styles.row}>
+            <bdi dir="ltr">{item.path}</bdi>
+            <button type="button" onClick={() => copy(item.path!)}>复制路径</button>
+          </div>}
+        </div>
         : <div className={styles.output} key={index}>
           <div className={styles.fileHeading}>
             <strong><bdi>{item.path.split(/[\\/]/).pop()}</bdi></strong>
             {item.status !== 'optimized' && <strong>{labels[item.status]}</strong>}
           </div>
           <div className={styles.row}>
-            <button type="button" disabled={opening} className={styles.path} onClick={() => reveal(item.ticket)} title="在资源管理器中定位成品" aria-label={`定位文件 ${item.path}`}>
+            {item.ticket ? <button type="button" disabled={opening} className={styles.path} onClick={() => reveal(item.ticket!)} title="在资源管理器中定位成品" aria-label={`定位文件 ${item.path}`}>
               <WorkspaceIcon name="folder" size={16} /><span>定位文件</span><bdi dir="ltr">{item.path}</bdi>
-            </button>
+            </button> : <span className={styles.path}>
+              <WorkspaceIcon name="folder" size={16} /><span>已保存</span><bdi dir="ltr">{item.path}</bdi>
+            </span>}
+            {item.ticket && <a className={styles.download} href={`${PS2AE.download}?ticket=${encodeURIComponent(item.ticket)}`}
+              download={item.path.split(/[\\/]/).pop() || 'Photoshop-output.psd'} title="下载整理后的 PSD">
+              <WorkspaceIcon name="download" size={15} />下载 PSD
+            </a>}
             <button type="button" onClick={() => copy(item.path)}>复制路径</button>
           </div>
           {item.detail && <details><summary>查看处理报告</summary><div>{item.detail}</div></details>}

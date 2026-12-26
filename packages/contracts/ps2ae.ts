@@ -3,7 +3,7 @@ import { photoshopVersion } from './photoshop';
 /** The chat tool takes no arguments. Only a confirmed local browser may send design bytes. */
 export const PS2AE = {
   id: 'builtin-ps2ae', name: 'ps图层整理', command: '/ps2ae',
-  skillPath: '/builtin-skills/ps2ae', page: '/ps2ae', api: '/api/ps2ae',
+  skillPath: '/builtin-skills/ps2ae', page: '/ps2ae', api: '/api/ps2ae', download: '/api/ps2ae/download',
   prepare: 'ps2ae_prepare', launch: 'ps2ae_launch', reveal: 'ps2ae_reveal',
 } as const;
 
@@ -13,14 +13,23 @@ export const PS2AE_ASSETS = {
 } as const;
 export type Ps2AeAsset = keyof typeof PS2AE_ASSETS;
 export type Ps2AeStatus = { canLaunch: boolean };
-export type Ps2AeLaunch = 'busy' | 'unavailable' | 'invalid' | 'failed' | 'cancelled';
-export type Ps2AeOutput = { status: 'optimized' | 'cleanup' | 'backup'; path: string; ticket: string; detail: string }
-  | { status: 'failed'; detail: string };
+export type Ps2AeLaunch = 'busy' | 'unavailable' | 'starting' | 'invalid' | 'failed' | 'cancelled';
+export type Ps2AeOutput = { status: 'optimized' | 'cleanup' | 'backup'; path: string; ticket?: string; detail: string }
+  | { status: 'failed'; detail: string; path?: string };
 export type Ps2AeReply = {
   status: Ps2AeLaunch | 'blocked' | 'completed' | 'partial' | 'revealed' | 'missing';
   message: string;
   outputs?: Ps2AeOutput[];
 };
+export type Ps2AeConversationTask = {
+  taskId: string;
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  inputFiles: string[];
+  startedAt: number;
+  updatedAt: number;
+  reply?: Ps2AeReply;
+};
+export type Ps2AeDownload = { name: string; size: number; body: ReadableStream<Uint8Array> };
 export type Ps2AePort = {
   desktop: boolean;
   available: () => Promise<boolean>;
@@ -28,6 +37,7 @@ export type Ps2AePort = {
   script: (asset: Ps2AeAsset) => Promise<string>;
   launch: (signal: AbortSignal, batch?: Ps2AeBatch) => Promise<Ps2AeLaunch | Ps2AeOutput[]>;
   reveal: (ticket: string) => Promise<boolean>;
+  download: (ticket: string) => Promise<Ps2AeDownload | null>;
 };
 
 export type Ps2AeFile = { name: string; size: number };

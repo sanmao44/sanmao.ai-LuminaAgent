@@ -3,11 +3,13 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, stat, link, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  AgentProjectArchiveFile,
   AgentProjectFilesystemPort,
   AgentProjectFilesystemRequest,
   AgentProjectFilesystemResult,
 } from '@/packages/contracts/project-filesystem';
 import { AGENT_PROJECT_DOWNLOAD_MAX_BYTES, AGENT_PROJECT_FILE_MAX_BYTES, AGENT_PROJECT_TREE_MAX_FILES, AGENT_PROJECT_TREE_MAX_TOTAL_BYTES } from '@/packages/contracts/project-filesystem';
+import { ARCHIVE_MAX_BYTES, ARCHIVE_MAX_ENTRIES } from '@/lib/artifacts/limits';
 import { filesystemApprovalReason, filesystemPathProblem, guardFilesystemCall } from '@/lib/mcp/filesystem-policy';
 import { isPathInside } from '@/lib/mcp/filesystem-roots';
 import { callFilesystemEdit } from '@/lib/mcp/filesystem-edit';
@@ -19,7 +21,8 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_LIST_ENTRIES = 200;
 const MAX_READ_LINES = 400;
-const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'coverage', '.turbo', 'vendor', '.venv', 'venv']);
+const SKIPPED_PROJECT_DIRECTORIES = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'coverage', '.turbo', 'vendor', '.venv', 'venv']);
+const SKIPPED_ARCHIVE_DIRECTORIES = new Set(['.git', 'node_modules', '.next', 'coverage', '.turbo', 'vendor', '.venv', 'venv']);
 const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
 
 export type AgentProjectFilesystemOptions = {
@@ -128,7 +131,7 @@ async function listDirectory(target: string, relative: string, scope: ReturnType
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('list 操作的 path 必须是项目内普通文件夹。');
   const entries = await readdir(target, { withFileTypes: true });
   const safe = entries.filter((entry) => !entry.isSymbolicLink()
-    && !SKIPPED_DIRECTORIES.has(entry.name.toLowerCase())
+    && !SKIPPED_PROJECT_DIRECTORIES.has(entry.name.toLowerCase())
     && !filesystemPathProblem(path.join(target, entry.name), scope)
     && !filesystemApprovalReason(path.join(target, entry.name), scope))
     .sort((left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name));
@@ -298,6 +301,57 @@ async function ensureProjectDirectory(root: string, target: string, scope: Retur
   }
 }
 
+async function collectProjectArchiveFiles(input: {
+  target: string;
+  scope: ReturnType<typeof scopeFor>;
+  signal?: AbortSignal;
+}): Promise<{ files: AgentProjectArchiveFile[]; totalBytes: number }> {
+  const files: AgentProjectArchiveFile[] = [];
+  let totalBytes = 0;
+  const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
+    input.signal?.throwIfAborted();
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('项目交付包中发现符号链接或非普通目录，已停止打包。');
+    const entries = await readdir(directory, { withFileTypes: true });
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      input.signal?.throwIfAborted();
+      if (entry.isSymbolicLink()) throw new Error('项目交付包中发现符号链接，已停止打包以避免读取项目外文件。');
+      if (SKIPPED_ARCHIVE_DIRECTORIES.has(entry.name.toLowerCase())) continue;
+      const target = path.join(directory, entry.name);
+      const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      if (filesystemPathProblem(target, input.scope) || filesystemApprovalReason(target, input.scope)) continue;
+      const current = await lstat(target);
+      if (current.isDirectory()) {
+        await visit(target, relative);
+        continue;
+      }
+      if (!current.isFile()) continue;
+      if (files.length >= ARCHIVE_MAX_ENTRIES) throw new Error(`项目文件超过 ${ARCHIVE_MAX_ENTRIES} 个，暂时无法创建完整 ZIP。`);
+      if (current.size < 0 || current.size > ARCHIVE_MAX_BYTES || totalBytes + current.size > ARCHIVE_MAX_BYTES) {
+        throw new Error(`项目文件总大小超过 ${Math.round(ARCHIVE_MAX_BYTES / 1024 / 1024)} MB，暂时无法创建 ZIP。`);
+      }
+      const resolved = await realpath(target);
+      if (!isPathInside(resolved, input.target)) throw new Error('项目文件解析后越出本轮项目目录，已停止打包。');
+      const handle = await open(target, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+      try {
+        const opened = await handle.stat();
+        if (!opened.isFile() || opened.size !== current.size || opened.size > ARCHIVE_MAX_BYTES) {
+          throw new Error('项目文件在打包期间发生变化，已停止打包。');
+        }
+        const data = await handle.readFile();
+        if (data.length !== opened.size) throw new Error('项目文件未能完整读取，已停止打包。');
+        totalBytes += data.length;
+        files.push({ path: relative.replace(/\\/gu, '/'), data: new Uint8Array(data) });
+      } finally {
+        await handle.close();
+      }
+    }
+  };
+  await visit(input.target, '');
+  if (!files.length) throw new Error('项目目录中没有可安全打包的文件。');
+  return { files, totalBytes };
+}
 function validateTreeFiles(files: Array<{ path: string; content: string }>) {
   if (!files.length || files.length > AGENT_PROJECT_TREE_MAX_FILES) {
     throw new Error(`完整项目目录树需要 1 到 ${AGENT_PROJECT_TREE_MAX_FILES} 个文件。`);
@@ -307,7 +361,7 @@ function validateTreeFiles(files: Array<{ path: string; content: string }>) {
   for (const file of files) {
     const relative = relativePath(file.path);
     const segments = relative.split(path.sep);
-    if (segments.slice(0, -1).some((segment) => SKIPPED_DIRECTORIES.has(segment.toLowerCase()))) {
+    if (segments.slice(0, -1).some((segment) => SKIPPED_PROJECT_DIRECTORIES.has(segment.toLowerCase()))) {
       throw new Error('项目目录树不能写入依赖缓存、构建产物或版本控制目录。');
     }
     if (file.content.includes('\0')) throw new Error(`文本文件 ${displayRelative(relative)} 不能包含 NUL 字符。`);
@@ -334,7 +388,7 @@ async function createProjectTree(input: {
   signal?: AbortSignal;
 }) {
   const tree = validateTreeFiles(input.files);
-  if (displayRelative(input.relative).split('/').some((segment) => SKIPPED_DIRECTORIES.has(segment.toLowerCase()))) {
+  if (displayRelative(input.relative).split('/').some((segment) => SKIPPED_PROJECT_DIRECTORIES.has(segment.toLowerCase()))) {
     throw new Error('项目目录树不能创建在依赖缓存、构建产物或版本控制目录中。');
   }
   for (const file of tree.files) {
@@ -470,6 +524,25 @@ export function createAgentProjectFilesystemPort(options: AgentProjectFilesystem
           path: 'path' in input.request && typeof input.request.path === 'string' ? input.request.path : undefined,
           errorCode: 'PROJECT_FILESYSTEM_OPERATION_FAILED',
         });
+      }
+    },
+    async collectArtifactFiles(input) {
+      try {
+        input.signal?.throwIfAborted();
+        const roots = options.listAuthorizedRoots();
+        const directory = await validateProjectRoot(input.directory, roots);
+        const scope = scopeFor(directory, roots, options.listAuthorizedWriteRoots(), options.dataDir);
+        const { relative, target } = withinProject(directory, input.path);
+        await checkedTarget(target, scope);
+        const collected = await collectProjectArchiveFiles({ target, scope, signal: input.signal });
+        return { ok: true, path: relative.replace(/\\/gu, '/'), ...collected };
+      } catch (error) {
+        if (input.signal?.aborted) throw error;
+        return {
+          ok: false,
+          path: typeof input.path === 'string' ? input.path.replace(/\\/gu, '/').slice(0, 1_024) : undefined,
+          error: error instanceof Error ? error.message : '无法读取项目交付文件。',
+        };
       }
     },
   };

@@ -18,6 +18,7 @@ const feedback = {
   cancelled: '已取消选稿或保存，没有生成新文件。',
   busy: '已有 PS2AE 窗口或任务在运行，请切换到 Photoshop 查看。',
   unavailable: '未检测到可调用的 Photoshop。已自动查找常见安装位置；若是便携版或注册信息损坏，请先启动一次 Photoshop，或下载下方脚本手动运行。',
+  starting: '已找到并启动 Photoshop，但它仍在初始化自动化连接。请保持 Photoshop 打开；连接成功后本次整理会继续。',
   invalid: '无法读取设计稿，请确认文件完整，或改在 Photoshop 中选稿。',
   failed: '没有收到 Photoshop 完成报告，请检查 Photoshop 和保存文件夹后再重试。',
   blocked: '当前工具策略禁止此操作。',
@@ -26,7 +27,14 @@ const feedback = {
 function summarize(outputs: Ps2AeOutput[]): Ps2AeReply {
   const optimized = outputs.filter(row => row.status === 'optimized').length;
   const saved = outputs.filter(row => row.status !== 'failed').length;
-  if (!saved) return { status: 'failed', message: '没有可确认的成品，请查看下方原因。', outputs };
+  if (!saved) {
+    const hasUnverifiedPath = outputs.some(row => row.status === 'failed' && row.path);
+    return {
+      status: 'failed',
+      message: hasUnverifiedPath ? 'Photoshop 已返回成品路径，但当前无法核实文件；请查看路径后重试核对。' : '没有可确认的成品，请查看下方原因。',
+      outputs,
+    };
+  }
   if (optimized < outputs.length) {
     const breakdown = [
       ['optimized', '已整理'], ['cleanup', '仅安全清理'], ['backup', '仅备份'], ['failed', '未完成'],

@@ -14,6 +14,7 @@ export type LocalDeviceRequest =
   | { kind: 'package'; packageQuery: string; action: 'install' | 'download'; destination?: LocalDownloadDestination };
 
 export type LocalDeviceBinding = { origin: string; owner: string };
+export type LocalPackageManager = 'winget' | 'apt' | 'homebrew';
 export type LocalPackageApproval = { packageId: string; version: string; binding: LocalDeviceBinding; displayName?: string };
 export type LocalPackageState = { installed: string | null; available: string | null };
 export const LOCAL_PACKAGE_DOWNLOAD_MAX_FILES = 128;
@@ -31,6 +32,8 @@ export type LocalInstallerReceipt = { path: string; size: number; sha256: string
 export type LocalInstallerDownloader = (packageId: string, version: string, directory: string, signal: AbortSignal) => Promise<LocalInstallerReceipt>;
 
 export type LocalDevicePort = {
+  /** Identifies the host-native package adapter used by package operations. */
+  packageManager?: LocalPackageManager;
   disk(drive: string | undefined, signal: AbortSignal): Promise<{ root: string; available: number; free: number; total: number }>;
   applications(signal: AbortSignal): Promise<string[]>;
   system(): { cpu: string; threads: number; os: string; uptime: number; memory: number; freeMemory: number };

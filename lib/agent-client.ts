@@ -108,6 +108,7 @@ export function agentGeneratedChatFiles(files: unknown, createId: () => string):
       ...(content !== undefined ? { content, encoding: file.encoding === 'base64' ? 'base64' : 'utf8' } : {}),
       ...(artifactId ? { artifactId } : {}),
       ...(downloadUrl ? { downloadUrl } : {}),
+      ...(file.streamDownload === true ? { streamDownload: true } : {}),
       ...(file.projectSaved === true ? { projectSaved: true, projectFileName: typeof file.projectFileName === 'string' ? file.projectFileName : name } : {}),
       ...(typeof file.projectSaveError === 'string' ? { projectSaveError: file.projectSaveError } : {}),
     }];

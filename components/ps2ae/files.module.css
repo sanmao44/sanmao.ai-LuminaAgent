@@ -71,6 +71,34 @@
   overflow-wrap: anywhere;
   scrollbar-color: var(--modern-line-strong) transparent;
 }
+.inlineResult {
+  max-height: none;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.download { white-space: nowrap; }
+.chatTask {
+  min-width: 0;
+  max-width: 680px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--modern-accent-ink) 18%, var(--modern-line));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--modern-accent-soft) 42%, var(--modern-panel));
+  color: var(--modern-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.taskHeading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.taskHeading strong { color: var(--modern-accent-ink); font-size: 14px; }
+.taskInputs { margin-top: 6px; font-size: 12px; }
+.taskInputs summary { width: fit-content; color: var(--modern-accent-ink); cursor: pointer; }
+.taskInputs ul { margin: 4px 0 0; padding-left: 20px; }
+.taskInputs li { padding-left: 2px; }
+.taskProgress { margin: 8px 0 0; color: var(--modern-secondary); }
 .result strong { color: var(--modern-ink); font-size: 14px; }
 .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .row:last-child { flex-wrap: wrap; margin-top: 6px; }

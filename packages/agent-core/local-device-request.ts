@@ -22,7 +22,8 @@ export const validLocalPackageDisplayName = (name: unknown): name is string => t
 export function matchesInstalledPackage(id: string, displayName: string) {
   return packages.find(([packageId]) => packageId === id)?.some(alias => compact(alias) === compact(displayName)) ?? false;
 }
-export const validPackageVersion = (version: unknown): version is string => typeof version === 'string' && /^\d[\w.+-]{0,63}$/u.test(version);
+export const validPackageVersion = (version: unknown): version is string => typeof version === 'string' && version.length <= 64
+  && /^(?:\d+:)?\d[\w.+~-]{0,62}$/u.test(version);
 
 const compact = (value: string) => value.toLowerCase().replace(/[ \t]/gu, '');
 function stripConversationalLead(value: string) {

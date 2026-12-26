@@ -5,6 +5,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { ClipboardEvent as ReactClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { AgentApprovalOutcome } from "@/components/AgentApprovalCard";
 import AgentMessageExecution from "@/components/AgentMessageExecution";
+import CanvasAgentDockFileDownload from "@/components/canvas/CanvasAgentDockFileDownload";
 import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
 import type { ChatFile } from "@/lib/client-history";
 import { readAgentChatFile } from "@/lib/agent/attachment-client";
@@ -39,6 +40,7 @@ import { isAgentVerificationGap } from "@/packages/contracts/agent-plan";
 import AgentProgressSummary from "@/components/AgentProgressSummary";
 import { parseHyperframesRequest } from "@/packages/agent-core/hyperframes-request";
 import { mergeCommandSteps, readCommandSteps } from "@/lib/agent/command-step-history";
+import { readCanvasAgentDockFiles } from "@/lib/canvas/agent-dock-files";
 import type { AgentExecutionStep } from "@/packages/contracts/agent-execution-step";
 import { isAgentReasoningEffort, reasoningEffortForModel, type AgentReasoningEffort, type AgentReasoningOptions } from "@/packages/contracts/agent-reasoning";
 import { readAgentReviewReceipts, type AgentParallelReviewOptions, type AgentParallelReviewResult } from "@/packages/contracts/agent-parallel-review";
@@ -435,19 +437,7 @@ function chipIdUnderPoint(container: HTMLElement | null, draggedId: string, clie
 
 /* 文件产物只保留元数据与取件地址：本地会话存不下二进制，刷新后按 id 重新取。 */
 function readStoredFiles(value: unknown): AgentGeneratedFile[] {
-  if (!Array.isArray(value)) return [];
-  return (value as AgentGeneratedFile[])
-    .filter((file) => Boolean(file) && typeof file === "object" && String(file.name || "").trim())
-    .map((file) => ({
-      name: String(file.name || "").trim(),
-      mimeType: String(file.mimeType || "application/octet-stream"),
-      size: Number.isFinite(Number(file.size)) && Number(file.size) > 0 ? Math.round(Number(file.size)) : 0,
-      ...(typeof file.content === "string" ? { content: file.content } : {}),
-      ...(file.encoding === "base64" ? { encoding: "base64" as const } : {}),
-      ...(String(file.artifactId || "").trim() ? { artifactId: String(file.artifactId).trim() } : {}),
-      ...(String(file.downloadUrl || "").trim() ? { downloadUrl: String(file.downloadUrl).trim() } : {}),
-    }))
-    .slice(0, 8);
+  return readCanvasAgentDockFiles(value);
 }
 
 function readStoredUserFiles(value: unknown): ChatFile[] {
@@ -3024,16 +3014,11 @@ export default function CanvasAgentDock({
                           预览
                         </button>
                       ) : null}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void downloadCanvasAgentDockFile(file).catch((error) =>
-                            notify(error instanceof Error ? error.message : "文件下载失败", "error"),
-                          )
-                        }
-                      >
-                        下载
-                      </button>
+                      <CanvasAgentDockFileDownload file={file} onDownload={(target) => {
+                        void downloadCanvasAgentDockFile(target).catch((error) =>
+                          notify(error instanceof Error ? error.message : "文件下载失败", "error"),
+                        );
+                      }} />
                     </div>
                   </article>
                 ))}

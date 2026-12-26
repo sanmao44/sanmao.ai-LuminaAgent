@@ -8,6 +8,7 @@
   [switch]$FreeRelay = $false,
   [switch]$ForceBuild = $false,
   [switch]$SkipBuild = $false,
+  [switch]$BuildOnly = $false,
   [string]$OperationToken = '',
   [string]$RuntimeOperationId = ''
 )
@@ -120,6 +121,7 @@ function Write-SanmaoRuntimeProgress([int]$Percent, [string]$Message) {
     if ($null -ne $payload.progressPercent) { $currentPercent = [int]$payload.progressPercent }
     $payload.progressPercent = [Math]::Max($currentPercent, [Math]::Max(0, [Math]::Min(99, $Percent)))
     $payload.progressMessage = $Message
+    if ($Percent -ge 93) { $payload.state = 'starting' }
     $payload.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
     $temporary = "$runtimeRestartStatusPath.$RuntimeOperationId.$PID.tmp"
     $json = $payload | ConvertTo-Json -Depth 10
@@ -531,6 +533,7 @@ try {
   if ($NonInteractive.IsPresent) { $switchList += '-NonInteractive' }
   if ($ForceBuild.IsPresent) { $switchList += '-ForceBuild' }
   if ($SkipBuild.IsPresent) { $switchList += '-SkipBuild' }
+  if ($BuildOnly.IsPresent) { $switchList += '-BuildOnly' }
   if ($ForceRestart.IsPresent) { $switchList += '-ForceRestart' }
   $switchText = if ($switchList.Count -gt 0) { $switchList -join ' ' } else { '(none)' }
   if ($parentProcess) {
@@ -1147,7 +1150,7 @@ if (-not $acquired) {
 }
 
 
-$existing = Find-ExistingServer
+$existing = if ($BuildOnly.IsPresent) { $null } else { Find-ExistingServer }
 if ($existing) {
   $existingPort = [int]$existing.Port
   $modeMismatch = $existing.NetworkMode -ne $networkMode
@@ -1196,7 +1199,7 @@ if ($networkMode -eq 'lan') { Ensure-SanmaoLanPassword }
 # Clean stale project-owned Next services before dependency install and again
 # before choosing a port. This reclaims hung/legacy/relative-path servers that
 # used to make the port range look occupied.
-if (-not (Clear-SanmaoOwnedServers -Ports @($legacyPortRange + $portRange))) {
+if (-not $BuildOnly.IsPresent -and -not (Clear-SanmaoOwnedServers -Ports @($legacyPortRange + $portRange))) {
   Write-SanmaoLauncherLog '部分旧服务端口未能释放；固定端口仍会严格检查，不能自动切换到其他端口。' 'WARN'
 }
 
@@ -1301,6 +1304,10 @@ if ($SkipBuild.IsPresent) {
   $depsFingerprint = Get-SanmaoDependencyFingerprint
   $dependenciesReady = ($installedNext -eq $requiredNext) -and $nextCmdExists -and $typescriptExists -and $nodeTypesExists -and $reactTypesExists -and $reactDomTypesExists -and $ffmpegExists -and $mxcSdkExists
   $dependenciesChanged = (-not $depsFingerprint) -or ($installedDepsFingerprint -ne $depsFingerprint)
+  if ($BuildOnly.IsPresent -and ((-not $dependenciesReady) -or $dependenciesChanged)) {
+    Write-Error '重启构建检测到依赖需要安装或修复；请使用正式更新流程后再重启。'
+    exit 1
+  }
   if ((-not $dependenciesReady) -or $dependenciesChanged) {
     if ($dependenciesReady) {
       Write-Host '依赖清单有变化，正在增量同步依赖（保留已安装文件，优先使用本地缓存）。' -ForegroundColor Yellow
@@ -1377,6 +1384,54 @@ if ($SkipBuild.IsPresent) {
   }
 }
 
+if ($BuildOnly.IsPresent) {
+  if ($RuntimeOperationId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+    Write-Error '重启构建操作编号无效。'
+    exit 1
+  }
+  $safeRuntimeOperationId = $RuntimeOperationId -replace '[^0-9A-Za-z_-]', '_'
+  $restartBuildDistDirectory = '.next-runtime-restart-' + $safeRuntimeOperationId
+  $restartBuildDirectory = Join-Path $root $restartBuildDistDirectory
+  $restartBuildLogPath = Join-Path (Join-Path $dataDir 'runtime-restart') ('build-' + $safeRuntimeOperationId + '.log')
+  $restartBuildScript = Join-Path $root 'scripts\runtime-restart-build.mjs'
+  if (-not (Test-Path -LiteralPath $restartBuildScript -PathType Leaf)) {
+    Write-Error '找不到重启构建进程脚本。'
+    exit 1
+  }
+  $buildLockDeadline = (Get-Date).AddMinutes(30)
+  while (-not (Remove-SanmaoStaleNextBuildLock)) {
+    Write-SanmaoRuntimeProgress -Percent 55 -Message '检测到另一个网页构建仍在运行，正在等待它完成。'
+    if ((Get-Date) -ge $buildLockDeadline) {
+      Write-Error '等待另一个网页构建超过 30 分钟，请关闭其他构建窗口后重试。'
+      exit 1
+    }
+    Start-Sleep -Seconds 2
+  }
+  Write-SanmaoRuntimeProgress -Percent 55 -Message '依赖检查完成，正在准备构建新版本。'
+  $env:SANMAO_RESTART_STATUS_PATH = $runtimeRestartStatusPath
+  $env:SANMAO_RESTART_OPERATION_ID = $RuntimeOperationId
+  $env:SANMAO_RESTART_BUILD_LOG_PATH = $restartBuildLogPath
+  $env:SANMAO_RESTART_BUILD_DIST_DIR = $restartBuildDistDirectory
+  $buildExitCode = 1
+  try {
+    $nodePath = (Get-Command node.exe -ErrorAction Stop).Source
+    & $nodePath $restartBuildScript
+    $buildExitCode = $LASTEXITCODE
+  } catch {
+    Write-SanmaoLauncherLog ('启动重启构建进程失败：' + $_.Exception.Message) 'ERROR'
+  } finally {
+    Remove-Item Env:SANMAO_RESTART_STATUS_PATH, Env:SANMAO_RESTART_OPERATION_ID, Env:SANMAO_RESTART_BUILD_LOG_PATH, Env:SANMAO_RESTART_BUILD_DIST_DIR -ErrorAction SilentlyContinue
+  }
+  if ($buildExitCode -ne 0) {
+    Write-Error '新版本构建失败；旧服务仍在运行。'
+    exit 1
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $restartBuildDirectory 'BUILD_ID') -PathType Leaf)) {
+    Write-Error '网页构建完成但构建产物不完整。'
+    exit 1
+  }
+  exit 0
+}
 # 3. Build production bundle（智能构建：代码没变就跳过，固定使用 webpack）
 Write-SanmaoRuntimeProgress -Percent 46 -Message '依赖检查完成，正在检查网页构建产物。'
 Write-Step '检查构建产物是否最新'

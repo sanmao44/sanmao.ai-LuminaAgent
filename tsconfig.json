@@ -49,7 +49,11 @@
     ".next-banana3-recovery-20261220-01/types/**/*.ts",
     ".next-banana3-recovery-20261220-01/dev/types/**/*.ts",
     ".next-codex-reference-20261220-01a291aa/types/**/*.ts",
-    ".next-codex-reference-20261220-01a291aa/dev/types/**/*.ts"
+    ".next-codex-reference-20261220-01a291aa/dev/types/**/*.ts",
+    ".next-codex-ps2ae-qa-20261226/types/**/*.ts",
+    ".next-codex-ps2ae-qa-20261226/dev/types/**/*.ts",
+    ".next-runtime-restart-91e81d86-13b9-4cda-aba5-a39ed3781ea7/types/**/*.ts",
+    ".next-runtime-restart-91e81d86-13b9-4cda-aba5-a39ed3781ea7/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

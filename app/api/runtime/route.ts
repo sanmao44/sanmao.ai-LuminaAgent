@@ -226,7 +226,7 @@ export async function POST(request: Request) {
   }
 
   const startedAt = new Date().toISOString();
-  await writeRestartStatus({ operationId, state: 'starting', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt, updatedAt: startedAt, progressPercent: 0, progressMessage: '已创建启动任务，正在等待启动进程接手。', activeRequests: drain.activeRequests });
+  await writeRestartStatus({ operationId, state: switchingNetworkMode ? 'starting' : 'building', ...(targetMode ? { targetMode } : {}), version: runtimeStatus.version, startedAt, updatedAt: startedAt, progressPercent: 0, progressMessage: switchingNetworkMode ? '已创建切换任务，正在等待启动进程接手。' : '正在准备构建新版本，当前服务仍可使用。', activeRequests: drain.activeRequests });
   try {
     const helper = await spawnRuntimeHelper(switchingNetworkMode ? 'switch-network-mode' : 'restart', operationId, token, requestPort(request), targetMode, lanPassword);
     const handoff = await waitForRuntimeHelperClaim(helper, token, operationId);

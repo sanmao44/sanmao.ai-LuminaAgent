@@ -70,6 +70,8 @@ import AgentPlanProposalMessage from '@/components/AgentPlanProposalMessage';
 import AgentPlanModeMenuItem from '@/components/AgentPlanModeMenuItem';
 import Ps2AeMenuItem from '@/components/ps2ae/Ps2AeMenuItem';
 import { usePs2AeFiles } from '@/components/ps2ae/Ps2AeFiles';
+import Ps2AeTaskMessage from '@/components/ps2ae/Ps2AeTaskMessage';
+import { updatePs2AeTaskMessage } from '@/lib/ps2ae/chat-task';
 import { PHOTOSHOP_ACCEPT, isPhotoshopFile } from '@/packages/contracts/photoshop';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
@@ -2133,7 +2135,7 @@ export default function Page() {
         setAgentRefs((old)=>old.filter((ref)=>!ids.has(ref.id)));
         setAgentSkillId('');
         setAgentInput('');
-    });
+    }, recordPs2AeTask, false);
     const agentSkillMenuFromSlashRef = useRef(false);
     const chatAutoFollowRef = useRef(false);
     const chatScrollAfterCommitRef = useRef(false);
@@ -2149,6 +2151,7 @@ export default function Page() {
     const chatMemoryRef = useRef(new Map());
     const busyChatIdsRef = useRef(new Set());
     const pendingChatMessagesRef = useRef(new Map());
+    const ps2AeTaskSessionsRef = useRef(new Map());
     const agentRequestsRef = useRef(new Map());
     const queuedTurnsBySessionRef = useRef(new Map());
     const queuedDrainRef = useRef(new Set());
@@ -2156,6 +2159,37 @@ export default function Page() {
     const queuedGuidanceSubmissionRef = useRef(createAgentGuidanceSubmissionTracker());
     const queuedAgentSenderRef = useRef<typeof sendAgent | null>(null);
     const chatSaveQueuesRef = useRef(new Map());
+    function recordPs2AeTask(task, proposedSessionId) {
+        let sessionId = ps2AeTaskSessionsRef.current.get(task.taskId);
+        const firstUpdate = !sessionId;
+        if (!sessionId) {
+            sessionId = proposedSessionId || uid('chat');
+            ps2AeTaskSessionsRef.current.set(task.taskId, sessionId);
+        }
+        const storedSession = chatSessions.find((session)=>session.id === sessionId);
+        const current = pendingChatMessagesRef.current.get(sessionId)
+            || (activeChatIdRef.current === sessionId ? messages : storedSession?.messages)
+            || [];
+        const userMessage = firstUpdate ? {
+            id: uid('msg'),
+            role: 'user',
+            content: '整理 Photoshop 图层（本机任务）',
+            createdAt: task.startedAt,
+        } : undefined;
+        const updated = updatePs2AeTaskMessage(current, task, userMessage);
+        pendingChatMessagesRef.current.set(sessionId, updated);
+        if (firstUpdate && !storedSession && !proposedSessionId) {
+            activeChatIdRef.current = sessionId;
+            setActiveChatId(sessionId);
+            setMessages(updated);
+            setSection('agent');
+            requestChatScrollAfterCommit();
+        } else if (activeChatIdRef.current === sessionId) {
+            setMessages(updated);
+        }
+        void persistAgentSession(sessionId, updated).catch(()=>notify('PS2AE 结果已显示，但对话记录保存失败；请稍后检查。'));
+        return sessionId;
+    }
     useEffect(()=>{
         if (!messageReferencePreview) return;
         const onKeyDown = (event)=>{
@@ -3636,6 +3670,18 @@ export default function Page() {
         }
         notify(`已保存到项目：${result.fileName}`);
         return result.fileName;
+    }
+    async function openAgentFileLocation(file: ChatFile) {
+        if (!file.streamDownload || !file.downloadUrl) throw new Error('这个交付物没有可定位的本机文件。');
+        let target = '';
+        try { target = new URL(file.downloadUrl, window.location.origin).searchParams.get('path') || ''; } catch { /* handled below */ }
+        if (!target) throw new Error('交付文件位置已失效，请重新执行任务。');
+        const res = await fetch('/api/agent/download/location', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: target }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '打开文件位置失败');
+        notify(`已打开${data.name || file.name}所在位置`);
     }
     function openChatFilePreview(file) {
         if (!isPreviewableChatFile(file)) return;
@@ -9601,7 +9647,7 @@ export default function Page() {
                                                                 }),
                                                                 (!waitingAssistantRunStatus || waitingAssistantRunStatus.runId !== message.assistantRun?.runId) && showAgentImageLoadingCard(message) ? /*#__PURE__*/ _jsx(AgentImageLoadingCard, {
                                                                     activity: message.activity
-                                                                }) : message.role === 'assistant' && !message.pending ? message.agentError ? /*#__PURE__*/ _jsx(AgentMessageError, {
+                                                                }) : message.role === 'assistant' && !message.pending ? message.ps2AeTask ? null : message.agentError ? /*#__PURE__*/ _jsx(AgentMessageError, {
                                                                     message: message.content,
                                                                     retrying: Boolean(message.retrying),
                                                                     commandFailed: Boolean(message.commandSteps?.length),
@@ -9648,9 +9694,13 @@ export default function Page() {
                                                                      onSubmitGuidance: submitActiveAssistantGuidance,
                                                                      onConfirmed: ()=>setAgentInteractionModePreference('work')
                                                                  }, String(planRequestForMessage(message)?.runId || '') + ':' + String(planRequestForMessage(message)?.request?.questionId || '')),
+                                                                 message.ps2AeTask && /*#__PURE__*/ _jsx(Ps2AeTaskMessage, {
+                                                                     task: message.ps2AeTask
+                                                                 }),
                                                                  message.files?.length ? /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                                      files: message.files,
                                                                      Icon,
+                                                                     onOpenLocation: message.role === 'assistant' ? (file)=>openAgentFileLocation(file).catch((error)=>notify(error instanceof Error ? error.message : '打开文件位置失败')) : undefined,
                                                                      onDownload: (file)=>{
                                                                          void downloadChatFile(file).catch(()=>notify('文件下载失败'));
                                                                      },
@@ -9663,7 +9713,7 @@ export default function Page() {
                                                                      fileTypeLabel: (file)=>isAgentAudioAttachment(file) ? '音频 ' : chatFileTypeLabel(file),
                                                                      formatSize: formatFileSize
                                                                  }) : null,
-                                                                  !message.pending && !agentMessageSelectionActive && /*#__PURE__*/ _jsx(AgentMessageTools, {
+                                                                  !message.pending && !message.ps2AeTask && !agentMessageSelectionActive && /*#__PURE__*/ _jsx(AgentMessageTools, {
                                                                     role: message.role,
                                                                     retrying: Boolean(message.retrying),
                                                                     retryLabel: message.agentRunStatus?.mcpJobAvailable ? '查询原任务' : message.retrying ? '重新生成中…' : message.images?.length ? '重新生成图片' : '重新生成文本',
@@ -9827,7 +9877,6 @@ export default function Page() {
                                                     onCancel: resetMessageSelection,
                                                     onDeleteSelected: ()=>void deleteSelectedAgentMessages()
                                                 }),
-                                                ps2AeFiles.receipt,
                                                 ps2AeFiles.shortcut,
                                                 agentRefs.length > 0 && /*#__PURE__*/ _jsx(CreativeReferenceStrip, {
                                                     refs: agentRefs,
@@ -9999,6 +10048,26 @@ export default function Page() {
                                                     showExecutionPlan: false,
                                                     onAction: (action) => void controlActiveAssistantRun(action)
                                                 }),
+                                                !waitingAssistantRunStatus && (activeAgentBusy || activeAssistantRunStatus || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsxs("div", {
+                                                    className: `composer-state-group${activeAssistantRunStatus && ['running', 'pausing', 'paused', 'cancelling'].includes(activeAssistantRunStatus.state) ? ' composer-state-group-active' : ''}`,
+                                                    children: [
+                                                        (activeAgentBusy || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsx(AgentOrbStatus, {
+                                                            phase: agentOrbStatus.phase,
+                                                            title: agentOrbStatus.title,
+                                                            detail: agentOrbStatus.detail
+                                                        }),
+                                                        activeAssistantRunStatus && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
+                                                            status: activeAssistantRunStatus,
+                                                            busy: activeAgentBusy,
+                                                            showLifecycleControls: false,
+                                                            showExecutionPlan: false,
+                                                            wideTerminal: true,
+                                                            composerCompact: true,
+                                                            onStop: () => void stopAgent(),
+                                                            onAction: (action) => void controlActiveAssistantRun(action)
+                                                        })
+                                                    ]
+                                                }),
                                                 /*#__PURE__*/ _jsxs("div", {
                                                     className: "composer-footer",
                                                     children: [
@@ -10153,24 +10222,6 @@ export default function Page() {
                                                                     onCancelOneTake: ()=>setOneTakeDurationOpen(false),
                                                                     onUndoPrompt: undoAgentPromptOptimization,
                                                                     onOptimizePrompt: ()=>void optimizeAgentPrompt()
-                                                                })
-                                                            ]
-                                                        }),
-                                                        !waitingAssistantRunStatus && (activeAgentBusy || activeAssistantRunStatus || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsxs("div", {
-                                                            className: "composer-state-group",
-                                                            children: [
-                                                                (activeAgentBusy || agentOrbStatus.phase === 'error') && /*#__PURE__*/ _jsx(AgentOrbStatus, {
-                                                                    phase: agentOrbStatus.phase,
-                                                                    title: agentOrbStatus.title,
-                                                                    detail: agentOrbStatus.detail
-                                                                }),
-                                                                activeAssistantRunStatus && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
-                                                                    status: activeAssistantRunStatus,
-                                                                    busy: activeAgentBusy,
-                                                                    showLifecycleControls: false,
-                                                                    showExecutionPlan: false,
-                                                                    onStop: () => void stopAgent(),
-                                                                    onAction: (action) => void controlActiveAssistantRun(action)
                                                                 })
                                                             ]
                                                         }),

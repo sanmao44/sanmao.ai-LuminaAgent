@@ -6,7 +6,7 @@ import { ARTIFACT_MIME_TYPES, type ArtifactGeneration } from './types';
 import { buildSpreadsheet, resolveSpreadsheetFileName, type SpreadsheetInput } from './excel';
 import { buildPresentation, resolvePresentationFileName, type PresentationInput } from './powerpoint';
 import { buildWordDocument, resolveDocumentFileName, type DocumentInput } from './word';
-import { buildZipArchive, resolveArchiveFileName, type ArchiveEntryInput } from './archive';
+import { buildZipArchive, resolveArchiveFileName, type ArchiveEntryInput, type BuildZipArchiveOptions } from './archive';
 import { exportOfficeArtifactToPdf } from './office-pdf';
 import type { ArtifactGenerateOptions, ArtifactImageInput } from './images';
 
@@ -14,7 +14,7 @@ export type * from './types';
 export type { DocumentInput, DocumentSectionInput, DocumentTableInput } from './word';
 export type { SpreadsheetInput, SpreadsheetSheetInput, SpreadsheetColumnInput, SpreadsheetColumnTotal, SpreadsheetColumnHighlight } from './excel';
 export type { PresentationInput, PresentationSlideInput, PresentationChartInput } from './powerpoint';
-export type { ArchiveEntryInput } from './archive';
+export type { ArchiveEntryInput, BuildZipArchiveOptions } from './archive';
 export type { ArtifactImageInput, ArtifactImage, ArtifactGenerateOptions } from './images';
 export { artifactStore, createArtifactStore, readArtifactBytes } from './storage';
 export { buildZipArchive, resolveArchiveFileName } from './archive';
@@ -46,8 +46,9 @@ export async function generatePresentationArtifact(input: PresentationInput, sto
 export async function generateArchiveArtifact(
   input: { filename?: unknown; entries: readonly ArchiveEntryInput[] },
   store: ArtifactStore = artifactStore,
+  options: BuildZipArchiveOptions = {},
 ) {
-  return persist(store, 'archive', resolveArchiveFileName(input.filename), buildZipArchive(input.entries));
+  return persist(store, 'archive', resolveArchiveFileName(input.filename), buildZipArchive(input.entries, options));
 }
 
 /** 按 id 收集要打包的文件内容；模型无法指定任意磁盘路径。 */

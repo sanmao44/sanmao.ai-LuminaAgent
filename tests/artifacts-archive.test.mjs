@@ -39,6 +39,22 @@ test('能把多个 artifact 打成可解压的 zip，中文文件名保留', asy
   });
 });
 
+test('项目交付 ZIP 会保留嵌套目录和最终文件内容，并拒绝目录穿越', () => {
+  const result = artifacts.buildZipArchive([
+    { name: 'tiny-tool/package.json', data: new TextEncoder().encode('{"start":"node src/main.js"}') },
+    { name: 'tiny-tool/src/main.js', data: new TextEncoder().encode('console.log("ready")') },
+  ], { preservePaths: true });
+  const entries = artifacts.readArchiveEntries(result.buffer);
+  assert.deepEqual(Object.keys(entries).sort(), ['tiny-tool/package.json', 'tiny-tool/src/main.js']);
+  assert.equal(artifacts.readArchiveText(result.buffer, 'tiny-tool/src/main.js'), 'console.log("ready")');
+  assert.throws(() => artifacts.buildZipArchive([
+    { name: 'tiny-tool/../outside.txt', data: new Uint8Array([1]) },
+  ], { preservePaths: true }), /上级目录/u);
+  assert.throws(() => artifacts.buildZipArchive([
+    { name: 'C:/outside.txt', data: new Uint8Array([1]) },
+  ], { preservePaths: true }), /相对路径/u);
+});
+
 test('zip-slip 与重名条目会被清洗去重', async () => {
   const result = artifacts.buildZipArchive([
     { name: '../evil.txt', data: new Uint8Array([1, 2, 3]) },

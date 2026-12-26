@@ -4,6 +4,17 @@ import { createTsRequire } from './ts-require.mjs';
 
 const client = createTsRequire(process.cwd())('./lib/agent-client');
 
+test('normalizes streamed local downloads into persistent chat deliverables', () => {
+  const files = client.agentGeneratedChatFiles([{
+    name: 'bilibili-setup.exe', mimeType: 'application/octet-stream', size: 2048,
+    downloadUrl: '/api/agent/download?path=opaque', streamDownload: true,
+  }], () => 'generated-file-1');
+  assert.deepEqual(files, [{
+    id: 'generated-file-1', name: 'bilibili-setup.exe', mimeType: 'application/octet-stream', size: 2048,
+    downloadUrl: '/api/agent/download?path=opaque', streamDownload: true,
+  }]);
+});
+
 async function withFetch(handler, callback) {
   const original = globalThis.fetch;
   globalThis.fetch = handler;

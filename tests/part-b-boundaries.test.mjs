@@ -652,7 +652,7 @@ test('MCP follow-up preserves completed tool receipts before a later call is def
     ] }),
     shouldContinue: () => false,
     setDeferredCalls: (calls) => { deferred = calls; },
-    onExecutedResults: (results) => { persisted.push(...results); },
+    onExecutedResults: (_calls, results) => { persisted.push(...results); },
   });
 
   assert.deepEqual(persisted, [completed]);

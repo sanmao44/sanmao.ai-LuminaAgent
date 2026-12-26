@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import WorkspaceIcon from '@/components/WorkspaceIcon';
-import { PS2AE, PS2AE_ASSETS, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import { PS2AE, PS2AE_ASSETS, type Ps2AeConversationTask, type Ps2AeReply } from '@/packages/contracts/ps2ae';
 import { PHOTOSHOP_ACCEPT, isPhotoshopFile } from '@/packages/contracts/photoshop';
 import { isPs2AeInvocation } from '@/packages/agent-core/ps2ae-request';
 import type { ChatFile } from '@/lib/client-history';
@@ -59,7 +59,9 @@ const noDraft: readonly ChatFile[] = [];
 
 /** File handles and receipts are ephemeral. Nothing here is serialized into a chat or model request. */
 export function usePs2AeFiles(scope: string | null, draft: string, skillId?: string, attachments = noDraft,
-  onDelivered?: (used: ChatFile[]) => void) {
+  onDelivered?: (used: ChatFile[]) => void,
+  onTaskChange?: (task: Ps2AeConversationTask, scope: string | null) => string | null | void,
+  showComposerReceipt = true) {
   const invoked = isPs2AeInvocation(draft, skillId);
   const sources = useMemo(createDesignSources, [scope]);
   const originals = useMemo(() => sources.resolve(attachments), [sources, attachments]);
@@ -92,13 +94,30 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
     if (sending.current) return;
     const controller = new AbortController();
     sending.current = controller;
-    setPending(files.length ? `正在准备 ${files.length} 份设计稿。请切换到 Photoshop 选择保存文件夹，完成前请保留此页面。`
-      : '请切换到 Photoshop 选稿。默认保存在原稿旁，完成前请保留此页面。');
+    let taskScope = scope;
+    const taskId = crypto.randomUUID();
+    const startedAt = Date.now();
+    const inputFiles = files.map(file => file.name);
+    const report = (task: Ps2AeConversationTask) => {
+      const resolvedScope = onTaskChange?.(task, taskScope);
+      if (resolvedScope !== undefined) taskScope = resolvedScope;
+    };
+    report({ taskId, status: 'running', inputFiles, startedAt, updatedAt: startedAt });
+    setPending(files.length ? `正在准备 ${files.length} 份设计稿。请在 Photoshop 选择保存文件夹，可切换对话查看其他任务。`
+      : '请在 Photoshop 选稿。默认保存在原稿旁，可切换对话查看其他任务。');
     setSelection(undefined);
     try {
       const reply = await sendDesigns(files, controller.signal);
       if (controller.signal.aborted) return;
       const receipt = { scope, reply };
+      report({
+        taskId,
+        status: reply.status === 'completed' ? 'completed' : reply.status === 'partial' ? 'partial' : 'failed',
+        inputFiles,
+        startedAt,
+        updatedAt: Date.now(),
+        reply,
+      });
       if (reply.outputs?.some(row => row.status !== 'failed')) setLastSaved(receipt);
       setResult(receipt);
       // Never clear a different conversation, a new draft, or text typed alongside the command.
@@ -110,7 +129,11 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
         if (used && (bare || used.length)) onDelivered(used);
       }
     } catch {
-      if (!controller.signal.aborted) setResult({ scope, reply: { status: 'failed', message: '未收到本机回执，请检查 Photoshop 和保存文件夹后再重试。' } });
+      if (!controller.signal.aborted) {
+        const reply: Ps2AeReply = { status: 'failed', message: '未收到本机回执，请检查 Photoshop 和保存文件夹后再重试。' };
+        report({ taskId, status: 'failed', inputFiles, startedAt, updatedAt: Date.now(), reply });
+        setResult({ scope, reply });
+      }
     } finally { sending.current = null; setPending(''); }
   }
 
@@ -124,9 +147,9 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
     dialog: selection && selection.scope === scope && <DesignDialog files={selection.files} busy={!!pending}
       missing={summaryCount > originals.length} recall={recall} submit={submit}
       change={files => setSelection(files ? { scope, files } : undefined)} />,
-    receipt: pending ? <div role="status" className={styles.result}>{pending}</div>
+    receipt: !showComposerReceipt ? null : pending ? <div role="status" className={styles.result}>{pending}</div>
       : visible ? <Ps2AeResult reply={visible} dismiss={() => setResult(undefined)} /> : null,
-    shortcut: invoked && !pending && !visible && <button type="button" className={styles.shortcut} onClick={open}>
+    shortcut: invoked && !pending && (!visible || !showComposerReceipt) && <button type="button" className={styles.shortcut} onClick={open}>
       <WorkspaceIcon name="folder" size={15} />{originals.length ? `整理已附的 ${originals.length} 份设计稿` : '选择 PSD / PSB 或使用当前 PS 文档'}
     </button>,
   };

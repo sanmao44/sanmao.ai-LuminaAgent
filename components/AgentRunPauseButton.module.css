@@ -133,6 +133,37 @@
   line-height: 1.4;
 }
 
+.composerStatusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.composerStatusRow > .activeStatus {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.composerStatusRow > .controls {
+  flex: 0 0 auto;
+}
+
+.composerStopButton {
+  min-height: 30px;
+  padding: 0 9px;
+  border-color: color-mix(in srgb, var(--danger, #d15b5b) 30%, transparent);
+  background: color-mix(in srgb, var(--danger, #d15b5b) 6%, transparent);
+  color: color-mix(in srgb, var(--danger, #d15b5b) 82%, var(--text));
+  font-size: 11px;
+}
+
+.composerStopButton:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--danger, #d15b5b) 48%, transparent);
+  background: color-mix(in srgb, var(--danger, #d15b5b) 12%, transparent);
+}
+
 .activeStatusLabel {
   flex: 0 0 auto;
   color: var(--text);
@@ -176,6 +207,12 @@
   background: color-mix(in srgb, var(--surface) 84%, transparent);
   font-size: 11px;
   line-height: 1.4;
+}
+
+.wideTerminal {
+  width: 100%;
+  max-width: none;
+  align-items: center;
 }
 
 .terminal strong {
