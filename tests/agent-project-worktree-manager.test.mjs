@@ -64,7 +64,7 @@ test('worktree manager lists clean worktrees and requires an explicit confirmati
     return { ok: true, json: async () => ({ ok: true, worktrees: [cleanWorktree], truncated: false }) };
   };
   try {
-    const props = { directory: 'C:/projects/demo', open: true, onPrepareAction: (...args) => prepared.push(args) };
+    const props = { directory: 'C:/projects/demo', open: true, canRequestActions: true, onPrepareAction: (...args) => prepared.push(args) };
     render(props);
     const effect = effects[0];
     assert.equal(typeof effect, 'function');
@@ -94,7 +94,7 @@ test('dirty worktrees offer inspection and never show a cleanup confirmation but
   const prepared = [];
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, worktrees: [dirty], truncated: false }) });
   try {
-    const props = { directory: 'C:/projects/demo', open: true, onPrepareAction: (...args) => prepared.push(args) };
+    const props = { directory: 'C:/projects/demo', open: true, canRequestActions: true, onPrepareAction: (...args) => prepared.push(args) };
     render(props);
     effects[0]();
     await settle();
@@ -110,8 +110,24 @@ test('dirty worktrees offer inspection and never show a cleanup confirmation but
   }
 });
 
+test('read-only project worktree manager cannot prepare inspect or cleanup requests', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, worktrees: [cleanWorktree], truncated: false }) });
+  try {
+    const props = { directory: 'C:/projects/demo', open: true, canRequestActions: false };
+    render(props);
+    effects[0]();
+    await settle();
+    const tree = render(props);
+    assert.equal(findElements(tree, (element) => element.type === 'button' && element.props?.children === '清理…').length, 0);
+    assert.equal(findElements(tree, (element) => element.props?.children === '当前项目为只读；Agent worktree 操作不可用。').length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('closed worktree manager does not fetch project state', () => {
-  const tree = render({ directory: 'C:/projects/demo', open: false });
+  const tree = render({ directory: 'C:/projects/demo', open: false, canRequestActions: false });
   assert.equal(tree, null);
   effects[0]();
 });

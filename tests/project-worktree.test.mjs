@@ -168,6 +168,28 @@ test('cleanup removes only a clean exact managed worktree and retains its branch
   assert.deepEqual(listed.worktrees, []);
 });
 
+test('cleanup refuses ignored worktree files so normal Git removal cannot erase them', async (t) => {
+  const { project, port, terminal } = await createProject(t);
+  writeFileSync(path.join(project, '.gitignore'), 'ignored-local/\n', 'utf8');
+  git(project, 'add', '--', '.gitignore');
+  git(project, 'commit', '-m', 'ignore local worktree files');
+  const created = await runRequest(port, 'create', 'ignored-cleanup-run', project);
+  assert.equal(created.ok, true, created.message);
+  const ignoredDirectory = path.join(project, created.worktreePath, 'ignored-local');
+  mkdirSync(ignoredDirectory);
+  const protectedFile = path.join(ignoredDirectory, 'local.txt');
+  writeFileSync(protectedFile, 'keep this file\n', 'utf8');
+
+  const listed = await createProjectWorktreeManagementPort({ terminal }).list({ directory: project });
+  const cleanup = await runRequest(port, 'cleanup', 'cleanup-request-run', project, created.worktreeKey);
+
+  assert.equal(listed.worktrees.find((item) => item.key === created.worktreeKey)?.clean, false);
+  assert.equal(cleanup.ok, false);
+  assert.equal(cleanup.errorCode, 'PROJECT_WORKTREE_DIRTY');
+  assert.equal(readFileSync(protectedFile, 'utf8'), 'keep this file\n');
+  assert.equal(existsSync(path.join(project, created.worktreePath)), true);
+});
+
 test('cleanup refuses dirty worktrees and invalid keys without deleting project content', async (t) => {
   const { project, port } = await createProject(t);
   const created = await runRequest(port, 'create', 'dirty-cleanup-run', project);

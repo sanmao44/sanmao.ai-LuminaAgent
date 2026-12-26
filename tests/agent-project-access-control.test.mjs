@@ -31,8 +31,8 @@ function SelectMenu({ ariaLabel, triggerLabel, className }) {
   return createElement('button', { type: 'button', 'aria-label': ariaLabel, className }, triggerLabel);
 }
 
-function WorktreeManager(props) {
-  return createElement('section', { 'data-worktree-manager': true, ...props });
+function WorktreeManager({ directory, open }) {
+  return createElement('section', { 'data-worktree-manager': true, directory, open });
 }
 
 const load = createTsRequire(process.cwd(), {

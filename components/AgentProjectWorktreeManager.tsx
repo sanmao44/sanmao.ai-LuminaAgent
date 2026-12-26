@@ -9,10 +9,12 @@ type WorktreeAction = 'inspect' | 'cleanup';
 export default function AgentProjectWorktreeManager({
   directory,
   open,
+  canRequestActions,
   onPrepareAction,
 }: {
   directory: string;
   open: boolean;
+  canRequestActions: boolean;
   onPrepareAction?: (action: WorktreeAction, worktreeKey: string) => void;
 }) {
   const [worktrees, setWorktrees] = useState<AgentProjectWorktreeListResult['worktrees']>([]);
@@ -33,7 +35,11 @@ export default function AgentProjectWorktreeManager({
       signal: controller.signal,
     }).then(async (response) => {
       const body = await response.json().catch(() => null) as AgentProjectWorktreeListResult | { message?: string; error?: string } | null;
-      if (!response.ok || !body || !('worktrees' in body) || body.ok !== true) {
+      if (!response.ok || !body || !('worktrees' in body) || body.ok !== true
+        || !Array.isArray(body.worktrees) || typeof body.truncated !== 'boolean'
+        || body.worktrees.some((item) => !item || typeof item.key !== 'string' || !/^[a-f\d]{24}$/u.test(item.key)
+          || typeof item.worktreePath !== 'string' || typeof item.branch !== 'string'
+          || typeof item.clean !== 'boolean' || !Number.isInteger(item.changedCount) || item.changedCount < 0)) {
         const message = body && 'message' in body ? body.message : body && 'error' in body ? body.error : undefined;
         throw new Error(message || '隔离 worktree 列表读取失败。');
       }
@@ -72,9 +78,9 @@ export default function AgentProjectWorktreeManager({
           <small>{worktree.clean ? '干净，可安全回收' : `有 ${worktree.changedCount || '未核实'} 项未提交变更，已保留`}</small>
         </div>
         <div className={styles.actions}>
-          {!worktree.clean && onPrepareAction && <button type="button" className={styles.secondary}
+          {!worktree.clean && canRequestActions && onPrepareAction && <button type="button" className={styles.secondary}
             onClick={() => onPrepareAction('inspect', worktree.key)}>让 Agent 检查</button>}
-          {worktree.clean && onPrepareAction && <button type="button" className={styles.danger}
+          {worktree.clean && canRequestActions && onPrepareAction && <button type="button" className={styles.danger}
             onClick={() => setPendingCleanup(worktree.key)}>清理…</button>}
         </div>
         {pendingCleanup === worktree.key && <div className={styles.confirm}>
@@ -87,6 +93,7 @@ export default function AgentProjectWorktreeManager({
       </li>)}
     </ul>}
     {truncated && <p className={styles.note}>仅显示前 50 个隔离区，请清理后刷新。</p>}
+    {!canRequestActions && <p className={styles.note}>当前项目为只读；Agent worktree 操作不可用。</p>}
     <p className={styles.note}>有未提交内容的隔离区不会出现在回收确认中；请先检查、应用或恢复。</p>
   </section>;
 }

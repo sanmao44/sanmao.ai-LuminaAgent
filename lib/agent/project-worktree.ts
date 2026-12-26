@@ -1,6 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
-import type { Dirent } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { AgentProjectTerminalPort, AgentProjectTerminalResult } from '@/packages/contracts/project-terminal';
@@ -198,14 +197,24 @@ export function createProjectWorktreeManagementPort(input: {
         return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录解析到授权项目之外；列表未返回。');
       }
 
-      let entries: Dirent[];
-      try { entries = readdirSync(worktreeRoot, { withFileTypes: true }); }
-      catch { return managementFailure('PROJECT_WORKTREE_LIST_FAILED', '无法读取隔离 worktree 目录；项目文件未修改。'); }
-      const candidates = entries.flatMap((entry) => {
-        const match = /^run-([a-f\d]{24})$/iu.exec(entry.name);
-        return match && entry.isDirectory() && !entry.isSymbolicLink() ? [{ name: entry.name, key: match[1]!.toLowerCase() }] : [];
-      }).sort((left, right) => left.key.localeCompare(right.key));
       const limit = 50;
+      const scanLimit = 5_000;
+      const candidates: Array<{ name: string; key: string }> = [];
+      let scanned = 0;
+      let exhausted = false;
+      try {
+        const handle = opendirSync(worktreeRoot);
+        try {
+          while (scanned < scanLimit && candidates.length <= limit) {
+            const entry = handle.readSync();
+            if (!entry) { exhausted = true; break; }
+            scanned += 1;
+            const match = /^run-([a-f\d]{24})$/iu.exec(entry.name);
+            if (match && entry.isDirectory() && !entry.isSymbolicLink()) candidates.push({ name: entry.name, key: match[1]!.toLowerCase() });
+          }
+        } finally { handle.closeSync(); }
+      } catch { return managementFailure('PROJECT_WORKTREE_LIST_FAILED', '无法读取隔离 worktree 目录；项目文件未修改。'); }
+      candidates.sort((left, right) => left.key.localeCompare(right.key));
       const worktrees: AgentProjectWorktreeListResult['worktrees'] = [];
       for (const candidate of candidates.slice(0, limit)) {
         const worktreePath = path.join(WORKTREE_RELATIVE_ROOT, candidate.name);
@@ -227,7 +236,7 @@ export function createProjectWorktreeManagementPort(input: {
         if (!runSucceeded(root) || !runSucceeded(branch)
           || normalizedPath(root.stdout.trim(), platform) !== normalizedPath(absoluteWorktree, platform)
           || branch.stdout.trim() !== expectedBranch) continue;
-        const status = await run(gitAtWorktree('status --porcelain=v1 --untracked-files=all'));
+        const status = await run(gitAtWorktree('status --porcelain=v1 --untracked-files=all --ignored=matching'));
         const changes = status.stdout.split(/\r?\n/u).filter(Boolean).length;
         worktrees.push({
           key: candidate.key,
@@ -237,7 +246,7 @@ export function createProjectWorktreeManagementPort(input: {
           changedCount: status.outputTruncated ? Math.max(1, changes) : changes,
         });
       }
-      return { ok: true, worktrees, truncated: candidates.length > limit };
+      return { ok: true, worktrees: worktrees.slice(0, limit), truncated: candidates.length > limit || (!exhausted && scanned >= scanLimit) };
     },
   };
 }
@@ -353,7 +362,7 @@ export function createProjectWorktreePort(input: {
       }
 
       const status = await run(request.action === 'cleanup'
-        ? gitAtWorktree('status --porcelain=v1 --untracked-files=all')
+        ? gitAtWorktree('status --porcelain=v1 --untracked-files=all --ignored=matching')
         : gitAtWorktree('status --short --branch --untracked-files=all'));
       if (!runSucceeded(status)) return terminalFailure(request.action, status);
       if (request.action === 'inspect') {

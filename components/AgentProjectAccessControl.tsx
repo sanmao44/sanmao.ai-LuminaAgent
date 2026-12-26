@@ -87,6 +87,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
     setWorking(true);
     try {
       await action();
+      setWorktreeManagerOpen(false);
       if (panelRef.current) panelRef.current.open = false;
     }
     catch (error) {
@@ -182,6 +183,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
         {projectAvailable && <AgentProjectWorktreeManager
           directory={directory!}
           open={worktreeManagerOpen}
+          canRequestActions={projectWriteEnabled && Boolean(onPrepareWorktreeAction)}
           onPrepareAction={(action, worktreeKey) => {
             setWorktreeManagerOpen(false);
             if (panelRef.current) panelRef.current.open = false;
