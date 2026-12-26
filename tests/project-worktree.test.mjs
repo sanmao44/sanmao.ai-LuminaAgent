@@ -10,6 +10,7 @@ import { createTsRequire } from './ts-require.mjs';
 const load = createTsRequire(process.cwd());
 const { createProjectWorktreeManagementPort, createProjectWorktreePort } = load('./lib/agent/project-worktree');
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
+const { executeProjectWorktreeCapability } = load('./packages/tool-runtime/project-worktree-capability');
 
 function native(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -183,4 +184,25 @@ test('cleanup refuses dirty worktrees and invalid keys without deleting project 
   assert.equal(invalid.errorCode, 'INVALID_WORKTREE_KEY');
   assert.equal(existsSync(file), true);
   assert.equal(git(project, 'worktree', 'list', '--porcelain').split(/\r?\nworktree /u).length, 2);
+});
+
+test('worktree capability requires an explicit well-formed key for cleanup and forwards only the confirmed target', async () => {
+  const calls = [];
+  const base = {
+    call: { id: 'tool-call' },
+    signal: new AbortController().signal,
+    directory: 'C:/projects/demo',
+    runId: 'cleanup-request-run',
+    port: { execute: async (request) => { calls.push(request); return { ok: true, action: request.action, message: 'cleaned' }; } },
+  };
+  const missing = await executeProjectWorktreeCapability({ ...base, args: { action: 'cleanup' } });
+  const malformed = await executeProjectWorktreeCapability({ ...base, args: { action: 'cleanup', worktreeKey: '../outside' } });
+  const validKey = 'b'.repeat(24);
+  const valid = await executeProjectWorktreeCapability({ ...base, args: { action: 'cleanup', worktreeKey: validKey } });
+
+  assert.equal(missing.result.errorCode, 'INVALID_WORKTREE_KEY');
+  assert.equal(malformed.result.errorCode, 'INVALID_WORKTREE_KEY');
+  assert.equal(valid.result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].worktreeKey, validKey);
 });
