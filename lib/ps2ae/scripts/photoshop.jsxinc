@@ -1,0 +1,967 @@
+// Photoshop-only adapter. All writes are made to owned, unsaved duplicates.
+var PSAE = (function () {
+    var s = stringIDToTypeID, NO = DialogModes.NO;
+    function fail(message) { throw Error(message); }
+    function describe(e) { return String(e.message || e).replace(/[\r\n]+/g, ' ') + (e.line ? ' (行 ' + e.line + ')' : ''); }
+    function bool(d, key) { return d.hasKey(s(key)) && d.getBoolean(s(key)); }
+    function integer(d, key, fallback) { return d.hasKey(s(key)) ? d.getInteger(s(key)) : fallback; }
+    function target(type) {
+        var r = new ActionReference();
+        r.putEnumerated(s(type), s('ordinal'), s('targetEnum'));
+        return r;
+    }
+    function byId(id) { var r = new ActionReference(); r.putIdentifier(s('layer'), id); return r; }
+    function action(name, ref) {
+        var d = new ActionDescriptor();
+        if (ref) d.putReference(s('null'), ref);
+        executeAction(s(name), d, NO);
+    }
+    function select(id, add) {
+        var d = new ActionDescriptor();
+        d.putReference(s('null'), byId(id));
+        if (add) d.putEnumerated(s('selectionModifier'), s('selectionModifierType'), s('addToSelection'));
+        d.putBoolean(s('makeVisible'), false);
+        executeAction(s('select'), d, NO);
+        return app.activeDocument.activeLayer;
+    }
+    function selectMany(ids) { for (var i = 0; i < ids.length; i++) select(ids[i], i > 0); }
+    function layerGroup() {
+        var d = new ActionDescriptor(), r = new ActionReference();
+        r.putClass(s('layerSection'));
+        d.putReference(s('null'), r);
+        d.putReference(s('from'), target('layer'));
+        executeAction(s('make'), d, NO);
+        return app.activeDocument.activeLayer;
+    }
+    function rect(d) {
+        var r = [], keys = ['left', 'top', 'right', 'bottom'];
+        for (var i = 0; i < 4; i++) r.push(d.getUnitDoubleValue(s(keys[i])));
+        return r;
+    }
+    function enabledFX(d) {
+        if (!bool(d, 'layerFXVisible') || !d.hasKey(s('layerEffects'))) return false;
+        var fx = d.getObjectValue(s('layerEffects'));
+        for (var i = 0; i < fx.count; i++) {
+            var k = fx.getKey(i), t = fx.getType(k);
+            if (t == DescValueType.OBJECTTYPE && bool(fx.getObjectValue(k), 'enabled')) return true;
+            if (t == DescValueType.LISTTYPE) {
+                var entries = fx.getList(k);
+                for (var j = 0; j < entries.count; j++) {
+                    if (entries.getType(j) == DescValueType.OBJECTTYPE && bool(entries.getObjectValue(j), 'enabled')) return true;
+                }
+            }
+        }
+        return false;
+    }
+    function enabledFilters(d, obj) {
+        // The smart filter stack survives deleting its white filter mask.
+        if (!obj.hasKey(s('filterFX')) || obj.getType(s('filterFX')) != DescValueType.LISTTYPE) return false;
+        if (d.hasKey(s('smartObjectMore'))) {
+            var more = d.getObjectValue(s('smartObjectMore'));
+            if (more.hasKey(s('filterFX')) && more.getType(s('filterFX')) == DescValueType.OBJECTTYPE) {
+                var master = more.getObjectValue(s('filterFX'));
+                if (master.hasKey(s('enabled')) && !bool(master, 'enabled')) return false;
+            }
+        }
+        var entries = obj.getList(s('filterFX'));
+        for (var i = 0; i < entries.count; i++)
+            if (entries.getType(i) == DescValueType.OBJECTTYPE && bool(entries.getObjectValue(i), 'enabled')) return true;
+        return false;
+    }
+    function locks(d) {
+        if (!d.hasKey(s('layerLocking'))) return null;
+        var x = d.getObjectValue(s('layerLocking'));
+        for (var i = 0; i < x.count; i++) if (x.getBoolean(x.getKey(i))) return x;
+        return null;
+    }
+    function node(d, isFolder) {
+        // Unlike the DOM Layer.visible, the AM flag is the layer's OWN eye,
+        // not the combined visibility of its ancestors and itself.
+        var n = {id: d.getInteger(s('layerID')), name: d.getString(s('name')),
+            kind: d.getInteger(s('layerKind')), visible: bool(d, 'visible'), clip: bool(d, 'group'),
+            mode: typeIDToStringID(d.getEnumerationValue(s('mode'))), lock: locks(d),
+            opacity: integer(d, 'opacity', 255), fill: integer(d, 'fillOpacity', 255),
+            fx: enabledFX(d), mask: bool(d, 'hasUserMask') || bool(d, 'hasVectorMask') || bool(d, 'hasFilterMask'),
+            bounds: rect(d.getObjectValue(s('bounds')))};
+        if (isFolder) n.children = [];
+        if (n.kind === 3 && d.hasKey(s('textKey')) && d.getType(s('textKey')) == DescValueType.OBJECTTYPE) {
+            var text = d.getObjectValue(s('textKey'));
+            if (text.hasKey(s('textKey')) && text.getType(s('textKey')) == DescValueType.STRINGTYPE)
+                n.preview = PSAEPlan.shortText(text.getString(s('textKey')));
+        }
+        if (d.hasKey(s('smartObject'))) {
+            var obj = d.getObjectValue(s('smartObject'));
+            n.linked = bool(obj, 'linked');
+            n.filters = enabledFilters(d, obj);
+        }
+        if (bool(d, 'artboardEnabled')) {
+            var ab = d.getObjectValue(s('artboard'));
+            n.board = true;
+            n.rect = rect(ab.getObjectValue(s('artboardRect')));
+            n.background = integer(ab, 'artboardBackgroundType', 3);
+        }
+        return n;
+    }
+    function scan() {
+        var info = executeActionGet(target('document'));
+        var bottom = bool(info, 'hasBackgroundLayer') ? 0 : 1;
+        var root = [], stack = [root];
+        for (var i = info.getInteger(s('numberOfLayers')); i >= bottom; i--) {
+            var ref = new ActionReference(); ref.putIndex(s('layer'), i);
+            var d = executeActionGet(ref), section = typeIDToStringID(d.getEnumerationValue(s('layerSection')));
+            if (section === 'layerSectionEnd') { stack.pop(); continue; }
+            var n = node(d, section === 'layerSectionStart');
+            stack[stack.length - 1].push(n);
+            if (n.children) stack.push(n.children);
+        }
+        if (stack.length !== 1) fail('无法读取完整图层树，未输出文件。');
+        return root;
+    }
+    function scopes(doc) { return PSAEPlan.scopes(scan(), doc.width.as('px'), doc.height.as('px')); }
+    function visit(nodes, callback) {
+        for (var i = 0; i < nodes.length; i++) {
+            callback(nodes[i]);
+            if (nodes[i].children) visit(nodes[i].children, callback);
+        }
+    }
+    function setLock(id, desc) {
+        select(id);
+        var p = new ActionDescriptor(); p.putReference(s('null'), target('layer'));
+        var empty = new ActionDescriptor(); empty.putBoolean(s('protectNone'), true);
+        p.putObject(s('layerLocking'), s('layerLocking'), desc || empty);
+        executeAction(s('applyLocking'), p, NO);
+    }
+    function setEye(n, on) {
+        if (bool(executeActionGet(byId(n.id)), 'visible') !== on) select(n.id).visible = on;
+    }
+    function solo(boards, id) {
+        if (!id) return;
+        for (var i = 0; i < boards.length; i++) setEye(boards[i], boards[i].id === id);
+    }
+    // A closed alternate can be completely obscured by a loose foreground.
+    // Resolve the current IDs at each pass (the foreground may just have been
+    // optimized). Keep the backdrop below the page for blend/alpha checks.
+    function hideForeground(page, hidden) {
+        var siblings = select(page.id).parent.layers;
+        for (var i = 0; i < siblings.length; i++) {
+            var id = siblings[i].id;
+            if (id === page.id) break;
+            if (bool(executeActionGet(byId(id)), 'visible')) {
+                hidden.push({id: id});
+                select(id).visible = false;
+            }
+        }
+    }
+    function eachView(pages, fn) {
+        var i, j;
+        for (i = 0; i < pages.length; i++) {
+            var page = pages[i], hidden = [];
+            solo(pages, page.id);
+            try {
+                if (page.page && !page.visible) hideForeground(page, hidden);
+                fn(page);
+                if (page.pages.length) eachView(page.pages, fn);
+            } finally {
+                for (j = 0; j < hidden.length; j++) setEye(hidden[j], true);
+            }
+        }
+        for (i = 0; i < pages.length; i++) if (pages[i].id) setEye(pages[i], pages[i].visible);
+    }
+    function close(doc) { doc.close(SaveOptions.DONOTSAVECHANGES); }
+    function copy(doc) {
+        app.activeDocument = doc;
+        return doc.duplicate('PS2AE ' + new Date().getTime(), false);
+    }
+    function pixels(doc, file) {
+        var opt = new PNGSaveOptions(); opt.interlaced = false; opt.compression = 1;
+        if (doc.mode == DocumentMode.RGB && doc.bitsPerChannel != BitsPerChannelType.THIRTYTWO) {
+            doc.saveAs(file, opt, true, Extension.LOWERCASE);
+            return;
+        }
+        // PNG cannot carry CMYK, Lab or HDR. Render only the temporary proof;
+        // never flatten the layered deliverable for comparison.
+        var proof = doc.duplicate('PS2AE proof ' + new Date().getTime(), true);
+        try {
+            if (proof.mode == DocumentMode.BITMAP) proof.changeMode(ChangeMode.GRAYSCALE);
+            if (proof.mode != DocumentMode.RGB) proof.changeMode(ChangeMode.RGB);
+            if (proof.bitsPerChannel == BitsPerChannelType.THIRTYTWO) proof.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+            proof.saveAs(file, opt, true, Extension.LOWERCASE);
+        } finally { close(proof); app.activeDocument = doc; }
+    }
+    // Compare PNG image streams from the same Photoshop encoder. Ignore dates,
+    // XMP and other non-pixel metadata; keep dimensions, depth, RGB AND alpha.
+    function chunk(f) {
+        while (!f.eof) {
+            var h = f.read(8);
+            if (h.length !== 8) break;
+            var tag = h.substr(4, 4), length = 0;
+            for (var i = 0; i < 4; i++) length = length * 256 + h.charCodeAt(i);
+            if (tag === 'IHDR' || tag === 'IDAT' || tag === 'IEND') return {tag: tag, size: length};
+            if (!f.seek(length + 4, 1)) break;
+        }
+        fail('临时校验图不完整。');
+    }
+    function samePixels(one, two) {
+        var a = new File(one.fsName), b = new File(two.fsName);
+        a.encoding = b.encoding = 'BINARY';
+        try {
+            if (!a.open('r') || !b.open('r')) fail('临时校验图无法打开。');
+            a.seek(8); b.seek(8);
+            while (true) {
+                var x = chunk(a), y = chunk(b);
+                if (x.tag !== y.tag || x.size !== y.size) return false;
+                var left = x.size + 4;
+                while (left) {
+                    var len = Math.min(left, 65536), part = a.read(len);
+                    if (part.length !== len || part !== b.read(len)) return false;
+                    left -= len;
+                }
+                if (x.tag === 'IEND') return true;
+            }
+        } finally { a.close(); b.close(); }
+    }
+    function snapshot(state, file) {
+        app.activeDocument = state.doc;
+        pixels(state.doc, file);
+    }
+    // Photoshop's Difference blend gives the absolute channel deltas. Check
+    // transparent artwork against both mattes so an alpha change is not lost.
+    function matte(doc, black) {
+        app.activeDocument = doc;
+        if (black) {
+            var bottom = doc.layers[doc.layers.length - 1], bg = doc.artLayers.add();
+            var color = new SolidColor(); color.rgb.hexValue = '000000';
+            doc.selection.selectAll(); doc.selection.fill(color); doc.selection.deselect();
+            bg.move(bottom, ElementPlacement.PLACEAFTER);
+        }
+        doc.flatten();
+    }
+    function deviation(left, right, black) {
+        var a, b;
+        try {
+            a = app.open(left); b = app.open(right);
+            if (a.width.as('px') !== b.width.as('px') || a.height.as('px') !== b.height.as('px')) return null;
+            var transparent = !a.layers[0].isBackgroundLayer || !b.layers[0].isBackgroundLayer;
+            if (!a.layers[0].isBackgroundLayer) matte(a, black);
+            if (!b.layers[0].isBackgroundLayer) matte(b, black);
+            app.activeDocument = b;
+            var layer = b.activeLayer.duplicate(a, ElementPlacement.PLACEATBEGINNING);
+            app.activeDocument = a;
+            layer.blendMode = BlendMode.DIFFERENCE;
+            a.flatten();
+            var max = 0, total = 0;
+            for (var i = 0; i < 3; i++) {
+                var h = a.channels[i].histogram;
+                for (var j = 1; j < 256; j++) if (h[j]) {
+                    total += j * h[j]; max = Math.max(j, max);
+                }
+            }
+            return {peak: max, mean: total / (3 * a.width.as('px') * a.height.as('px')), alpha: transparent};
+        } finally { if (b) close(b); if (a) close(a); }
+    }
+    function matches(state, rect) {
+        snapshot(state, state.probe);
+        if (samePixels(state.reference, state.probe)) { state.delta = null; return true; }
+        try {
+            var delta = deviation(state.reference, state.probe, false);
+            if (!delta) return false;
+            if (delta.alpha) {
+                var black = deviation(state.reference, state.probe, true);
+                if (!black) return false;
+                delta.mean = Math.max(delta.mean, black.mean);
+                delta.peak = Math.max(delta.peak, black.peak);
+            }
+            // A small artboard must not borrow the error budget of the full
+            // pasteboard. Keep the global peak check, including outside spill.
+            if (rect) {
+                var area = (rect[2]-rect[0]) * (rect[3]-rect[1]);
+                var canvas = state.doc.width.as('px') * state.doc.height.as('px');
+                if (area > 0 && canvas > area) delta.mean *= canvas / area;
+            }
+            if (delta.mean > 1 || delta.peak > 40) return false;
+            state.delta = delta;
+            return true;
+        } finally { app.activeDocument = state.doc; }
+    }
+    function smart(name) {
+        action('newPlacedLayer');
+        var layer = app.activeDocument.activeLayer;
+        if (layer.kind != LayerKind.SMARTOBJECT) fail('智能对象创建失败：' + name);
+        layer.name = name;
+        return layer.id;
+    }
+    // Keep original editable content INSIDE the new embedded Smart Object.
+    // Only its rendered pixel layer is visible. No source PSB is opened/saved.
+    function bake(ids, name) {
+        selectMany(ids);
+        var originals = layerGroup();
+        originals.name = '可编辑源图层';
+        var raster = originals.duplicate().merge();
+        raster.name = '合并像素';
+        originals.visible = false;
+        selectMany([originals.id, raster.id]);
+        return smart(name);
+    }
+    function partName(n) {
+        if (/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(n.name)) return '图像 ' + n.id;
+        if (n.children && n.children.length === 1 && PSAEPlan.generic(n.name)) return n.children[0].name;
+        return n.name;
+    }
+    // Group opacity applies to the composite, not to each overlapping layer.
+    // Work inside the existing wrapper until every replacement has succeeded.
+    function splitFade(op) {
+        var n = op.base, plan = op.split, out = [], begin = 0;
+        for (var i = 0; i < plan.fadeEnds.length; i++) {
+            var end = plan.fadeEnds[i], unit = plan.parts[begin], id, text = true;
+            if (unit.op) {
+                var child = unit.op;
+                id = /^(text|keep|empty)$/.test(child.type) ? child.base.id : change(child)[0].id;
+                text = child.text;
+            } else {
+                var ids = [];
+                for (var k = begin; k < end; k++) {
+                    ids = ids.concat(plan.parts[k].ids);
+                    text = text && plan.parts[k].text;
+                }
+                var name = plan.fadeEnds.length === 1 ? partName(n) : partName(unit.base) + ' · 重叠部件 ' + (end-begin);
+                id = bake(ids, name);
+            }
+            var layer = node(executeActionGet(byId(id)), false);
+            if (layer.mode !== 'normal' || layer.clip) fail('半透明组内混合关系变化：' + n.name);
+            var part = {id:id, text:text, origin:unit.base, trail:unit.trail};
+            applyBlend(part, 'normal', Math.round(layer.opacity * n.opacity / 255), layer.fill);
+            out.push(part);
+            begin = end;
+        }
+        var folder = select(n.id);
+        if (folder.layers.length !== out.length) fail('半透明组件数量变化：' + n.name);
+        for (i = 0; i < out.length; i++) if (folder.layers[i].id !== out[i].id) fail('半透明组件顺序变化：' + n.name);
+        folder.opacity = 100;
+        if (!op.keepPanel) action('ungroupLayersEvent', target('layer'));
+        return out;
+    }
+    function splitShared(op, clusters) {
+        var n = op.base, plan = op.split, parts = [], i, j;
+        for (i = 0; i < plan.wrappers.length; i++) {
+            select(plan.wrappers[i]); action('ungroupLayersEvent', target('layer'));
+        }
+        // Confirm Photoshop kept the intended order and clipping relations
+        // after ungrouping. Never identify a component by its name or position.
+        var source = select(n.id), at = 0;
+        function checkStack(parent, offset, ids) {
+            for (var k = 0; k < ids.length; k++) {
+                if (parent.layers[offset+k].id !== ids[k] ||
+                    bool(executeActionGet(byId(ids[k])), 'group') !== (k < ids.length-1))
+                    fail('组内剪贴关系已变化：' + n.name);
+            }
+        }
+        for (i = 0; i < plan.parts.length; i++) {
+            var unit = plan.parts[i];
+            checkStack(source, at, unit.ids); at += unit.ids.length;
+        }
+        if (source.layers.length !== at) fail('组内部件数量已变化：' + n.name);
+        if (plan.fadeEnds) return splitFade(op);
+        // Duplicate the full group only ONCE. Move the units into copies of
+        // its empty masked shell instead of copying N children N times.
+        var shell = source.duplicate(source, ElementPlacement.PLACEBEFORE);
+        for (j = shell.layers.length-1; j >= 0; j--) shell.layers[j].remove();
+        var begin = 0;
+        while (begin < plan.parts.length) {
+            var end = clusters ? clusters[parts.length] : begin+1, text = true;
+            var part = shell.duplicate(source, ElementPlacement.PLACEBEFORE);
+            // Move from bottom to top, restoring each chain on its own base.
+            for (i = end-1; i >= begin; i--) {
+                unit = plan.parts[i]; text = text && unit.text;
+                for (j = unit.ids.length-1; j >= 0; j--) {
+                    var layer = select(unit.ids[j]);
+                    layer.move(part, ElementPlacement.INSIDE);
+                    var clipped = j < unit.ids.length-1;
+                    if (bool(executeActionGet(byId(unit.ids[j])), 'group') !== clipped) layer.grouped = clipped;
+                }
+            }
+            at = 0;
+            for (i = begin; i < end; i++) {
+                checkStack(part, at, plan.parts[i].ids); at += plan.parts[i].ids.length;
+            }
+            var first = plan.parts[begin], name = partName(first.base);
+            if (end > begin+1) name += ' · 重叠部件 ' + (end-begin);
+            var id = bake([part.id], name);
+            parts.push({id:id, text:text, origin:first.base, trail:first.trail});
+            begin = end;
+        }
+        if (source.layers.length) fail('蒙版内仍有未处理的图层：' + n.name);
+        shell.remove(); select(n.id).remove();
+        return parts;
+    }
+    // PS moves opacity inside newPlacedLayer. A merged masked layer also
+    // loses its blend against layers outside the SO. Apply these properties
+    // exactly once, to the OUTSIDE of an otherwise independent component.
+    function blend(id, mode, opacity, fill) {
+        var p = new ActionDescriptor(), data = new ActionDescriptor();
+        p.putReference(s('null'), byId(id));
+        data.putEnumerated(s('mode'), s('blendMode'), s(mode));
+        data.putUnitDouble(s('opacity'), s('percentUnit'), opacity * 100 / 255);
+        data.putUnitDouble(s('fillOpacity'), s('percentUnit'), fill * 100 / 255);
+        p.putObject(s('to'), s('layer'), data);
+        executeAction(s('set'), p, NO);
+    }
+    function checkBlend(n, expected) {
+        if (n.mode !== expected.mode || n.opacity !== expected.opacity || n.fill !== expected.fill || n.clip)
+            fail('无法还原混合属性：' + n.name);
+    }
+    function applyBlend(part, mode, opacity, fill) {
+        blend(part.id, mode, opacity, fill);
+        part.blend = {mode:mode, opacity:opacity, fill:fill};
+        checkBlend(node(executeActionGet(byId(part.id)), false), part.blend);
+    }
+    function change(op, alternative) {
+        var n = op.base, ids = [], i, id = n.id;
+        for (i = 0; i < op.stack.length; i++) ids.push(op.stack[i].id);
+        if (op.type === 'unwrap') { select(n.id); action('ungroupLayersEvent', target('layer')); return []; }
+        if (op.type === 'split' && !alternative) return splitShared(op);
+        // Keep the original opacity control on new SOs; weight their inner
+        // alpha by Fill. For editable type/existing SOs avoid an extra shell.
+        if (op.type === 'opacity') {
+            var direct = {id:id, text:op.text};
+            applyBlend(direct, n.mode, Math.round(n.opacity * n.fill / 255), 255);
+            return [direct];
+        }
+        var transfer = (op.outer || op.composite) && !alternative;
+        if (transfer) blend(n.id, 'normal', 255, op.foldFill && n.fill ? n.fill : 255);
+        if (op.type === 'smart' || alternative === 'wrap') {
+            selectMany(ids); id = smart(partName(n));
+        } else id = bake(ids, partName(n));
+        var part = {id:id, text:op.text};
+        if (transfer) applyBlend(part, n.mode, op.foldFill && !n.fill ? 0 : n.opacity, op.foldFill ? 255 : n.fill);
+        return [part];
+    }
+    function flatten(ops, ordered, work) {
+        for (var i = 0; i < ops.length; i++) {
+            var op = ops[i];
+            ordered.push(op);
+            op.out = [{id: op.base.id, text: op.text && !op.children}];
+            if (/^(unwrap|smart|bake|split|opacity)$/.test(op.type)) work.push(op);
+            if (op.children) flatten(op.children, ordered, work);
+        }
+    }
+    // Move ranges from the back towards the front. If only one title has an
+    // occluder, the remaining titles can still share a single top folder.
+    function addTextFolder(scope, ids, begin, end) {
+        var doc = app.activeDocument, parent = scope.id ? select(scope.id) : doc;
+        var top = parent.layers[0], folder;
+        if (scope.folder) folder = select(scope.folder);
+        else {
+            select(top.id);
+            folder = parent.layerSets.add();
+            folder.name = '文字';
+            if (parent.layers[0].id !== folder.id) folder.move(top, ElementPlacement.PLACEBEFORE);
+        }
+        for (var i = end - 1; i >= begin; i--) select(ids[i]).move(folder, ElementPlacement.INSIDE);
+        if (folder.layers.length !== end - begin + scope.textIds.length || parent.layers[0].id !== folder.id)
+            fail('文字组位置错误。');
+        for (var j = begin; j < end; j++) if (folder.layers[j - begin].id !== ids[j]) fail('文字顺序错误。');
+        return folder.id;
+    }
+    function trace(st, text) { if (st.trace) st.trace(text); }
+    // Try a batch on an isolated document. A failure is bisected so one
+    // unsupported effect never forces the rest of the page to stay unprocessed.
+    function attempt(st, fn) {
+        var prior = st.doc, trial = copy(prior), ok = false, delta = st.delta;
+        st.doc = trial;
+        try {
+            fn();
+            ok = matches(st, st.viewRect);
+            if (!ok) st.reason = '画面有变化';
+        } catch (e) {
+            if (e.number === 8007) throw e;
+            st.reason = describe(e);
+        } finally {
+            if (ok) { close(prior); app.activeDocument = trial; }
+            else { close(trial); st.doc = prior; st.delta = delta; app.activeDocument = prior; }
+        }
+        return ok;
+    }
+    // Split only failed ranges. A clipping stack is always one indivisible
+    // item, including when its hidden base has to be retained.
+    function ranges(st, items, apply, commit, keep, reverse) {
+        function retry(begin, end) {
+            if (end <= begin) return;
+            var result;
+            if (attempt(st, function () { result = apply(begin, end); })) {
+                commit(begin, end, result);
+            } else if (end - begin === 1) keep(items[begin]);
+            else {
+                trace(st, '拆批 ' + begin + '..' + end + '：' + st.reason);
+                var mid = Math.floor((begin + end) / 2);
+                if (reverse) { retry(mid, end); retry(begin, mid); }
+                else { retry(begin, mid); retry(mid, end); }
+            }
+        }
+        retry(0, items.length);
+    }
+    function cleanScope(st, scope, plan) {
+        var blocked = {};
+        function keep(batch, reason) {
+            for (var i = 0; i < batch.items.length; i++) scope.retained[batch.items[i].id] = true;
+            // A split/merge using the shortened plan would consume the wrong
+            // child if Photoshop couldn't remove a sibling in this group.
+            for (var j = 0; j < batch.parents.length; j++) blocked[batch.parents[j]] = true;
+            st.notes.push('保留「' + batch.items[0].name + '」及其依赖：' + reason);
+        }
+        for (var i = 0; i < plan.preserved.length; i++) keep(plan.preserved[i], '剪贴关系跨页或缺少基底');
+        ranges(st, plan.deletes, function (begin, end) {
+            if (!scope.id && plan.empty && !scope.blank) st.doc.artLayers.add().name = '空画布';
+            for (var j = begin; j < end; j++) {
+                var items = plan.deletes[j].items;
+                for (var k = 0; k < items.length; k++) action('delete', byId(items[k].id));
+            }
+        }, function (begin, end) {
+            scope.blank = true;
+            for (var j = begin; j < end; j++) st.removed += plan.deletes[j].count;
+        }, function (batch) { keep(batch, st.reason); });
+        return blocked;
+    }
+    // Work on the cleaned tree BEFORE baking clips and masked groups. Wrapping
+    // a linked object inside a new PSB does not embed the linked file.
+    function localLink(obj) {
+        if (bool(obj, 'linkMissing') || bool(obj, 'linkChanged') ||
+            !obj.hasKey(s('link')) || obj.getType(s('link')) != DescValueType.ALIASTYPE) return false;
+        var file = obj.getPath(s('link'));
+        return !/^[\\\/]{2}/.test(file.fsName) && file.exists;
+    }
+    function resolveLink(n, cached) {
+        var before = executeActionGet(byId(n.id)), obj = before.getObjectValue(s('smartObject'));
+        if (!bool(obj, 'linked')) return false; // PS may have embedded a shared instance.
+        select(n.id);
+        if (!cached && localLink(obj)) action('placedLayerConvertToEmbedded');
+        else {
+            // Never refresh a changed file. Preserve the PSD's last rendered
+            // content, leaving its external mask, clipping and style in place.
+            cached = true;
+            var p = new ActionDescriptor();
+            p.putReference(s('null'), target('layer'));
+            p.putEnumerated(s('what'), s('rasterizeItem'), s('placed'));
+            executeAction(s('rasterizeLayer'), p, NO);
+        }
+        var after = node(executeActionGet(byId(n.id)), false);
+        if (after.linked || after.kind !== (cached ? 1 : 5) || after.clip !== n.clip || after.visible !== n.visible ||
+            after.mode !== n.mode || after.opacity !== n.opacity || after.fill !== n.fill ||
+            after.bounds.join(',') !== n.bounds.join(',') || (!cached && after.filters !== n.filters))
+            fail('外链处理改变了部件属性：' + n.name);
+        return cached;
+    }
+    function prepareLinks(st, scope, ordered, blocked) {
+        var links = [], embedded = 0, op;
+        function collect(n) { if (n.linked) links.push({layer:n, owner:op}); }
+        for (var i = 0; i < ordered.length; i++) {
+            op = ordered[i];
+            if (!op.children && !blocked[op.base.id]) visit(op.stack, collect);
+        }
+        function commit(item, cached) {
+            if (cached) {
+                st.notes.push('【外链提示】' + scope.name + ' / ' + item.layer.name + '：外链缺失、已变化或无法安全嵌入，使用 PSD 缓存像素，不能还原外部源文件。');
+            } else {
+                embedded++;
+                // A plain linked layer is now already a real embedded SO.
+                var part = item.owner, split = part.split;
+                if (split && split.fadeEnds) for (var k = 0; k < split.parts.length; k++) {
+                    var child = split.parts[k];
+                    if (child.op && child.base.id === item.layer.id) { part = child.op; break; }
+                }
+                if (part.type === 'smart') {
+                    part.type = part.foldFill ? 'opacity' : 'keep';
+                    part.outer = false;
+                }
+            }
+        }
+        ranges(st, links, function (begin, end) {
+            var results = [];
+            for (var j = begin; j < end; j++) results.push(resolveLink(links[j].layer, false));
+            return results;
+        }, function (begin, end, results) {
+            for (var j = begin; j < end; j++) commit(links[j], results[j-begin]);
+        }, function (item) {
+            if (attempt(st, function () { resolveLink(item.layer, true); })) commit(item, true);
+            else {
+                // Do not bury an unresolved link in the hidden source of a PSB.
+                blocked[item.owner.base.id] = true;
+                st.notes.push('【外链提示】' + scope.name + ' / ' + item.layer.name + '：无法安全替换，保留原结构。' + st.reason);
+            }
+        });
+        if (embedded) st.notes.push('「' + scope.name + '」已嵌入 ' + embedded + ' 个链接智能对象。');
+    }
+    function processParts(st, scope, work) {
+        ranges(st, work, function (begin, end) {
+            var results = [];
+            for (var k = begin; k < end; k++) results.push(change(work[k]));
+            return results;
+        }, function (begin, end, results) {
+            for (var i = begin; i < end; i++) work[i].out = results[i - begin];
+        }, function (op) {
+            var name = op.base.name, alt;
+            if (op.outer && attempt(st, function () { alt = change(op, 'original'); })) {
+                op.out = alt;
+                st.notes.push('为保留外观，混合属性保存在智能对象内部：' + name);
+            } else if (op.split && op.split.clusters && attempt(st, function () { alt = splitShared(op, op.split.clusters); })) {
+                op.out = alt;
+                st.notes.push('共用蒙版的重叠部分保留在一起，其余分开，共 ' + alt.length + ' 个智能对象：' + name);
+            } else if (op.type === 'split' && attempt(st, function () { alt = change(op, 'bake'); })) {
+                op.out = alt;
+                st.notes.push((op.split.fadeEnds ? '半透明组' : '共用蒙版') + '不能无损拆开，已保存在一个可编辑智能对象中：' + name);
+            } else if (!op.composite && (op.type === 'bake' || op.type === 'split') && attempt(st, function () { alt = change(op, 'wrap'); })) {
+                op.out = alt;
+                st.notes.push('为保留外观，使用含原始效果的智能对象：' + name);
+            } else {
+                // Never detach a failed clipping stack or lift a masked group.
+                if (!op.children && (op.stack.length > 1 || op.base.children)) {
+                    op.out = [];
+                    for (var k = 0; k < op.stack.length; k++) scope.retained[op.stack[k].id] = true;
+                }
+                st.notes.push('保留原结构「' + name + '」：' + st.reason);
+            }
+        });
+    }
+    function processScope(st, scope) {
+        st.viewRect = scope.rect;
+        trace(st, '开始 ' + scope.name);
+        snapshot(st, st.reference);
+        st.delta = null;
+        var plan = PSAEPlan.build(scope), ordered = [], work = [], safe = [], texts = [], i, j;
+        var blocked = cleanScope(st, scope, plan);
+        if (st.cleanupOnly) return;
+        flatten(plan.ops, ordered, work);
+        prepareLinks(st, scope, ordered, blocked);
+        for (i = 0; i < work.length; i++) {
+            var op = work[i];
+            if (op.type === 'keep') continue;
+            if (!blocked[op.base.id]) safe.push(op);
+            else if (!op.children) {
+                op.out = [];
+                for (j = 0; j < op.stack.length; j++) scope.retained[op.stack[j].id] = true;
+            }
+        }
+        processParts(st, scope, safe);
+        for (i = 0; i < ordered.length; i++) {
+            for (j = 0; j < ordered[i].out.length; j++) {
+                var part = ordered[i].out[j];
+                if (part.blend) scope.blends[part.id] = part.blend;
+                if (part.text) texts.push(part.id);
+            }
+        }
+        scope.textIds = [];
+        ranges(st, texts, function (begin, end) {
+            return addTextFolder(scope, texts, begin, end);
+        }, function (begin, end, folder) {
+            scope.folder = folder;
+            scope.textIds = texts.slice(begin, end).concat(scope.textIds);
+        }, function (id) {
+            scope.retained[id] = true;
+            st.notes.push('「' + scope.name + '」文字保留原位：' + select(id).name + '（' + st.reason + '）');
+        }, true);
+        // Naming is optional: it must never discard an already verified page.
+        try { scope.hints = PSAEPlan.hints(plan.ops, scope.rect, st); }
+        catch (e) {
+            if (e.number === 8007) throw e;
+            st.notes.push('「' + scope.name + '」沿用原名称：' + describe(e));
+        }
+        trace(st, '完成 ' + scope.name + '，文字 ' + scope.textIds.length);
+    }
+    function guardedScope(st, scope) {
+        var checkpoint = null, removed = st.removed, notes = st.notes.length;
+        scope.retained = {};
+        scope.blends = {};
+        try {
+            checkpoint = copy(st.doc);
+            processScope(st, scope);
+        } catch (e) {
+            if (e.number === 8007) throw e;
+            if (checkpoint) { close(st.doc); st.doc = checkpoint; checkpoint = null; }
+            app.activeDocument = st.doc;
+            scope.unchanged = true;
+            scope.folder = null;
+            st.removed = removed;
+            st.notes.length = notes;
+            st.notes.push('「' + scope.name + '」保留原结构，其余页面继续：' + describe(e));
+        } finally {
+            if (checkpoint) close(checkpoint);
+            app.activeDocument = st.doc;
+        }
+    }
+    function validate(st, planNames) {
+        var finalScopes = scopes(st.doc), parts = 0, texts = 0, groups = 0, versions = 0, folders = 0;
+        // Match source IDs rather than re-inferring pages from flattened content.
+        function check(a, b) {
+            if (!b || !b.children || a.id !== b.id || a.visible !== b.visible || a.name !== b.name ||
+                a.background !== b.background || (!a.page && a.rect.join(',') !== b.rect.join(',')))
+                fail('画板属性变化：' + a.name);
+            if (a.folder) {
+                folders++;
+                var f = b.children[0];
+                if (!f || f.id !== a.folder || f.name !== '文字' || !f.children || f.children.length !== a.textIds.length)
+                    fail('画板缺少置顶文字组：' + a.name);
+                for (var j = 0; j < a.textIds.length; j++) if (f.children[j].id !== a.textIds[j])
+                    fail('文字归属或顺序变化：' + a.name);
+            }
+            var pageIndex = 0, fixed = {}, verified = {}, i;
+            for (i = 0; i < a.pages.length; i++) fixed[a.pages[i].id] = true;
+            if (a.folder) fixed[a.folder] = true;
+            for (var id in a.retained) if (a.retained.hasOwnProperty(id)) fixed[id] = true;
+            function walk(nodes, inText, protectedParent) {
+                if (planNames && a.hints && !protectedParent) {
+                    try {
+                        var changes = PSAEPlan.names(nodes, a.rect, a.hints, fixed);
+                        for (var c = 0; c < changes.length; c++) st.renames.push(changes[c]);
+                    } catch (e) {
+                        if (e.number === 8007) throw e;
+                        st.notes.push('「' + a.name + '」部分图层沿用原名称：' + describe(e));
+                    }
+                }
+                for (var k = 0; k < nodes.length; k++) {
+                    var n = nodes[k], page = a.pages[pageIndex];
+                    // An opaque foreground can hide a broken blend even after
+                    // reopen. Check the delivered layer itself, not just the PNG.
+                    if (!a.unchanged && a.blends[n.id]) {
+                        checkBlend(n, a.blends[n.id]);
+                        verified[n.id] = true;
+                    }
+                    if (n.children) groups++;
+                    if (page && n.id === page.id) {
+                        pageIndex++; versions++;
+                        check(page, n);
+                        continue;
+                    }
+                    var retained = protectedParent || a.retained[n.id];
+                    if (!n.visible && !retained) fail('存在未清理的隐藏层：' + n.name);
+                    // Audit the reopened file, including rejected edits, protected
+                    // stacks and cleanup-only passes. Never claim a cached link is editable.
+                    if (!planNames && n.visible) {
+                        if (n.linked) st.notes.push('【外链提示】' + a.name + ' / ' + n.name + '：仍为外链，交付时请附带素材。');
+                        if (!n.children && n.fill < 255 && n.kind !== 2)
+                            st.notes.push('【混合提示】' + a.name + ' / ' + n.name + '：保留特殊填充，请在 AE 复核透明度。');
+                    }
+                    if (n.children) walk(n.children, inText || n.id === a.folder, retained);
+                    else if (n.kind === 5) parts++;
+                    else if (n.kind === 3) {
+                        if (!inText && !retained && !st.cleanupOnly) fail('文字未归入本画板：' + a.name + ' / ' + n.name);
+                        texts++;
+                    }
+                }
+            }
+            walk(b.children, false, a.unchanged);
+            if (!a.unchanged) for (id in a.blends) if (a.blends.hasOwnProperty(id) && !verified[id])
+                fail('混合部件丢失或跨页：' + a.name + ' / ' + id);
+            if (pageIndex !== a.pages.length) fail('画板丢失或顺序变化：' + a.pages[pageIndex].name);
+        }
+        if (finalScopes.length !== st.boards.length) fail('画板数量有变化。');
+        for (var i = 0; i < finalScopes.length; i++) check(st.boards[i], finalScopes[i]);
+        return {boards: st.boards[0].id ? st.boards.length : 0, versions: versions, folders: folders, smart: parts, texts: texts,
+            groups: groups, removed: st.removed, notes: st.notes};
+    }
+    function renameParts(st) {
+        var changed = 0;
+        for (var i = 0; i < st.renames.length; i++) {
+            var n = st.renames[i], p = new ActionDescriptor(), data = new ActionDescriptor();
+            p.putReference(s('null'), byId(n.id));
+            data.putString(s('name'), n.name);
+            p.putObject(s('to'), s('layer'), data);
+            try { executeAction(s('set'), p, NO); changed++; }
+            catch (e) { if (e.number === 8007) throw e; }
+        }
+        if (changed < st.renames.length) st.notes.push((st.renames.length - changed) + ' 个部件沿用原名称。');
+        return changed;
+    }
+    function freeOutput(folder, name) {
+        var base = name.replace(/\.(psd|psb)$/i, '').replace(/[\\\/:*?"<>|]/g, '_') + '_AE';
+        for (var i = 1; i < 10000; i++) {
+            var f = new File(folder.fsName + '/' + base + (i === 1 ? '' : '_' + i) + '.psd');
+            if (!f.exists) return f;
+        }
+        fail('没有可用的输出文件名。');
+    }
+    function verifyViews(st, report) {
+        var ref = st.reference;
+        try {
+            eachView(st.boards, function (v) {
+                st.reference = v.original;
+                if (!matches(st, v.rect)) fail('「' + v.name + '」最终画面与原稿差异过大。');
+                if (report && st.delta && st.delta.peak) st.notes.push('「' + v.name + '」重开色差：平均 ' +
+                    st.delta.mean.toFixed(2) + '/255，最大 ' + st.delta.peak + '/255。');
+            });
+            if (st.composite) {
+                st.reference = st.composite;
+                if (!matches(st)) fail('恢复所有画板开关后，整体画面与原稿差异过大。');
+            }
+        } finally { st.reference = ref; }
+    }
+    function structure() {
+        var items = [];
+        visit(scan(), function (n) { items.push(n.id + ':' + n.kind + ':' + n.visible); });
+        return items.join(',');
+    }
+    // AE layered import needs RGB. Ask PS not to merge or rasterize on mode
+    // change, and reject any candidate that dropped content or shifted color.
+    function prepareRGB(st) {
+        var original = st.doc, signature = structure(), trial = copy(original), accepted = false;
+        try {
+            st.doc = trial;
+            var d = new ActionDescriptor();
+            d.putClass(charIDToTypeID('T   '), charIDToTypeID('RGBM'));
+            d.putBoolean(s('merge'), false); d.putBoolean(s('flatten'), false);
+            d.putBoolean(s('rasterizeLayers'), false); d.putBoolean(s('rasterize'), false);
+            executeAction(charIDToTypeID('CnvM'), d, NO);
+            if (trial.mode != DocumentMode.RGB || structure() !== signature) fail('转换会改变图层结构');
+            verifyViews(st);
+            accepted = true;
+            st.notes.push('副本已转为 RGB 并核对图层与画面，未转换原稿。');
+        } catch (e) {
+            if (e.number === 8007) throw e;
+            st.notes.push('未转 RGB，保留原色彩模式，AE 可能无法分层导入：' + describe(e));
+        } finally {
+            if (accepted) close(original);
+            else { close(trial); st.doc = original; }
+            app.activeDocument = st.doc;
+        }
+    }
+    function optimize(st, stamp) {
+        var initial = capture('original');
+        st.doc.selection.deselect();
+        st.doc.activeChannels = st.doc.componentChannels;
+        if (bool(executeActionGet(target('document')), 'hasBackgroundLayer')) {
+            // Changing isBackgroundLayer with another hidden layer active
+            // makes Photoshop silently turn that layer on (including pages).
+            var bgName = st.doc.backgroundLayer.name, bgEye = st.doc.backgroundLayer.visible;
+            select(st.doc.backgroundLayer.id);
+            st.doc.backgroundLayer.isBackgroundLayer = false;
+            var background = st.doc.layers[st.doc.layers.length - 1];
+            background.name = bgName;
+            if (!bgEye) background.visible = false;
+        }
+        st.boards = scopes(st.doc);
+        function unlock(n) {
+            if (!n.lock) return;
+            try { setLock(n.id, null); }
+            catch (e) {
+                if (e.number === 8007) throw e;
+                st.notes.push('无法解锁「' + n.name + '」，保留其限制。');
+            }
+        }
+        for (var i = 0; i < st.boards.length; i++) {
+            var board = st.boards[i];
+            PSAEPlan.partition(board);
+            if (board.id) unlock(board);
+            visit(board.children, unlock);
+        }
+        function capture(id) {
+            var file = new File(Folder.temp.fsName + '/' + stamp + '-view-' + id + '.png');
+            st.originals.push(file);
+            snapshot(st, file);
+            return file;
+        }
+        // Capture each original view BEFORE modifying any of its shared layers.
+        if (st.boards[0].id) st.composite = initial;
+        eachView(st.boards, function (v) { v.original = v.id ? capture(v.id) : initial; });
+        if (st.doc.mode != DocumentMode.RGB) prepareRGB(st);
+        if (st.doc.bitsPerChannel == BitsPerChannelType.THIRTYTWO) st.notes.push('保留 32 位，画面校验使用 16 位预览。');
+        eachView(st.boards, function (v) { guardedScope(st, v); });
+        validate(st, true);
+        return renameParts(st);
+    }
+    function runPass(src, folder, logger, level) {
+        var oldDialog = app.displayDialogs, units = app.preferences.rulerUnits;
+        var stamp = 'ps2ae-' + new Date().getTime() + '-' + Math.floor(Math.random() * 10000000);
+        var st = {doc: null, trace: logger, notes: [], removed: 0, originals: [], renames: [], panels: 0, cleanupOnly: level === 1,
+            reference: new File(Folder.temp.fsName + '/' + stamp + '-a.png'),
+            probe: new File(Folder.temp.fsName + '/' + stamp + '-b.png')};
+        var partial = new File(folder.fsName + '/' + stamp + '.psd');
+        var destination = freeOutput(folder, src.name);
+        try {
+            app.displayDialogs = NO;
+            app.preferences.rulerUnits = Units.PIXELS;
+            st.doc = copy(src);
+            var result, renamed;
+            if (level < 2) renamed = optimize(st, stamp);
+            var opt = new PhotoshopSaveOptions();
+            opt.layers = true; opt.embedColorProfile = true; opt.maximizeCompatibility = true;
+            opt.alphaChannels = true; opt.annotations = true; opt.spotColors = true;
+            st.doc.saveAs(partial, opt, true, Extension.LOWERCASE);
+            if (!partial.exists || !partial.length) fail('PSD 未成功保存。');
+            if (level < 2) {
+                // Photoshop can re-render type and effects differently when a
+                // layered PSD is reopened. Check the actual bytes to deliver,
+                // not the still-open working copy. Never save the solo views.
+                close(st.doc); st.doc = null;
+                st.doc = app.open(partial);
+                result = validate(st, false);
+                result.renamed = renamed;
+                verifyViews(st, true);
+                close(st.doc); st.doc = null;
+            } else result = {originalOnly: true, notes: []};
+            if (destination.exists || !partial.rename(destination.name)) fail('无法写入目标文件，请检查文件名和权限。');
+            partial = null;
+            result.file = destination.fsName;
+            return result;
+        } finally {
+            try { if (st.doc) close(st.doc); } finally {
+                app.displayDialogs = oldDialog;
+                app.preferences.rulerUnits = units;
+                app.activeDocument = src;
+                if (st.reference.exists) st.reference.remove();
+                if (st.probe.exists) st.probe.remove();
+                for (var v = 0; v < st.originals.length; v++) if (st.originals[v].exists) st.originals[v].remove();
+                if (partial && partial.exists) partial.remove();
+            }
+        }
+    }
+    function run(src, folder, logger) {
+        if (src.width.as('px') > 30000 || src.height.as('px') > 30000) fail('尺寸超过 PSD 上限，未改动源文件。');
+        var warnings = [];
+        // Restart from the untouched source, never publish a rejected trial.
+        for (var level = 0; level < 3; level++) {
+            try {
+                var result = runPass(src, folder, logger, level);
+                result.notes = warnings.concat(result.notes);
+                result.cleanupOnly = level === 1;
+                return result;
+            } catch (e) {
+                if (e.number === 8007 || level === 2) throw e;
+                warnings.push((level === 0 ? '完整整理' : '安全清理') + '未通过：' + describe(e));
+                if (logger) logger(warnings[warnings.length - 1]);
+            }
+        }
+    }
+    function summary(result) {
+        if (result.originalOnly) return result.file + '\n【保底副本】仅保留原结构，未完成优化，不代表已通过 AE 校验。\n' + result.notes.join('\n');
+        return result.file + '\n' + (result.cleanupOnly ? '【安全清理】保留原分组及图层类型。\n' : '') + (result.boards ? result.boards + ' 个原生画板' : (result.versions ? '' : '普通画布')) +
+            (result.versions ? (result.boards ? '  ·  ' : '') + result.versions + ' 个版本画板' : '') +
+            '  ·  ' + result.folders + ' 个置顶文字组' +
+            '  ·  ' + result.smart + ' 个智能对象  ·  ' + result.texts + ' 个可编辑文字层  ·  ' +
+            result.groups + ' 个组' + (result.renamed ? '  ·  ' + result.renamed + ' 个名称已区分' : '') + '\n清理 ' + result.removed + ' 个隐藏或空白项，PS 画面校验通过。' +
+            (result.notes.length ? '\n\n' + result.notes.join('\n') : '');
+    }
+    function processFile(file, folder, logger) {
+        if (!file.exists || !/\.(psd|psb)$/i.test(file.name)) fail('请选择本地 PSD 或 PSB 文件。');
+        var previous = app.documents.length ? app.activeDocument : null;
+        var dialogs = app.displayDialogs, src = null, opened = false;
+        try {
+            for (var i = 0; i < app.documents.length; i++) {
+                var entry = app.documents[i];
+                try { if (entry.fullName.fsName.toLowerCase() === file.fsName.toLowerCase()) src = entry; } catch (unsaved) {}
+            }
+            if (!src) {
+                app.displayDialogs = NO;
+                var before = app.documents.length;
+                src = app.open(file);
+                opened = app.documents.length > before;
+            }
+            var unsavedChanges = !opened && !src.saved;
+            var result = run(src, folder || file.parent, logger);
+            if (unsavedChanges) result.notes.unshift('基于当前未保存的画面生成，未改动原文档。');
+            return result;
+        } finally {
+            app.displayDialogs = dialogs;
+            if (opened && src) close(src);
+            if (previous) app.activeDocument = previous;
+        }
+    }
+    return {run: run, processFile: processFile, summary: summary, scan: scan};
+}());

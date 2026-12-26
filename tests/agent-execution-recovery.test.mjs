@@ -419,6 +419,66 @@ function terminalExitFailure(call, exitCode = 2) {
   };
 }
 
+test('a read-only search with no matches does not block delivery after the Agent reads the project', async () => {
+  const search = toolCall('search-no-match', 'project_terminal', { command: 'rg --fixed-strings source-marker .' });
+  const listDirectory = toolCall('read-project-after-search', 'project_terminal', { command: 'Get-ChildItem -Force' });
+  const commands = [];
+  let modelCalls = 0;
+  const outcome = await runMcpCapabilityFollowup({
+    messages: [
+      { role: 'assistant', tool_calls: [search] },
+      toolReceipt(search, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 }),
+    ],
+    toolRuntime: {
+      runLoop: runToolLoop,
+      executeCalls: async (calls) => {
+        commands.push(...calls.map((call) => JSON.parse(call.function.arguments).command));
+        return { results: calls.map((call) => toolReceipt(call, true, { exitCode: 0 })), deferredCalls: [], stalled: false, failures: [] };
+      },
+    },
+    boundToolResult: (content) => content,
+    mcpTools: [],
+    recoveryFallbackTools: [{ function: { name: 'project_terminal' } }],
+    fallbackToolNames: ['project_terminal'],
+    terminalCommandRecovery: { toolName: 'project_terminal', failureCode: 'PROJECT_TERMINAL_EXIT_NONZERO' },
+    maxSteps: 4,
+    maxCalls: 4,
+    failureRecovery: true,
+    verification: {
+      plan: {
+        objective: '请读取当前项目的目录结构，并检查最可能导致 Agent 只聊天、不执行的代码入口。先实际读取文件，再给出结论。',
+        acceptanceCriteria: [],
+      },
+      projectWork: true,
+      terminalName: 'project_terminal',
+      tools: [],
+    },
+    priorBatch: {
+      calls: [search],
+      execution: {
+        results: [toolReceipt(search, false, { errorCode: 'PROJECT_TERMINAL_EXIT_NONZERO', exitCode: 1 })],
+        deferredCalls: [],
+        stalled: false,
+        failures: [terminalExitFailure(search, 1)],
+      },
+    },
+    shouldContinue: () => true,
+    callModel: async (_messages, toolOptions) => {
+      modelCalls += 1;
+      if (modelCalls === 1) {
+        assert.equal(toolOptions, undefined, 'a completed no-match search must not enter the forced failure-recovery lane');
+        return { content: null, tool_calls: [listDirectory] };
+      }
+      return { content: '已读取项目目录和可用文件；没有源码文件，因此不虚构代码入口结论。', tool_calls: [] };
+    },
+  });
+
+  assert.equal(outcome.stopReason, 'no_tool_calls');
+  assert.equal(outcome.text, '已读取项目目录和可用文件；没有源码文件，因此不虚构代码入口结论。');
+  assert.equal(modelCalls, 2);
+  assert.deepEqual(commands, ['Get-ChildItem -Force']);
+});
+
 test('full-access missing dependencies trigger one fixed sandbox restore before retesting', async () => {
   const failed = toolCall('dependency-check', 'project_terminal', { command: 'npm run check' });
   const retest = toolCall('dependency-retest', 'project_terminal', { command: 'npm run check' });

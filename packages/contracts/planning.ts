@@ -7,13 +7,13 @@ export type AgentDeliverable = 'IMAGE' | 'TEXT' | 'BOTH' | 'CLARIFY' | 'OTHER';
 export type AgentRequestMode = 'execute' | 'ask' | 'discuss' | 'follow_up' | 'unknown';
 /** Per-turn interaction preference; never an authorization grant. */
 export type AgentInteractionMode = 'auto' | 'conversation' | 'plan' | 'work';
-export type AgentInteractionModeProvenance = 'composer' | 'queued-start' | 'retry-original' | 'interrupted-resume' | 'plan-confirmed' | 'legacy-default';
+export type AgentInteractionModeProvenance = 'composer' | 'queued-start' | 'retry-original' | 'interrupted-resume' | 'plan-confirmed' | 'intent-inferred' | 'legacy-default';
 export function isAgentInteractionMode(value: unknown): value is AgentInteractionMode {
   return value === 'auto' || value === 'conversation' || value === 'plan' || value === 'work';
 }
 export function isAgentInteractionModeProvenance(value: unknown): value is AgentInteractionModeProvenance {
   return value === 'composer' || value === 'queued-start' || value === 'retry-original'
-    || value === 'interrupted-resume' || value === 'plan-confirmed' || value === 'legacy-default';
+    || value === 'interrupted-resume' || value === 'plan-confirmed' || value === 'intent-inferred' || value === 'legacy-default';
 }
 export function resolveAgentInteractionMode(value: unknown): AgentInteractionMode {
   return isAgentInteractionMode(value) ? value : 'auto';

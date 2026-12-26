@@ -7,6 +7,7 @@ export type ToolOutcome = {
   error?: string;
   failureCategory?: 'capability_missing' | 'policy_blocked' | 'model_misuse' | 'environment' | 'command' | 'unclassified';
   failureCode?: string;
+  nonFatalFailure?: 'search_no_match';
   filesystemTextRead?: { serverId: string; kind: 'missing' | 'invalid-range' | 'content'; path?: string };
   filesystemEditRecovery?: { kind: 'blocked-write'; path: string } | { kind: 'preview'; path: string; diff: string };
 };
@@ -74,6 +75,7 @@ export function toolOutcomeText(text: string, outcomes: readonly ToolOutcome[], 
   const finalOutcomes = [...latest.values()];
   const failures = finalOutcomes.filter(({ outcome, index }) => {
     if (outcome.ok) return false;
+    if (outcome.nonFatalFailure === 'search_no_match') return false;
     const recoverableFailure = outcome.failureCategory === 'model_misuse' || outcome.failureCategory === 'environment'
       || (outcome.name === 'project_terminal' && outcome.failureCategory === 'command'
         && outcome.failureCode === 'PROJECT_TERMINAL_EXIT_NONZERO');

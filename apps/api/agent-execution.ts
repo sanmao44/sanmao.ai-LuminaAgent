@@ -5,7 +5,7 @@ import type { AgentRemoteDelivery } from '@/packages/contracts/agent';
 import type { McpJobReadback } from '@/packages/contracts/mcp';
 import { isDeepStrictEqual } from 'node:util';
 import { createDeliveryVerification } from '@/packages/agent-core/delivery-verification';
-import { directProjectChecks, discoveredProjectCheckCommands, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
+import { directProjectChecks, discoveredProjectCheckCommands, isExpectedReadOnlySearchMiss, nextProjectCheck, testReportContradictsSuccess } from '@/packages/agent-core/project-verification';
 import type { AgentVerificationGap, AgentVerificationScope, AgentVerificationSummary } from '@/packages/contracts/agent-plan';
 import type { AgentProjectTerminalJobSnapshot, ProjectTerminalObservation } from '@/packages/contracts/project-terminal';
 import type { ChatMessage } from '@/lib/providers';
@@ -68,6 +68,11 @@ export function recoverInitialToolCalls(reply: ToolReply, tools: readonly ModelT
   if (valid.length) return valid;
   const inline = parseInlineToolCalls(reply?.content, tools);
   return retainBatch ? inline : inline.slice(0, 1);
+}
+
+/** A preparation call such as skill_read is not proof that the requested action started. */
+export function hasRequiredExecutionToolCall(calls: readonly ToolLoopCall[], requiredNames: ReadonlySet<string>) {
+  return calls.some((call) => typeof call?.function?.name === 'string' && requiredNames.has(call.function.name));
 }
 
 function rejectedToolResult(call: ToolLoopCall, error = '本轮续轮只允许调用当前下发的工具；请不要调用文件、图片或其他未提供的工具，直接根据已有结果继续回答用户。'): ToolLoopMessage {
@@ -454,13 +459,15 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     superseded: boolean;
   };
   const terminalCommandFailures: TerminalCommandFailureAttempt[] = [];
+  // Expected ripgrep no-match results never enter this list; all recorded failures need resolution.
+  const unresolvedTerminalVerificationFailures = () => terminalCommandFailures.filter((entry) => !entry.superseded);
   const deliveryCheck = createDeliveryVerification(options.verification, (text) => createHash('sha256').update(text).digest('hex'));
   const sequence = options.allowDirectChecks && options.verification?.projectWork && !options.verification.plan.acceptanceCriteria.length
     && options.terminalCommandRecovery?.toolName === options.verification.terminalName
     ? directProjectChecks(options.verification.plan.objective) : undefined;
   const confirmedChecks: { command: string; exitCode: number }[] = [];
   let blockedByPolicy = false;
-  const gap = () => blockedByPolicy ? undefined : deliveryCheck.gap(terminalCommandFailures.some((entry) => !entry.superseded));
+  const gap = () => blockedByPolicy ? undefined : deliveryCheck.gap(unresolvedTerminalVerificationFailures().length > 0);
   let verificationPrompt: AgentVerificationGap | 'project_discovery' | undefined;
   let planRevisionAwaitingRepair = false;
   let discoveredProjectObservation: ProjectTerminalObservation | undefined;
@@ -529,7 +536,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       jobResult.message += ' 其他步骤尚未全部核验。';
     }
     if (jobResult && lastId && options.saveVerificationSummary) {
-      const prior = deliveryCheck.summary(terminalCommandFailures.filter(e => !e.superseded).map(e => e.call.function.arguments));
+      const prior = deliveryCheck.summary(unresolvedTerminalVerificationFailures().map(e => e.call.function.arguments));
       const verified = !jobResult.verificationGap && jobResult.trace.length > 0;
       await options.saveVerificationSummary({
         passed: [], pending: [], pendingRetests: 0, ...prior,
@@ -571,6 +578,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     const evidence = failure.evidence.find((item) => item.kind === 'result' && item.signal === 'process_exit_code');
     return Boolean(recovery && failure.toolName === recovery.toolName && failure.code === recovery.failureCode
       && failure.category === 'command' && typeof evidence?.value === 'number' && evidence.value !== 0);
+  };
+  const isReadOnlySearchMiss = (call: ToolRuntimeCall, failure: ToolRuntimeFailure) => {
+    if (!isTerminalCommandFailure(failure)) return false;
+    const exitCode = failure.evidence.find((item) => item.kind === 'result' && item.signal === 'process_exit_code')?.value;
+    return isExpectedReadOnlySearchMiss(projectTerminalCommand(call), exitCode);
   };
   const scheduleReflection = (failures: readonly ToolRuntimeFailure[], callsById: Map<string, ToolRuntimeCall>) => {
     if (!failures.length || failures.some((failure) => failure.category === 'policy_blocked')) {
@@ -726,7 +738,11 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       recovery.state = 'stopped';
       return;
     }
-    for (const failure of execution.failures.filter(isTerminalCommandFailure)) {
+    const recoveryFailures = execution.failures.filter((failure) => {
+      const failed = failure.callId ? callsById.get(failure.callId) : undefined;
+      return !failed || !isReadOnlySearchMiss(failed, failure);
+    });
+    for (const failure of recoveryFailures.filter(isTerminalCommandFailure)) {
       const terminalFailureCall = failure.callId ? callsById.get(failure.callId) : undefined;
       if (!terminalFailureCall?.id) continue;
       if (!terminalCommandFailures.some((entry) => entry.call.id === terminalFailureCall.id)) {
@@ -744,9 +760,10 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
       const failed = failure.callId ? callsById.get(failure.callId) : undefined;
       if (failed && !failedCallsToAvoid.some((call) => sameToolArguments(call, failed))) failedCallsToAvoid.push(failed);
     }
+    if (!recoveryFailures.length) return;
     const planned: Array<{ call: ToolRuntimeCall; plan: AgentToolRecoveryPlan }> = [];
     const reflectionFailures: ToolRuntimeFailure[] = [];
-    for (const failure of execution.failures) {
+    for (const failure of recoveryFailures) {
       const failed = failure.callId ? callsById.get(failure.callId) : undefined;
       const plan = planAgentToolFailureRecovery([failure]);
       const safeArgumentRepair = plan?.action === 'repair_arguments';
@@ -781,17 +798,18 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     const lastId = calls.at(-1)?.id;
     if (!lastId || !options.saveVerificationSummary || !options.verification || !options.failureRecovery
       || blockedByPolicy || execution.deferredCalls.length || execution.stalled || options.signal?.aborted) return;
-    const summary = deliveryCheck.summary(terminalCommandFailures.filter((entry) => !entry.superseded).map((entry) => entry.call.function.arguments));
+    const openTerminalFailures = unresolvedTerminalVerificationFailures();
+    const summary = deliveryCheck.summary(openTerminalFailures.map((entry) => entry.call.function.arguments));
     if (!summary) return;
     // Feed the private recovery path only from reconciled, unambiguous runtime receipts.
-    const original = terminalCommandFailures[0];
+    const original = openTerminalFailures[0];
     const singleRepair = options.verification.projectWork && seenCallIds.size === 2 && calls.length === 1
-      && terminalCommandFailures.length === 1 && !original.superseded && !terminalCommandPolicyBlockedCallIds.size
+      && openTerminalFailures.length === 1 && original && !original.superseded && !terminalCommandPolicyBlockedCallIds.size
       && completedCalls.length === 1 && completedCalls[0].id === lastId && successfulTerminalCommandCount === 1
       && !execution.failures.length && recovery.state === 'none' && gap() === 'retest'
       && summary.pending.length === 1 && summary.pending[0] === 'verify' && !summary.passed.length
       && summary.pendingRetests === 1 && !summary.pendingReadbacks && !summary.verifiedReadbacks && !summary.unconfirmed;
-    await options.saveVerificationSummary(summary, lastId, singleRepair ? original.call.id : undefined);
+    await options.saveVerificationSummary(summary, lastId, singleRepair ? original?.call.id : undefined);
   };
   if (options.failureRecovery && options.priorBatch) {
     await checkJobs(options.priorBatch.calls, options.priorBatch.execution);
@@ -1120,7 +1138,7 @@ export async function runMcpCapabilityFollowup(options: McpCapabilityFollowupOpt
     ? 'tool_failure'
     : verificationGap && ['no_tool_calls', 'stopped'].includes(outcome.stopReason) ? 'verification_gap' : outcome.stopReason;
   const projectCompletion = options.verification?.projectWork
-    ? deliveryCheck.completion(terminalCommandFailures.some((entry) => !entry.superseded))
+    ? deliveryCheck.completion(unresolvedTerminalVerificationFailures().length > 0)
     : undefined;
   const verifiedProjectChecks = projectCompletion?.complete && !blockedByPolicy && recovery.state === 'none'
     && !deferredCalls.length && outcome.stopReason !== 'signal'

@@ -20,6 +20,20 @@ const FAILURE_EVIDENCE = /(?:失败|报错|错误|异常|崩溃|闪退|没通过
 const NEGATED_FAILURE = /(?:没有|并未|并没有|不再|没有再|未发生|不是).{0,8}(?:报错|错误|失败|崩溃|异常)|(?:不要|别|禁止|不要去|不要帮我).{0,8}(?:检查|修复|运行|修改|排查)/iu;
 const EXPLICIT_WORK_EXECUTION = /(?:我(?:不只|不想|不要只).{0,20}(?:建议|方案|答复|说明|解释|文档)|(?:我)?(?:要|希望|需要)(?:你|你来|帮我|直接)?[^。！？!?]{0,20}(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付)|(?:请|直接|帮我|你来).{0,12}(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付))/iu;
 const NEGATED_WORK_EXECUTION = /(?:不要|别|禁止|暂不|先不)\s*(?:(?:直接|去|帮我)\s*)?(?:执行|落地|实施|修复|实现|下载|安装|运行|测试|创建|编写|完成|交付)/iu;
+const EXPLICIT_PLAN_ACTION = /(?:制定|生成|整理|列出|提供|给出|给我|输出|拟定|规划|编制|安排|写出|做出|形成|设计|create|generate|prepare|draft|outline)/iu;
+const EXPLICIT_PLAN_OBJECT = /(?:(?:执行|实施|项目|任务|工作|修复|交付|开发)?计划(?:表|草案|方案)?(?!模式|功能|按钮)|(?:执行|实施|项目|任务|工作|修复|交付|开发)方案|(?:execution|implementation|project|task|work)\s+plan)/iu;
+const EXPLICIT_PLAN_NEGATION = /(?:不要|别|无需|不需要|禁止|停止|取消|暂不|先不)\s*(?:再\s*)?(?:制定|生成|整理|列出|提供|给出|给我|输出|拟定|规划|编制|安排|写出|做出|形成|设计|create|generate|prepare|draft|outline)[^。！？!?]{0,16}(?:计划|方案)/iu;
+const EXPLICIT_PLAN_QUESTION = /^\s*(?:请问|什么是|为什么|为何|如何理解|如何使用|怎么理解|怎样理解|我想(?:了解|知道)|是否|要不要|需不需要|有没有必要|计划(?:模式)?(?:是|怎么|如何|为什么)|(?:what\s+is|why|how\s+(?:do|does|to)|should\s+we)\b)/iu;
+
+/** Detect an explicit request to receive a plan before any execution starts. */
+export function isAgentExplicitPlanRequest(input: string) {
+  const instruction = String(input || '').replace(/\s+/gu, ' ').trim();
+  return Boolean(instruction)
+    && !EXPLICIT_PLAN_NEGATION.test(instruction)
+    && !EXPLICIT_PLAN_QUESTION.test(instruction)
+    && EXPLICIT_PLAN_ACTION.test(instruction)
+    && EXPLICIT_PLAN_OBJECT.test(instruction);
+}
 
 /** Keep explicit, project-scoped code work in the execution lane in work mode. */
 export function isAgentExplicitProjectCodeWorkRequest(input: string, projectWritable = false) {
@@ -108,10 +122,12 @@ export function isWorkModeProjectIncident(input: string) {
   return PROJECT_REFERENCE.test(input) && FAILURE_EVIDENCE.test(input) && !NEGATED_FAILURE.test(input);
 }
 
-/** Plan mode may inspect an explicitly selected project, but does not grant writes or execution. */
+/** Plan mode reads a project only when the user explicitly asks to inspect existing project content. */
 export function isAgentPlanModeProjectRequest(input: string) {
-  return /(?:计划|规划|方案|分析|检查|审查|阅读|查看|梳理|改进|修复|开发|实现|review|inspect|analy[sz]e|plan|implement|fix|build)/iu.test(input)
-    && /(?:项目|仓库|代码|软件|程序|应用|工程|功能|bug|问题|project|repository|codebase|code)/iu.test(input);
+  const instruction = String(input || '').replace(/\s+/gu, ' ').trim();
+  const inspectionBeforeScope = /(?:读取|查看|检查|审查|分析|梳理|定位|诊断|排查|评估|review|inspect|analy[sz]e|debug|troubleshoot)\s*(?:一下\s*)?(?:(?:当前|现有|已有|这个|该|本地)\s*)?(?:项目|仓库|代码库|代码|源码|源代码|工作区|project|repository|repo|codebase)(?:的|中|内容|结构)?/iu;
+  const scopeBeforeInspection = /(?:当前|现有|已有|这个|该|本地)?\s*(?:项目|仓库|代码库|代码|源码|源代码|工作区|project|repository|repo|codebase)(?:的|中|内容|结构|代码|文件|目录|现状|状态)?[^。！？!?、，,；;]{0,12}(?:读取|查看|检查|审查|分析|梳理|定位|诊断|排查|评估|review|inspect|analy[sz]e|debug|troubleshoot)/iu;
+  return inspectionBeforeScope.test(instruction) || scopeBeforeInspection.test(instruction);
 }
 
 /** Plan mode can only execute the bounded, project-scoped reader. */

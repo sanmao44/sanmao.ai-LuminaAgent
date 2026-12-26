@@ -55,6 +55,23 @@ test('reattaching automatically resumes one safe text checkpoint and returns the
   assert.deepEqual(result, { ok: true, message: '安全检查点已继续并完成。' });
 });
 
+test('a succeeded run waits for a late durable delivery receipt instead of reporting failure', async () => {
+  const runId = 'late-result-receipt-01';
+  const calls = [];
+  await withFetch(async (_url, options = {}) => {
+    calls.push(options.method || 'GET');
+    if (calls.length === 1) return Response.json({ run: safeTextRun(runId, { state: 'succeeded' }) });
+    return Response.json({
+      run: safeTextRun(runId, { state: 'succeeded', updatedAt: '2026-12-18T12:00:02.000Z' }),
+      result: { ok: true, message: '迟到的交付回执已同步。' },
+    });
+  }, async () => {
+    const result = await client.waitForAssistantRun(runId, {}, 0);
+    assert.deepEqual(result, { ok: true, message: '迟到的交付回执已同步。' });
+  });
+  assert.deepEqual(calls, ['GET', 'GET']);
+});
+
 test('project retests are eligible for automatic safe recovery even without text replay capability', async () => {
   const runId = 'auto-project-retest-02';
   const interrupted = safeTextRun(runId, {

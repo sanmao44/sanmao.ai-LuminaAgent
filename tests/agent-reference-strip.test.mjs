@@ -61,7 +61,7 @@ test("text reference thumbnails show the file name and keep the body in the prev
 test("document references keep an extension badge and the composer accepts office files", () => {
   assert.match(referencePresentation, /export function referenceTextBadge/);
   assert.match(referencePresentation, /extension\.toUpperCase\(\) : "TXT"/);
-  assert.match(page, /const agentReferenceAccept = `\$\{referenceAccept\},\.docx,\.xlsx,\.pptx,\.pdf`/);
+  assert.match(page, /const agentReferenceAccept = `\$\{referenceAccept\},\.docx,\.xlsx,\.pptx,\.pdf,\$\{PHOTOSHOP_ACCEPT\}`/);
   assert.match(page, /accept: agentReferenceAccept/);
   assert.match(referenceStripSource, /accept: string/);
 });

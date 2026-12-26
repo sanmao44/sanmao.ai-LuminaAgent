@@ -6,6 +6,7 @@
   [Parameter(Mandatory = $false)][string]$LogPath,
   [Parameter(Mandatory = $false)][int]$Port = 0,
   [Parameter(Mandatory = $false)][string]$ProgressPath,
+  [Parameter(Mandatory = $false)][ValidateRange(1, 86400)][int]$StartupTimeoutSeconds = 3600,
   [Parameter(Mandatory = $false)][string]$OperationToken = ''
 )
 
@@ -31,7 +32,7 @@ function Get-ProtectedProgramEntry([string]$Path) {
   return $candidate.Substring($targetPrefix.Length).Split([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)[0]
 }
 
-$protectedProgramEntries = @('.data', 'data', 'node_modules', '.git', '.agents')
+$protectedProgramEntries = @('.data', 'data', 'node_modules', '.git', '.agents', 'update.json')
 foreach ($candidate in @($dataDir, $providerConfigDir)) {
   $entry = Get-ProtectedProgramEntry $candidate
   if ($entry -and $protectedProgramEntries -notcontains $entry) { $protectedProgramEntries += $entry }
@@ -47,6 +48,7 @@ $launcherStderrPath = Join-Path $stagingPath ("restart-launcher-" + $backupSuffi
 $script:programBackedUp = $false
 $script:programBackupComplete = $false
 $script:launcherProcess = $null
+$script:rollbackFailureMessage = ''
 if (-not $LogPath) { $LogPath = Join-Path $stagingPath 'update.log' }
 
 function Write-UpdateLog([string]$Message) {
@@ -154,6 +156,33 @@ function Stop-CurrentTargetService {
   } catch {}
 }
 
+function Stop-StartedLauncherTree([string]$Reason) {
+  $process = $script:launcherProcess
+  if ($null -eq $process) { return }
+  $processId = 0
+  try { $processId = [int]$process.Id } catch { return }
+  if ($Reason) { Write-UpdateLog $Reason }
+
+  try {
+    $taskkillPath = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    if (Test-Path -LiteralPath $taskkillPath -PathType Leaf) {
+      & $taskkillPath /PID $processId /T /F | Out-Null
+    } else {
+      Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+    }
+  } catch {
+    try { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  try { $process.WaitForExit(15000) | Out-Null } catch {}
+  try {
+    $process.Refresh()
+    if (-not $process.HasExited) {
+      $script:rollbackFailureMessage = '启动器进程树未能在 15 秒内退出。'
+      Write-UpdateLog $script:rollbackFailureMessage
+    }
+  } catch {}
+}
+
 function Start-RolledBackService {
   $launcher = Join-Path $TargetPath 'scripts\start.ps1'
   if (-not (Test-Path -LiteralPath $launcher)) { return $false }
@@ -169,14 +198,21 @@ function Start-RolledBackService {
     Remove-Item -LiteralPath $launcherStdoutPath, $launcherStderrPath -Force -ErrorAction SilentlyContinue
     $script:launcherProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WorkingDirectory $TargetPath -WindowStyle Hidden -RedirectStandardOutput $launcherStdoutPath -RedirectStandardError $launcherStderrPath -PassThru
     $ports = if ($Port -ge 1024 -and $Port -le 65525) { @($Port) } else { @(3210) }
-    $deadline = (Get-Date).AddSeconds(600)
+    $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
       foreach ($probePort in $ports) {
         if (Test-SanmaoHealthEndpoint -Port $probePort) { return $true }
       }
-      if ($script:launcherProcess.HasExited -and $script:launcherProcess.ExitCode -ne 0) { return $false }
+      if ($script:launcherProcess.HasExited -and $script:launcherProcess.ExitCode -ne 0) {
+        $script:rollbackFailureMessage = "旧版本启动器异常退出，退出码 $($script:launcherProcess.ExitCode)。"
+        Write-UpdateLog $script:rollbackFailureMessage
+        return $false
+      }
       Start-Sleep -Milliseconds 500
     }
+    $script:rollbackFailureMessage = "旧版本服务在 $StartupTimeoutSeconds 秒内未通过健康检查。"
+    Write-UpdateLog $script:rollbackFailureMessage
+    Stop-StartedLauncherTree '旧版本启动超时，正在停止本次回滚启动器进程树。'
     return $false
   } catch {
     return $false
@@ -281,7 +317,7 @@ try {
   } else {
     $restartPorts = @(3210)
   }
-  $deadline = (Get-Date).AddSeconds(600)
+  $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
   $ready = $false
   $lastProgressAt = Get-Date
   while ((Get-Date) -lt $deadline) {
@@ -296,7 +332,7 @@ try {
       throw "更新后启动器异常退出（退出码 $($launcherProcess.ExitCode)）"
     }
     if (((Get-Date) - $lastProgressAt).TotalSeconds -ge 10) {
-      Write-UpdateProgress 'starting' "正在等待新服务就绪…" 99
+      Write-UpdateProgress 'starting' '新版本仍在构建或启动，继续等待服务就绪…' 99
       $lastProgressAt = Get-Date
     }
     Start-Sleep -Milliseconds 500
@@ -304,8 +340,8 @@ try {
   if (-not $ready) {
     $launcherDetails = ''
     if (Test-Path -LiteralPath $launcherStderrPath) { $launcherDetails = (Get-Content -LiteralPath $launcherStderrPath -Tail 8 -ErrorAction SilentlyContinue) -join ' ' }
-    if ($launcherDetails) { throw "更新后服务未在 10 分钟内就绪：$launcherDetails" }
-    throw '更新后服务未在 10 分钟内就绪，请查看 .data/logs/launcher.log 与更新日志后重试。'
+    if ($launcherDetails) { throw "更新后服务在 $StartupTimeoutSeconds 秒内未就绪：$launcherDetails" }
+    throw "更新后服务在 $StartupTimeoutSeconds 秒内未就绪，请查看 .data/logs/launcher.log 与更新日志后重试。"
   }
   Write-UpdateLog '更新流程完成，新服务已就绪'
   if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Recurse -Force -ErrorAction SilentlyContinue }
@@ -315,24 +351,42 @@ try {
 } catch {
   Write-UpdateLog "更新失败：$($_.Exception.Message)"
   $rollbackSucceeded = $false
+  $previousProgramRestored = $false
   if ($script:programBackedUp) {
     try {
+      Stop-StartedLauncherTree '更新后的启动器未就绪，正在停止本次启动器进程树以安全回滚。'
       Stop-CurrentTargetService
       if (Restore-PreviousProgram) {
+        $previousProgramRestored = $true
         Write-UpdateLog '新版本未能启动，正在恢复上一份程序文件'
         $rollbackSucceeded = Start-RolledBackService
+      } else {
+        $script:rollbackFailureMessage = '没有可恢复的旧版程序备份。'
+        Write-UpdateLog $script:rollbackFailureMessage
       }
-    } catch {}
+    } catch {
+      $script:rollbackFailureMessage = "旧版本回滚过程异常：$($_.Exception.Message)"
+      Write-UpdateLog $script:rollbackFailureMessage
+    }
   }
   if ($rollbackSucceeded) {
     Write-UpdateLog '旧版本服务已恢复'
     Write-UpdateProgress 'failed' '更新失败，已自动恢复旧服务，可重新尝试更新。' 0
   } else {
-    Write-UpdateProgress 'failed' '更新失败，请检查更新日志后重试' 0
+    $failureMessage = if ($previousProgramRestored) {
+      '更新失败，旧版程序已恢复，但服务未通过健康检查；请查看更新日志。'
+    } else {
+      '更新失败，旧版程序恢复未完成；程序备份已保留，请查看更新日志。'
+    }
+    Write-UpdateProgress 'failed' $failureMessage 0
   }
   Remove-UpdateDrainMarker
   Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath $backupPath) { Remove-Item -LiteralPath $backupPath -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($rollbackSucceeded -and (Test-Path -LiteralPath $backupPath)) {
+    Remove-Item -LiteralPath $backupPath -Recurse -Force -ErrorAction SilentlyContinue
+  } elseif (Test-Path -LiteralPath $backupPath) {
+    Write-UpdateLog "旧版程序备份保留在：$backupPath"
+  }
   Remove-OwnedUpdateLock
   throw
 }

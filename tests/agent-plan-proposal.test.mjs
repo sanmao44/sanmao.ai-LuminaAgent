@@ -3,6 +3,13 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const planModule = createTsRequire(process.cwd())('./apps/api/agent-plan-proposal');
+const interactionModeModule = createTsRequire(process.cwd())('./packages/agent-core/interaction-mode');
+
+test('explicit plan requests enter plan mode while plan questions and negative instructions stay conversational', () => {
+  assert.equal(interactionModeModule.isAgentExplicitPlanRequest('请继续生成这套离线待办网页的完整执行计划，回执后我将确认执行。'), true);
+  assert.equal(interactionModeModule.isAgentExplicitPlanRequest('请问计划模式具体怎么运作？'), false);
+  assert.equal(interactionModeModule.isAgentExplicitPlanRequest('不要生成执行计划，直接回答我这个问题。'), false);
+});
 
 test('malformed model output still produces a concrete clarification plan', () => {
   const proposal = planModule.planModeFallbackProposal('修复上传失败并验证');
@@ -21,12 +28,24 @@ test('fallback keeps concrete action steps from a prose model response', () => {
     '2. 调整导航与布局。',
     '3. 运行检查并核对页面。',
   ].join('\n'));
+  assert.equal(proposal.state, 'ready');
+  assert.equal(proposal.questions.length, 0);
   assert.deepEqual(proposal.steps.map(step => step.title), [
     '检查当前页面和样式。',
     '调整导航与布局。',
     '运行检查并核对页面。',
   ]);
+});
+
+test('fallback still asks when model prose explicitly leaves a decision open', () => {
+  const proposal = planModule.planModeFallbackProposal('完成网站改版', [
+    '1. 检查当前页面和样式。',
+    '2. 调整导航与布局。',
+    '3. 运行检查并核对页面。',
+    '请确认是否需要同时改版移动端。',
+  ].join('\n'));
   assert.equal(proposal.state, 'clarifying');
+  assert.equal(proposal.questions.length, 1);
 });
 
 test('structured ready plans parse and render a user-readable execution table', () => {

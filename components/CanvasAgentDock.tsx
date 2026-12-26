@@ -8,7 +8,10 @@ import AgentMessageExecution from "@/components/AgentMessageExecution";
 import { ChatFilePreviewPortal, type ChatFilePreview } from "@/components/ChatFilePreviewDialog";
 import type { ChatFile } from "@/lib/client-history";
 import { readAgentChatFile } from "@/lib/agent/attachment-client";
-import { buildChatFilePreviewContent, getChatFilePreviewContent, isHtmlChatFile, loadHtmlArtifactPreview } from "@/lib/chat-file-preview";
+import Ps2AeMenuItem from "@/components/ps2ae/Ps2AeMenuItem";
+import { usePs2AeFiles } from "@/components/ps2ae/Ps2AeFiles";
+import { PHOTOSHOP_ACCEPT, isPhotoshopFile } from "@/packages/contracts/photoshop";
+import { buildChatFilePreviewContent, getChatFilePreviewContent, isHtmlChatFile, loadHtmlArtifactPreview, photoshopSummaryLabel } from "@/lib/chat-file-preview";
 import AgentReasoningControl, { AgentParallelReviewControl } from "@/components/AgentReasoningControl";
 import AgentParallelReviewDetails from "@/components/AgentParallelReviewDetails";
 import ModelPicker from "@/components/ModelPicker";
@@ -1279,15 +1282,20 @@ export default function CanvasAgentDock({
     });
   }, []);
 
+  const { take: takeDesigns, dialog: designDialog, receipt: designReceipt, openFromChat,
+    remember: rememberDesigns, open: openDesigns, count: designCount, canUseDraft: canUseDesignDraft, shortcut: designShortcut,
+  } = usePs2AeFiles(sessionScopeKey, draftInput, draftSkillId, draftFiles, (used) => {
+    clearSubmittedDraft(draftInput, [], used);
+  });
   const addComposerFiles = useCallback(async (files: FileList | null) => {
-    const incoming = Array.from(files || []);
-    if (!incoming.length) return;
+    const incoming = takeDesigns(files || []);
+    if (!incoming.length) { setComposerMenu(null); return; }
     if (uploadingPastedImagesRef.current) {
       notify("附件正在准备中，请稍候再添加。", "error");
       return;
     }
-    const images = incoming.filter((file) => file.type.startsWith("image/"));
-    const documents = incoming.filter((file) => !file.type.startsWith("image/"));
+    const images = incoming.filter((file) => !isPhotoshopFile(file) && file.type.startsWith("image/"));
+    const documents = incoming.filter((file) => !images.includes(file));
     const imageRoom = Math.max(0, MAX_DOCK_PASTED_IMAGES - draftImages.length);
     const fileRoom = Math.max(0, 8 - draftFiles.length);
     if (images.length > imageRoom || documents.length > fileRoom) {
@@ -1301,6 +1309,7 @@ export default function CanvasAgentDock({
     try {
       const parsedFiles: ChatFile[] = [];
       for (const file of documents) parsedFiles.push(await readAgentChatFile(file, (prefix) => `${prefix}-${createId()}`));
+      rememberDesigns(parsedFiles, documents);
       const totalBytes = [...draftFiles, ...parsedFiles].reduce(
         (total, file) => total + (file.size || new TextEncoder().encode(file.content || "").length), 0,
       );
@@ -1317,7 +1326,7 @@ export default function CanvasAgentDock({
     } catch (error) {
       notify(error instanceof Error ? error.message : "读取附件失败。", "error");
     }
-  }, [draftFiles, draftImages, notify]);
+  }, [draftFiles, draftImages, notify, rememberDesigns, takeDesigns]);
 
   const removeDraftFile = useCallback((id: string) => {
     setDraftFiles((current) => current.filter((file) => file.id !== id));
@@ -2262,8 +2271,9 @@ export default function CanvasAgentDock({
       void enqueueDraft(clarification ? { position: "front", releaseMessageId: clarification } : undefined);
       return;
     }
-    void send();
-  }, [busy, enqueueDraft, queueBarrier, recoveredGuidanceTarget, runGuidance, send, submitGuidance, submitRecoveredGuidance]);
+    if (canUseDesignDraft) openDesigns();
+    else void send();
+  }, [busy, canUseDesignDraft, enqueueDraft, openDesigns, queueBarrier, recoveredGuidanceTarget, runGuidance, send, submitGuidance, submitRecoveredGuidance]);
 
   useEffect(() => {
     const turn = nextCanvasQueuedTurn(queuedTurns, {
@@ -2752,7 +2762,15 @@ export default function CanvasAgentDock({
     );
 
   return (
-    <aside className="canvas-agent-dock" aria-label="画布 Agent 助手">
+    <aside className="canvas-agent-dock" aria-label="画布 Agent 助手" onClick={openFromChat}
+      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={(event) => {
+        if (!Array.from(event.dataTransfer.files).some(isPhotoshopFile)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void addComposerFiles(event.dataTransfer.files);
+      }}>
+      {designDialog}
       <header className="canvas-agent-dock-head">
         <div className="canvas-agent-dock-title">
           <AgentOrb state={dockOrbState} size={30} label="" />
@@ -2979,7 +2997,7 @@ export default function CanvasAgentDock({
               <div className="canvas-agent-dock-files" aria-label="本条消息的上传附件">
                 {message.userFiles.map((file) => <article key={`${message.id}-input-${file.id}`} className="canvas-agent-dock-file">
                   <div className="canvas-agent-dock-file-info"><strong title={file.name}>{file.name}</strong>
-                    <small>{`${canvasAgentDockFileKind(file as AgentGeneratedFile)} · ${formatAgentFileSize(file.size || 0)} · 已作为输入发送`}</small></div>
+                    <small>{`${photoshopSummaryLabel(file).trim() || canvasAgentDockFileKind(file as AgentGeneratedFile)} · ${formatAgentFileSize(file.size || 0)} · 已作为输入发送`}</small></div>
                 </article>)}
               </div>
             ) : null}
@@ -3380,6 +3398,8 @@ export default function CanvasAgentDock({
           submitComposer();
         }}
       >
+        {designReceipt}
+        {designShortcut}
         {longPaste ? (
           <AgentLongTextPasteCard
             text={longPaste}
@@ -3393,7 +3413,7 @@ export default function CanvasAgentDock({
           />
         ) : null}
         {draftFiles.length ? <div className="canvas-agent-dock-draft-files" aria-label="待发送文件">
-          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true"><WorkspaceIcon name="file" size={15} /></span><strong>{file.name}</strong><small>{formatAgentFileSize(file.size || 0)}</small>
+          {draftFiles.map((file) => <span key={file.id} title={file.name}><span aria-hidden="true"><WorkspaceIcon name="file" size={15} /></span><strong>{file.name}</strong><small>{photoshopSummaryLabel(file)}{formatAgentFileSize(file.size || 0)}</small>
             <button type="button" onClick={() => removeDraftFile(file.id)} aria-label={`移除附件 ${file.name}`}><WorkspaceIcon name="close" size={15} /></button></span>)}
         </div> : null}
         {draftImages.length ? (
@@ -3424,6 +3444,11 @@ export default function CanvasAgentDock({
           className="canvas-agent-dock-mention-editor"
           allowRichPaste={false}
           onPaste={(event) => {
+            if (Array.from(event.clipboardData.files).some(isPhotoshopFile)) {
+              event.preventDefault();
+              void addComposerFiles(event.clipboardData.files);
+              return;
+            }
             addPastedImages(event);
             if (event.defaultPrevented) return;
             const pastedText = event.clipboardData.getData("text/plain");
@@ -3506,8 +3531,7 @@ export default function CanvasAgentDock({
               else if (busy) {
                 if (busy) notify("Agent 正在生成，按 Esc 可以停止当前回答");
                 void submitComposer();
-              } else if (queueRef.current.length || queueBarrier) void submitComposer();
-              else void send();
+              } else void submitComposer();
             }
           }}
         />
@@ -3521,15 +3545,16 @@ export default function CanvasAgentDock({
               </button>
               {composerMenu === "add" ? <div className="canvas-agent-dock-composer-popover" role="menu" aria-label="添加到本轮">
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); fileInputRef.current?.click(); }}>
-                  <span aria-hidden="true"><WorkspaceIcon name="upload" size={16} /></span><span><strong>上传文件</strong><small>图片、文本、Office、PDF</small></span>
+                  <span aria-hidden="true"><WorkspaceIcon name="upload" size={16} /></span><span><strong>上传文件</strong><small>图片、文本、Office、PDF、PSD</small></span>
                 </button>
+                <Ps2AeMenuItem count={designCount} onOpen={() => { setComposerMenu(null); openDesigns(); }} />
                 <button type="button" role="menuitem" onClick={() => { setComposerMenu(null); openSkillMenu(""); }}>
                   <SkillIcon size={14} /><span><strong>选择技能</strong><small>指定本轮使用的技能</small></span>
                 </button>
               </div> : null}
             </div>
             <input ref={fileInputRef} className="canvas-agent-dock-file-input" type="file" multiple
-              accept="image/png,image/jpeg,image/webp,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1,.docx,.xlsx,.pptx,.pdf"
+              accept={`image/png,image/jpeg,image/webp,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1,.docx,.xlsx,.pptx,.pdf,${PHOTOSHOP_ACCEPT}`}
               aria-label="上传画布 Agent 附件" onChange={(event) => { void addComposerFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
             {/* 模型类型只切换要编辑的模型；Agent 仍按提示词自动判断任务。 */}
             <div className="canvas-agent-dock-model-control">

@@ -433,6 +433,13 @@ test('long scripts and fenced examples are text material rather than queued imag
 test('plan mode inspection is explicit and only allows the native project reader', () => {
   const mode = shared('./packages/agent-core/interaction-mode');
   assert.equal(mode.isAgentPlanModeProjectRequest('请检查当前项目代码并规划修复方案'), true);
+  assert.equal(mode.isAgentPlanModeProjectRequest('请先查看现有项目结构，再制定修复计划'), true);
+  const planOnlyRequest = '请为当前离线待办网页任务生成完整执行计划，列明项目文件、语法检查、启动、HTTP smoke test 和停止服务步骤。此轮只生成计划，确认前不要创建目录、写文件或执行命令。';
+  assert.equal(mode.isAgentExplicitPlanRequest(planOnlyRequest), true);
+  assert.equal(mode.isAgentPlanModeProjectRequest(planOnlyRequest), false,
+    'listing project files and syntax checks as planned work is not a request to inspect the existing project');
+  assert.equal(mode.isAgentPlanModeProjectRequest('已选工作项目就是 D:\\测试；请继续生成新工具的完整执行计划，列明文件创建、启动和核验，回执后我将确认执行。'), false,
+    'planning a new deliverable does not require reading existing project files');
   assert.equal(mode.isAgentPlanModeProjectRequest('给我讲讲什么是 TypeScript'), false);
   assert.equal(mode.isAgentPlanModeToolAllowed('project_files_read'), true);
   assert.equal(mode.isAgentPlanModeToolAllowed('project_files_write'), false);

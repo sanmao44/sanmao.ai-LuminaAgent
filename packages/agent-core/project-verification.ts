@@ -24,7 +24,17 @@ export function commandCheck(command: string): Check | undefined {
 export function inspection(command: string) {
   if (/^(?:node|npm|pnpm|yarn|bun|python3?|git|cargo|tsc)(?:\.cmd|\.exe)? --version$/iu.test(command)) return true;
   return !/[;&|<>`\r\n]|\$\(|--output\b/iu.test(command)
-    && /^(?:get-(?:command|childitem|content|item)|ls|cat|rg|where\.exe|git\s+(?:status|diff|log|show))(?:\s|$)/iu.test(command);
+    && /^(?:get-(?:command|childitem|content|item)|ls|cat|rg|grep|egrep|fgrep|findstr|where\.exe|git\s+(?:grep|status|diff|log|show))(?:\s|$)/iu.test(command);
+}
+
+/** Common read-only search CLIs use exit code 1 for a completed search with no matches. */
+export function isExpectedReadOnlySearchMiss(command: string, exitCode: unknown) {
+  if (exitCode !== 1 || commandCheck(command) || !inspection(command)) return false;
+  const executable = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))/u.exec(command.trim());
+  const basename = (executable?.[1] || executable?.[2] || executable?.[3] || '').split(/[\\/]/u).at(-1)?.replace(/\.exe$/iu, '');
+  const search = basename?.toLowerCase();
+  return search === 'rg' || search === 'grep' || search === 'egrep' || search === 'fgrep' || search === 'findstr'
+    || (search === 'git' && /^git(?:\.exe)?\s+grep(?:\s|$)/iu.test(command.trim()));
 }
 
 type Requirement = { kind: Check; command?: string };
@@ -144,7 +154,7 @@ export function requestedChecks(scope?: AgentVerificationScope): Requirement[] {
   for (const [kind, pattern] of Object.entries(checks)) {
     if (pattern.test(active) && !result.some(item => item.kind === kind)) result.push({ kind: kind as Check });
   }
-  const codeWork = /(?:修复|重构|实现|开发|编程)|(?:修改|编辑|优化|更新|变更|写|编写).{0,30}(?:代码|源码|功能|模块|接口|bug|缺陷)|(?:验证|检查).{0,20}(?:代码|源码|程序|功能|模块|工具|应用|bug|修复结果)|\b(?:fix|refactor|implement|develop|modify|update)\b|\b(?:write|edit|verify|check)\s+(?:the\s+)?(?:code|source|feature|module|application|bug|fix)\b/iu;
+  const codeWork = /(?:修复|重构|实现|开发|编程)|(?:修改|编辑|优化|更新|变更|写|编写).{0,30}(?:代码|源码|功能|模块|接口|bug|缺陷)|(?:验证|检查).{0,20}(?:程序|功能|模块|工具|应用|bug|修复结果)|\b(?:fix|refactor|implement|develop|modify|update)\b|\b(?:write|edit|verify|check)\s+(?:the\s+)?(?:feature|module|application|bug|fix)\b/iu;
   if (!result.length && !excluded && codeWork.test(goal)) result.push({ kind: 'verify' });
   return result;
 }

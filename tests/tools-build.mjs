@@ -25,6 +25,8 @@ const MODULES = [
   'packages/contracts/project-worktree',
   'packages/contracts/project-filesystem',
   'packages/contracts/sanmao-docs',
+  'packages/contracts/photoshop',
+  'packages/contracts/ps2ae',
   'packages/contracts/plugin',
   'packages/contracts/agent',
   'packages/contracts/video-download',

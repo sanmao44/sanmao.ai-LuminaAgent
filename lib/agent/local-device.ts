@@ -295,6 +295,17 @@ export function readWingetInstallerMetadata(output: string) {
   if (!filename || filename.length > 180) throw new Error('WINGET_INSTALLER_METADATA_UNCONFIRMED');
   return { url, sha256: hashes[0].toLowerCase(), filename };
 }
+
+/** Read one exact package version from the English WinGet `show` output. */
+export function readWingetPackageVersion(packageId: string, output: string) {
+  if (!validLocalPackageId(packageId)) throw new Error('WINGET_VERSION_UNCONFIRMED');
+  const escapedId = packageId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  if (!new RegExp(`\\[${escapedId}\\]`, 'u').test(output)) throw new Error('WINGET_VERSION_UNCONFIRMED');
+  const versions = [...output.matchAll(/^\s*Version:\s*([^\s]+)\s*$/gimu)].map(match => match[1]);
+  if (versions.length !== 1 || !validPackageVersion(versions[0])) throw new Error('WINGET_VERSION_UNCONFIRMED');
+  return versions[0];
+}
+
 function manifestInstallerDownloader(runWinget: WingetRunner): LocalInstallerDownloader {
   return async (packageId, version, directory, signal) => {
     const result = await runWinget([
@@ -399,14 +410,35 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
     },
     async download(packageId, version, signal, destination = 'downloads', projectDirectory?: string): Promise<LocalPackageDownload> {
       const args = exactArgs(packageId);
-      if (platform !== 'win32' || !validPackageVersion(version)) throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');
+      if (platform !== 'win32' || version !== undefined && !validPackageVersion(version)) {
+        throw new Error(platform === 'win32' ? 'INVALID_VERSION' : 'WINGET_UNAVAILABLE');
+      }
       if (destination !== 'downloads' && destination !== 'desktop' && destination !== 'project') throw new Error('INVALID_DESTINATION');
       if (destination === 'project') await ensureProjectDownloadsDirectory(projectDirectory);
       await checkSource(signal);
-      if (resumableDownload) {
-        const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, true, projectDirectory);
+      let resolvedVersion = version;
+      if (!resolvedVersion && resumableDownload) {
+        // Avoid handing a current-version download to WinGet's opaque 5-minute
+        // process. The exact package identity and official installer metadata
+        // let the resumable adapter provide progress, hash verification and
+        // restart safety instead.
         try {
-          const receipt = await resumableDownload(packageId, version, directory, signal);
+          const shown = await runWinget([
+            'show', '--source', 'winget', '--id', packageId, '--exact',
+            '--disable-interactivity', '--output-locale', 'en-US',
+          ], signal, 30_000);
+          if (shown.code === 0) resolvedVersion = readWingetPackageVersion(packageId, shown.output);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          // Metadata discovery is a safe read-only probe. If the source does
+          // not expose a parseable record, keep the opaque WinGet fallback
+          // rather than claiming that the package cannot be downloaded.
+        }
+      }
+      if (resumableDownload && resolvedVersion) {
+        const directory = await createDownloadDirectory(homeDirectory, packageId, resolvedVersion, destination, signal, query, true, projectDirectory);
+        try {
+          const receipt = await resumableDownload(packageId, resolvedVersion, directory, signal);
           return { status: 'completed', directory, files: [{ path: receipt.path, size: receipt.size, sha256: receipt.sha256 }] };
         } catch (error) {
           if (signal.aborted) throw error;
@@ -414,11 +446,11 @@ export function createLocalDevicePort(dependencies: LocalDeviceDependencies = {}
           return { status: 'unknown', directory, files };
         }
       }
-      const directory = await createDownloadDirectory(homeDirectory, packageId, version, destination, signal, query, false, projectDirectory);
+      const directory = await createDownloadDirectory(homeDirectory, packageId, version ?? 'latest', destination, signal, query, false, projectDirectory);
       let status: LocalPackageDownload['status'] = 'unknown';
       let retryable = false;
       try {
-        const { code } = await runWinget(['download', ...args, '--version', version, '--download-directory', directory], signal, 300_000);
+        const { code } = await runWinget(['download', ...args, ...(version ? ['--version', version] : []), '--download-directory', directory], signal, 300_000);
         status = code === 0 ? 'completed' : 'failed';
         retryable = code !== 0;
       } catch (error) {

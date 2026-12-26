@@ -68,6 +68,9 @@ import { agentGeneratedChatFiles, controlAssistantRun, pollAgentProgress, reques
 import AgentRunPauseButton from '@/components/AgentRunPauseButton';
 import AgentPlanProposalMessage from '@/components/AgentPlanProposalMessage';
 import AgentPlanModeMenuItem from '@/components/AgentPlanModeMenuItem';
+import Ps2AeMenuItem from '@/components/ps2ae/Ps2AeMenuItem';
+import { usePs2AeFiles } from '@/components/ps2ae/Ps2AeFiles';
+import { PHOTOSHOP_ACCEPT, isPhotoshopFile } from '@/packages/contracts/photoshop';
 import { editConversationMemory, prepareConversationMemory, selectRelevantConversationMessages, validConversationMemory } from '@/lib/agent-memory';
 import AgentMemoryEditor from '@/components/AgentMemoryEditor';
 import AgentPersonaEditor from '@/components/AgentPersonaEditor';
@@ -214,12 +217,14 @@ import { buildGalleryItems } from '@/lib/creation/gallery-items';
 import { storeImages } from '@/lib/image-storage-client';
 import { applyMessageVersion, messageVersionIndex, messageVersionsFor, normalizeAgentModelId, normalizeAssistantImageSources, normalizeChatSession } from '@/lib/conversation/session-normalization';
 import { interruptedAssistantStatus, managedAssistantRunOutcome, retainInterruptedAssistantRun, settleManagedAssistantRunMessage } from '@/lib/conversation/assistant-run-lifecycle';
+import { agentPlanMessageState } from '@/lib/conversation/agent-plan-message';
 import { agentModelIdForSessionWrite, reasoningEffortForSessionWrite, saveSessionAgentModel } from '@/lib/conversation/session-model';
 import { agentProjectForSessionWrite, saveSessionAgentProject } from '@/lib/conversation/session-agent-project';
 import { prepareAgentReferences } from '@/lib/agent/reference-preparation';
 import { historyArtifactFiles, officePdfSourcesForHistory } from '@/lib/agent/artifact-references';
 import { parseHyperframesRequest } from '@/packages/agent-core/hyperframes-request';
 import { selectSanmaoDocsRequest } from '@/packages/agent-core/sanmao-docs-request';
+import { selectPs2AeRequest } from '@/packages/agent-core/ps2ae-request';
 import { parseOfficePdfRequest } from '@/packages/agent-core/office-pdf';
 import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
 import { selectLocalProjectCommand } from '@/lib/agent-routing';
@@ -925,7 +930,7 @@ function EditorModal({ editor, editModelOptions, upscaleModelOptions, defaultUps
 // 引用区可选的文件类型；助手输入框额外允许 Word/Excel/PPT/PDF。
 const referenceAccept = "image/png,image/jpeg,image/webp,video/mp4,video/webm,.txt,.md,.markdown,.json,.csv,.tsv,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.sql,.xml,.svg,.yaml,.yml,.sh,.ps1";
 const agentAudioAccept = "audio/*,.mp3,.wav,.m4a,.mp4,.aac,.flac,.ogg,.oga,.opus,.webm";
-const agentReferenceAccept = `${referenceAccept},.docx,.xlsx,.pptx,.pdf`;
+const agentReferenceAccept = `${referenceAccept},.docx,.xlsx,.pptx,.pdf,${PHOTOSHOP_ACCEPT}`;
 const agentUploadAccept = `${agentReferenceAccept},${agentAudioAccept}`;
 const agentAudioExtensions = new Set(['mp3', 'wav', 'm4a', 'mp4', 'aac', 'flac', 'ogg', 'oga', 'opus', 'webm']);
 function isAgentAudioAttachment(file) {
@@ -2122,6 +2127,13 @@ export default function Page() {
     const [agentSkillActive, setAgentSkillActive] = useState(0);
     const [agentSkills, setAgentSkills] = useState<SkillPickerEntry[]>([]);
     const [agentSkillId, setAgentSkillId] = useState('');
+    const ps2AeFiles = usePs2AeFiles(activeChatId, agentDraftValue, agentSkillId, agentFiles, (used)=>{
+        const ids = new Set(used.map((file)=>file.id));
+        setAgentFiles((old)=>old.filter((file)=>!ids.has(file.id)));
+        setAgentRefs((old)=>old.filter((ref)=>!ids.has(ref.id)));
+        setAgentSkillId('');
+        setAgentInput('');
+    });
     const agentSkillMenuFromSlashRef = useRef(false);
     const chatAutoFollowRef = useRef(false);
     const chatScrollAfterCommitRef = useRef(false);
@@ -2674,11 +2686,7 @@ export default function Page() {
     const activeAgentBusy = activeChatId ? busyChatIds.includes(activeChatId) : false;
     const [activeAssistantRunStatus, setActiveAssistantRunStatus] = useState(null);
     const waitingAssistantRunStatus = activeAssistantRunStatus?.state === 'waiting_for_input' ? activeAssistantRunStatus : null;
-    const planRequestForMessage = (message) => {
-        const runId = message.assistantRun?.runId;
-        const status = activeAssistantRunStatus?.runId === runId ? activeAssistantRunStatus : message.agentRunStatus;
-        return status?.inputRequest?.planProposal ? status.inputRequest : undefined;
-    };
+    const planRequestForMessage = (message) => agentPlanMessageState(message, activeAssistantRunStatus);
     const agentMessageSelectionActive = agentMessageSelectionMode || shareSelectionMode;
     /* 助手光球相位：欢迎页主视觉、输入区状态条、消息头像共用同一份判断。 */
     const agentOrbStatus = useMemo(()=>{
@@ -4653,10 +4661,11 @@ export default function Page() {
         }
     }
     async function addAgentAttachments(files) {
-        const incoming = Array.from(files);
-        const media = incoming.filter((file)=>file.type.startsWith('image/') || file.type.startsWith('video/'));
-        const audio = incoming.filter((file)=>isAgentAudioFileInput(file));
-        const documents = incoming.filter((file)=>!file.type.startsWith('image/') && !file.type.startsWith('video/') && !isAgentAudioFileInput(file));
+        const incoming = ps2AeFiles.take(files);
+        if (!incoming.length) return;
+        const media = incoming.filter((file)=>!isPhotoshopFile(file) && (file.type.startsWith('image/') || file.type.startsWith('video/')));
+        const audio = incoming.filter((file)=>!isPhotoshopFile(file) && isAgentAudioFileInput(file));
+        const documents = incoming.filter((file)=>!media.includes(file) && !audio.includes(file));
         const existingAudioCount = agentFiles.filter((file)=>isAgentAudioAttachment(file)).length;
         if (audio.length && agentAudioUpload) {
             notify('音频正在上传，请完成后再添加另一条音频');
@@ -4728,6 +4737,7 @@ export default function Page() {
             // 逐个解析：Office/PDF 要走服务端，并发解析几个大文件容易把内存顶满。
             const parsed = [];
             for (const file of documents.slice(0, room)) parsed.push(await readAgentChatFile(file, uid));
+            ps2AeFiles.remember(parsed, documents);
             const totalBytes = [
                 ...agentFiles.filter((file)=>!isAgentAudioAttachment(file)),
                 ...parsed
@@ -6575,14 +6585,22 @@ export default function Page() {
             activity = { stage: 'answering', message: '任务已继续，正在处理…' };
         }
         if (!activity) return;
-        const updated = current.map((message) => message.id === request.pendingId ? {
-            ...message,
-            activity,
-            ...(message.pending && ['waiting_for_input', 'paused', 'pausing'].includes(previousState) && status.state === 'running' && !request.partialText
-                ? { content: activity.message } : {})
-        } : message);
+        const updated = current.map((message) => {
+            if (message.id !== request.pendingId) return message;
+            const { agentRunStatus: _previousRunStatus, ...rest } = message;
+            return {
+                ...rest,
+                ...(status.state === 'waiting_for_input' ? { agentRunStatus: status } : {}),
+                activity,
+                ...(message.pending && ['waiting_for_input', 'paused', 'pausing'].includes(previousState) && status.state === 'running' && !request.partialText
+                    ? { content: activity.message } : {})
+            };
+        });
         pendingChatMessagesRef.current.set(sessionId, updated);
         if (activeChatIdRef.current === sessionId) setMessages(updated);
+        if (status.state === 'waiting_for_input' && previousState !== 'waiting_for_input') {
+            void persistAgentSession(sessionId, updated).catch(() => undefined);
+        }
     }
     async function preserveInterruptedTurn(sessionId, request, error) {
         const retained = retainInterruptedAssistantRun(pendingChatMessagesRef.current.get(sessionId) || [], request, error);
@@ -6932,11 +6950,15 @@ export default function Page() {
     function startNewChat() {
         pauseChatAutoFollow();
         ++agentDraftProjectScope.current;
+        const retainedProject = projectAccess.projectGrant?.directory
+            && projectAccess.access?.projects.includes(projectAccess.projectGrant.directory)
+            ? projectAccess.projectGrant.directory
+            : agentTerminalProjectReady ? agentProjectDirectory : null;
         activeChatIdRef.current = null;
         agentPersonaRef.current = '';
         setActiveChatId(null);
         setDraftAgentModelId('auto');
-        setDraftAgentProject(null);
+        setDraftAgentProject(retainedProject);
         setDraftAgentReasoningEffort('auto');
         setMessages([]);
         setActiveAssistantRunStatus(null);
@@ -7516,7 +7538,16 @@ export default function Page() {
             ? selectLocalProjectCommand(rawContent) : null;
         const deviceRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task && !explicitSkillId && !incomingReferences.length && !incomingFiles.length && !overrideRefs?.length
             ? selectLocalDeviceRequest(rawContent) : undefined;
-        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest);
+        const hasTurnAttachments = Boolean(incomingFiles.length || incomingReferences.length || overrideRefs?.length);
+        const ps2AeCommand = requestInteractionMode !== 'conversation' && requestInteractionMode !== 'plan' && !task && !queuedTurn?.task
+            && selectPs2AeRequest(rawContent, explicitSkillId, hasTurnAttachments);
+        if (ps2AeCommand && hasTurnAttachments) {
+            if (!queuedTurn && !overrideRefs && ps2AeFiles.canUseDraft) return ps2AeFiles.open();
+            const message = '请从「＋」打开「ps图层整理」，选择 PSD 或 PSB 原稿。其他附件不会交给 Photoshop。';
+            if (queuedTurn) throw new Error(message);
+            return notify(message);
+        }
+        const localCommand = Boolean(officePdfCommand || renderCommand || fixedCommand || deviceRequest || ps2AeCommand);
         const docsRequest = requestInteractionMode !== 'conversation' && !task && !queuedTurn?.task ? selectSanmaoDocsRequest(rawContent, explicitSkillId) : null;
         if (!availableChatModels.length && !hasAudioAttachment && !localCommand && !docsRequest) {
             if (queuedTurn) throw new Error('排队消息启动时没有可用对话模型，消息已保留在队列中');
@@ -9392,12 +9423,14 @@ export default function Page() {
                         children: [
                             section === 'agent' && /*#__PURE__*/ _jsxs("section", {
                                 className: "agent-page",
+                                onClick: ps2AeFiles.openFromChat,
                                 onDragOver: (e)=>e.preventDefault(),
                                 onDrop: (e)=>{
                                     e.preventDefault();
                                     if (e.dataTransfer.files?.length) void addAgentAttachments(e.dataTransfer.files);
                                 },
                                 children: [
+                                    ps2AeFiles.dialog,
                                     !messages.length ? /*#__PURE__*/ _jsx(AgentWelcome, {
                                         orbState: agentOrbStatus.phase,
                                         examples: examples,
@@ -9609,12 +9642,12 @@ export default function Page() {
                                                                     className: message.pending ? 'pending' : '',
                                                                     text: message.content
                                                                 }),
-                                                                 message.role === 'assistant' && message.pending && planRequestForMessage(message)?.planProposal && /*#__PURE__*/ _jsx(AgentPlanProposalMessage, {
-                                                                     runId: message.assistantRun?.runId,
-                                                                     request: planRequestForMessage(message),
+                                                                 message.role === 'assistant' && message.pending && planRequestForMessage(message)?.request?.planProposal && /*#__PURE__*/ _jsx(AgentPlanProposalMessage, {
+                                                                     runId: planRequestForMessage(message)?.runId,
+                                                                     request: planRequestForMessage(message)?.request,
                                                                      onSubmitGuidance: submitActiveAssistantGuidance,
                                                                      onConfirmed: ()=>setAgentInteractionModePreference('work')
-                                                                 }, String(message.assistantRun?.runId || '') + ':' + String(planRequestForMessage(message)?.questionId || '')),
+                                                                 }, String(planRequestForMessage(message)?.runId || '') + ':' + String(planRequestForMessage(message)?.request?.questionId || '')),
                                                                  message.files?.length ? /*#__PURE__*/ _jsx(AgentChatFileList, {
                                                                      files: message.files,
                                                                      Icon,
@@ -9794,10 +9827,12 @@ export default function Page() {
                                                     onCancel: resetMessageSelection,
                                                     onDeleteSelected: ()=>void deleteSelectedAgentMessages()
                                                 }),
+                                                ps2AeFiles.receipt,
+                                                ps2AeFiles.shortcut,
                                                 agentRefs.length > 0 && /*#__PURE__*/ _jsx(CreativeReferenceStrip, {
                                                     refs: agentRefs,
                                                     Icon,
-                                                    onAdd: (files)=>void addReferences(files, 'agent'),
+                                                    onAdd: (files)=>Array.from(files).some(isPhotoshopFile) ? void addAgentAttachments(files) : void addReferences(files, 'agent'),
                                                     onRemove: (id)=>{
                                                         setAgentRefs((old)=>old.filter((x)=>x.id !== id));
                                                         setAgentFiles((old)=>old.filter((file)=>file.id !== id));
@@ -9888,6 +9923,11 @@ export default function Page() {
                                                     transformPastedText: (value)=>replaceNaturalReferenceLabels(value, agentRefs).value,
                                                     onPaste: (event)=>{
                                                         const files = Array.from(event.clipboardData.files || []);
+                                                        if (files.some(isPhotoshopFile)) {
+                                                            event.preventDefault();
+                                                            void addAgentAttachments(files);
+                                                            return;
+                                                        }
                                                         if (files.some((file)=>file.type.startsWith('image/') || file.type.startsWith('video/'))) {
                                                             event.preventDefault();
                                                             void addReferences(files, 'agent');
@@ -10014,6 +10054,7 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("small", { children: agentTerminalSessionActive ? "运行中" : agentTerminalProjectReady ? "交互会话" : "需选项目" })
                                                                                         ]
                                                                                     }),
+                                                                                    /*#__PURE__*/ _jsx(Ps2AeMenuItem, { count: ps2AeFiles.count }),
                                                                                     /*#__PURE__*/ _jsx(AgentPlanModeMenuItem, {
                                                                                         Icon: Icon,
                                                                                         mode: agentInteractionMode,

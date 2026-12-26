@@ -1,0 +1,101 @@
+.page {
+  height: 100vh;
+  height: 100dvh;
+  overflow: auto;
+  background: var(--modern-bg);
+  color: var(--modern-ink);
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  scrollbar-color: var(--modern-line-strong) transparent;
+}
+.wrap { width: min(900px, 100% - 48px); margin: 0 auto; padding: clamp(20px, 5vh, 56px) 0 44px; }
+.page :where(nav, .actions, .navigator) :is(a, button) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--modern-accent-ink);
+  text-decoration: none;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.page nav a { color: var(--modern-secondary); margin-bottom: 10px; font-weight: 500; }
+.page :is(a, button):focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 4px; }
+.page :is(.link, nav a):hover { text-decoration: underline; }
+.sheet {
+  --pad: clamp(22px, 4.2vw, 44px);
+  background: var(--modern-panel);
+  border: 1px solid var(--modern-line);
+  border-radius: 18px;
+  box-shadow: var(--modern-shadow);
+  padding-inline: var(--pad);
+}
+.sheet h1, .sheet h2, .sheet p, .sheet figure { margin: 0; }
+.sheet h1 { font-size: clamp(25px, 4vw, 32px); line-height: 1.35; letter-spacing: -.022em; margin-bottom: 12px; }
+.sheet h2 { font-size: 18px; line-height: 1.45; }
+.sheet p { color: var(--modern-secondary); }
+.header { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: var(--pad); align-items: center; padding: var(--pad) 0; }
+.actions { display: flex; align-items: center; gap: 6px 20px; flex-wrap: wrap; margin-top: 22px; }
+.page button.link { background: transparent; padding: 0; border: 0; }
+.page button.link:disabled { opacity: .7; cursor: wait; }
+.page .primary {
+  background: var(--modern-accent);
+  color: var(--modern-panel);
+  min-height: 44px;
+  font-size: 14px;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 18px;
+  box-shadow: var(--modern-action-shadow);
+}
+.page .primary:disabled { opacity: .72; cursor: wait; }
+.page .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--modern-accent), var(--modern-ink) 13%); }
+.sheet .status { margin-top: 10px; font-size: 13px; color: var(--modern-muted); }
+.example { background: var(--modern-panel-2); border: 1px solid var(--modern-line); border-radius: 11px; font-size: 13px; }
+.example figcaption, .example li { display: flex; gap: 9px; align-items: center; padding-inline: 15px; }
+.example figcaption { border-bottom: 1px solid var(--modern-line); min-height: 39px; font-weight: 600; }
+.example small { margin-left: auto; color: var(--modern-muted); font-weight: 400; }
+.example ul { list-style: none; margin: 7px 0; padding: 0; }
+.example li { min-height: 30px; }
+.example .child { padding-left: 58px; color: var(--modern-secondary); }
+.example .child svg { color: var(--modern-accent-ink); }
+.example .hidden { color: var(--modern-muted); }
+.guide, .navigator { border-top: 1px solid var(--modern-line); padding: 26px 0; }
+.guide ol { margin: 18px 0 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 18px; }
+.guide li { counter-increment: step; position: relative; padding-inline-start: 36px; }
+.guide li::before {
+  content: counter(step);
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 24px;
+  line-height: 24px;
+  color: var(--modern-accent-ink);
+  background: var(--modern-accent-soft);
+  border-radius: 7px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+.guide p { margin-top: 3px; }
+.sheet bdi { color: var(--modern-ink); font-weight: 500; }
+.navigator { display: flex; align-items: center; gap: 18px 42px; }
+.navigator span { font-size: 12px; color: var(--modern-muted); margin-left: 4px; font-weight: 400; }
+.navigator p { margin-top: 6px; }
+.navigator a { flex-shrink: 0; }
+@media (max-width: 740px) {
+  .wrap { width: min(560px, 100% - 24px); padding-block: 10px 24px; }
+  .header { grid-template-columns: 1fr; gap: 18px; }
+  .actions { margin-top: 16px; }
+  .navigator { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .guide, .navigator { padding: 21px 0; }
+}
+@media (max-width: 430px) {
+  .sheet { --pad: 18px; }
+  .actions { flex-direction: column; align-items: stretch; }
+  .guide li { padding-inline-start: 30px; }
+}

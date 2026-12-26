@@ -743,6 +743,12 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
   let misses = 0;
   let attemptedAutomaticRecovery = false;
   let disconnected = false;
+  // The run record and its durable result are persisted separately. A worker
+  // can therefore publish `succeeded` a little before the delivery receipt is
+  // visible to the polling endpoint. Keep observing that same terminal run for
+  // a bounded window instead of turning a successful task into a false error.
+  let terminalResultWaitStartedAt: number | undefined;
+  const terminalResultGraceMs = 10_000;
   let lastStatus: AgentAssistantRunStatus | undefined;
   let statusSignature = "";
   let lastCommandSteps = "";
@@ -804,9 +810,23 @@ export async function waitForAssistantRun(runId: string, options: AgentRequestOp
       lastCommandSteps = signature;
     }
     if (reply.run.state === "succeeded" || reply.run.state === "waiting_for_approval") {
-      if (!reply.result) throw new Error("助手任务已结束，但未能读取交付结果。");
+      if (!reply.result) {
+        terminalResultWaitStartedAt ??= Date.now();
+        if (Date.now() - terminalResultWaitStartedAt < terminalResultGraceMs) {
+          await waitForAssistantPoll(Math.max(100, Math.min(intervalMs || 100, 900)), options.signal);
+          continue;
+        }
+        const error = new Error("助手任务已完成，但交付回执暂未同步。请稍后重新打开该任务查看结果。") as AgentInterruptedRunError;
+        error.name = "AgentRunResultSyncError";
+        error.terminalState = reply.run.state;
+        error.resultUnconfirmed = true;
+        if (steps.length) error.commandSteps = steps;
+        throw error;
+      }
+      terminalResultWaitStartedAt = undefined;
       return { ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}) };
     }
+    terminalResultWaitStartedAt = undefined;
     if (reply.run.state === "cancelled") {
       if (reply.result?.cancelled === true && reply.result.resultState === "partial") return {
         ...(reply.result as AgentResponse), ...(steps.length ? { commandSteps: steps } : {}),

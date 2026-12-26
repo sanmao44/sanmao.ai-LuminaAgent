@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AGENT_BROWSER_EXECUTION_LIMITS, agentStripNativeSearchProcess, createAgentApplicationComposition, createAgentRuntimeObserver, type AgentApplicationComposition, type AgentApplicationInfrastructure, type AgentChatContentPart as ChatContentPart, type AgentChatMessage as ChatMessage, type AgentSearchResponse as SearchResponse, type AgentNativeSearchResult as NativeSearchResult, type AgentCompositionRuntime } from '@/apps/api/agent-composition';
+import { preparePs2Ae } from '@/apps/api/agent-ps2ae';
+import { selectPs2AeRequest } from '@/packages/agent-core/ps2ae-request';
 import { runSanmaoDocs } from '@/apps/api/agent-sanmao-docs';
 import { runDeviceTurn } from './agent-local-device';
 import { selectLocalDeviceRequest } from '@/packages/agent-core/local-device-request';
@@ -20,10 +22,10 @@ import { projectFilesReadTool, projectFilesWriteTool } from '@/lib/tools/project
 import { runProjectRetest, trackProjectRetest } from './agent-project-retest';
 import { PROJECT_TERMINAL_FALLBACK_INSTRUCTIONS, isExecutableProjectCodeRequest, shouldOfferProjectTerminalFallback, shouldPreferProjectTerminalForCodeWork } from '@/lib/agent/project-terminal-fallback';
 import { selectDirectLocalProjectCheck } from '@/packages/agent-core/local-project-check';
-import { directProjectChecks } from '@/packages/agent-core/project-verification';
+import { directProjectChecks, isExpectedReadOnlySearchMiss } from '@/packages/agent-core/project-verification';
 import { selectHyperframesTurn } from '@/packages/agent-core/hyperframes-request';
 import { defaultWritableProjectForAgentWork, isSoftwareProjectBuildRequest } from '@/packages/agent-core/software-project-request';
-import { isAgentPlanModeProjectRequest, isAgentPlanModeToolAllowed, isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
+import { isAgentExplicitPlanRequest, isAgentPlanModeProjectRequest, isAgentPlanModeToolAllowed, isWorkModeProjectIncident } from '@/packages/agent-core/interaction-mode';
 import { runAgentOfficePdfExport } from '@/apps/api/agent-office-pdf';
 import { runAgentBrowserLink } from '@/apps/api/agent-browser-link';
 import { createWorkspaceTextDelivery } from '@/apps/api/agent-text-delivery';
@@ -126,7 +128,7 @@ import { planAgentRequest } from '@/packages/agent-core/request-planning';
 import { isExecutableImageIntent, isImageDeliverable, resolveImageTurnIntent } from '@/packages/tool-runtime/image-turn-policy';
 import { normalizeImagePromptBatch } from '@/packages/tool-runtime/image-capability';
 import { approvalServerDigest, originalJobServer, jobReadObservation, readbackInputDigest } from '@/apps/api/agent-mcp-job';
-import { conflictingMediaWrites, mediaBatchCorrection, mediaBatchIncomplete, uniqueMcpWrites, mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, pendingProjectTerminalCompletionPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
+import { conflictingMediaWrites, hasRequiredExecutionToolCall, mediaBatchCorrection, mediaBatchIncomplete, uniqueMcpWrites, mcpFollowupIncompleteMessage, mcpFollowupPartialMessage, mcpFollowupStopMessage, mcpFollowupSummaryPrompt, pendingProjectTerminalCompletionPrompt, recoverInitialToolCalls, runCapabilityFollowups, runMcpCapabilityFollowup } from '@/apps/api/agent-execution';
 import type { AgentHttpInput } from '@/apps/api/agent-http-contract';
 import { applicationJson as createApplicationJson, publicModelInputError, type AgentAssistantCheckpointInput } from '@/apps/api/agent-application-contract';
 import { formatAgentCapabilitySnapshot } from '@/packages/agent-core/capability-snapshot';
@@ -785,9 +787,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
     releaseRuntimeRequest = await beginRuntimeRequest('agent');
     if (execution) await checkpoint();
     let body = input.body;
-    const interactionMode = resolveAgentInteractionMode(body.interactionMode);
-    const interactionModeProvenance = isAgentInteractionModeProvenance(body.interactionModeProvenance)
-      ? body.interactionModeProvenance : 'legacy-default';
+    const requestedInteractionMode = resolveAgentInteractionMode(body.interactionMode);
+    const latestUserInstruction = Array.isArray(body.messages)
+      ? [...body.messages].reverse().find((message) => message.role === 'user')?.content
+      : undefined;
+    const inferredPlanMode = !body.task
+      && (body.source !== 'canvas' || body.executionMode === 'agent-dock')
+      && isAgentExplicitPlanRequest(typeof latestUserInstruction === 'string'
+        ? latestUserInstruction : typeof body.intentText === 'string' ? body.intentText : '');
+    const interactionMode = inferredPlanMode ? 'plan' : requestedInteractionMode;
+    const interactionModeProvenance = inferredPlanMode ? 'intent-inferred' as const
+      : isAgentInteractionModeProvenance(body.interactionModeProvenance)
+        ? body.interactionModeProvenance : 'legacy-default';
     const conversationMode = interactionMode === 'conversation';
     const planMode = interactionMode === 'plan';
     // The interaction mode is a server-resolved per-turn preference. A
@@ -914,8 +925,17 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       ? (typeof body.intentText === 'string' && body.intentText.trim() ? body.intentText : latestMessage.content)
       : '';
     const previousUser = messages.slice(0, -1).findLast((message) => message.role === 'user');
+    const previousUserTexts = messages.slice(0, -1).filter((message) => message.role === 'user')
+      .slice(-4).map((message) => message.content);
+    const recentAssistantText = messages.slice(-12, -1).filter((message) => message.role === 'assistant')
+      .map((message) => message.content).join('\n');
+    const recentAssistantAcknowledgedIncomplete = /(?:验收未通过|调用失败|工具调用失败|尚未完成|尚未确认|没有确认.{0,12}(?:下载|安装|执行)|没有(?:下载|安装|执行)|未能.{0,18}(?:下载|安装|执行|完成)|无法.{0,18}(?:下载|安装|执行|完成)|不能.{0,18}(?:下载|安装|执行|完成)|failed|not completed|unable to.{0,24}(?:download|install|execute))/iu.test(recentAssistantText);
     const device = !conversationMode && !planMode && !body.skillId && !canvasTargetNodeIds.length
-      && selectLocalDeviceRequest(standaloneInstruction, { previousUserText: previousUser?.content });
+      && selectLocalDeviceRequest(standaloneInstruction, {
+        previousUserText: previousUser?.content,
+        previousUserTexts,
+        allowIncompleteContinuation: recentAssistantAcknowledgedIncomplete,
+      });
     if (device) {
       const original = incoming.at(-1);
       const attachments = [original?.files, original?.references, original?.images, body.references, body.referenceImages, body.officePdfSources];
@@ -945,6 +965,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         },
       });
       return applicationJson({ ...result, deliverable: 'TEXT', toolSupport: true });
+    }
+    if (!conversationMode && !planMode && standaloneInstruction
+      && selectPs2AeRequest(standaloneInstruction, body.skillId,
+        Boolean(latestMessage?.files?.length || latestMessage?.references?.length || canvasTargetNodeIds.length))) {
+      wantsStream = false;
+      const result = await preparePs2Ae({
+        skillsEnabled: (await getPublicState()).settings.skillsEnabled !== false, skills: skillPorts,
+        signal: requestController.signal, runId: agentRunId, observer: createAgentRuntimeObserver(),
+        blocked: (id) => toolApprovalPolicy(id) === 'block',
+      });
+      if (result.publicError) llmFailure = result.publicError;
+      return result;
     }
     const docsRequest = !conversationMode && !planMode && standaloneInstruction ? selectSanmaoDocsRequest(standaloneInstruction, body.skillId) : null;
     const videoTurn = !conversationMode && !planMode && standaloneInstruction && !docsRequest?.explicit && !latestMessage?.files?.length
@@ -3105,7 +3137,7 @@ ${imageModelText}`;
         },
       );
     }
-    if (canUseEarlyPlainTurn) {
+    if (canUseEarlyPlainTurn && !planMode) {
       const plainMessages = llmMessages.every((item) => typeof item.content === 'string')
         ? llmMessages as Array<ChatMessage & { content: string }>
         : null;
@@ -4493,9 +4525,12 @@ const auditMcpCall = (
     const mediaConflict = () => connector?.generatesMedia && conflictingMediaWrites(toolCalls, name => remoteWrites.has(name));
     const replanMedia = mediaConflict();
     if (replanMedia) toolCalls = [];
-    if (!textDelivery && requiresInitialToolCall && !toolCalls.some((call) => requiredToolNames.has(call.function.name))
-      && !forcedSkillRead) {
-      // An unrelated call is not evidence of progress. Recover before it can have side effects.
+    if (!textDelivery && requiresInitialToolCall && !hasRequiredExecutionToolCall(toolCalls, requiredToolNames)) {
+      // Reading a skill is preparation, not execution evidence. A forced
+      // skill_read must not block the recovery path that asks the model for a
+      // real project, filesystem, browser or MCP call for the user's action.
+      // An unrelated call is not evidence of progress. Recover before it can
+      // have side effects.
       toolCalls = [];
     }
     // Obtain one bounded receipt instead of asking the model to guess project capabilities again.
@@ -5337,6 +5372,11 @@ const auditMcpCall = (
                        ? { kind: 'blocked-write' as const, path: editPath }
                        : undefined;
                const failure = outcome.failure && typeof outcome.failure === 'object' ? outcome.failure as { category?: unknown; code?: unknown } : undefined;
+               const terminalArgs = call.function.name === projectTerminalTool.name ? parseToolArguments(String(call.function.arguments || '{}')) : undefined;
+               const terminalCommand = terminalArgs && typeof terminalArgs === 'object' && !Array.isArray(terminalArgs)
+                 && 'command' in terminalArgs && typeof terminalArgs.command === 'string' ? terminalArgs.command : '';
+               const expectedSearchMiss = failure?.category === 'command' && failure.code === AGENT_PROJECT_TERMINAL_EXIT_NONZERO
+                 && isExpectedReadOnlySearchMiss(terminalCommand, outcome.exitCode);
                toolOutcomes.push({
                  name: String(call.function.name),
                  key: toolOutcomeKey(String(call.function.name), call.function.arguments, outcome),
@@ -5345,6 +5385,7 @@ const auditMcpCall = (
                  error: outcome.error || (!outcome.ok ? outcome.content : undefined),
                  ...(typeof failure?.category === 'string' ? { failureCategory: failure.category as ToolOutcome['failureCategory'] } : {}),
                  ...(typeof failure?.code === 'string' ? { failureCode: failure.code } : {}),
+                 ...(expectedSearchMiss ? { nonFatalFailure: 'search_no_match' as const } : {}),
                  ...(filesystemEditRecovery ? { filesystemEditRecovery } : {}),
                  ...(readKind && outcomeMeta ? { filesystemTextRead: { serverId: outcomeMeta.serverId, kind: readKind, path: readPath } } : {}),
                });

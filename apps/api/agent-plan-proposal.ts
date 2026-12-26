@@ -40,14 +40,18 @@ export function planModeFallbackProposal(instruction: string, modelText = ''): A
       modelSteps[0] || '在确认的授权范围内完成核心工作',
       '核对实际结果并整理交付内容',
     ];
+  const modelRequestedClarification = /(?:[?？]|请(?:你|用户)?(?:先)?(?:确认|选择|补充)|(?:需要|还要|仍需).{0,12}(?:确认|补充)|尚不明确|存在歧义)/iu.test(modelText);
+  const state = modelSteps.length >= 2 && !modelRequestedClarification ? 'ready' as const : 'clarifying' as const;
   return {
     version: 1,
-    state: 'clarifying',
+    state,
     revision: 1,
     objective,
-    summary: '我已根据当前请求整理出计划草案；请确认范围或补充会影响执行的要求。',
+    summary: state === 'ready'
+      ? '我已根据当前目标整理出执行计划；计划确认前不会执行修改或命令。'
+      : '我已根据当前请求整理出计划草案；请确认范围或补充会影响执行的要求。',
     assumptions: ['计划目前只基于对话信息生成；还没有执行修改或命令。'],
-    questions: [{
+    questions: state === 'ready' ? [] : [{
       id: 'plan-scope',
       prompt: '这份计划的范围是否符合你的预期？',
       options: [

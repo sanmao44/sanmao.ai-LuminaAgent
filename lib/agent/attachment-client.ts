@@ -1,4 +1,6 @@
 import { compressReferenceDataUrl, optimizeCanvasUploadFile } from "../canvas/api";
+import { isPhotoshopFile } from "../../packages/contracts/photoshop";
+import { readPhotoshopSummary } from "./photoshop-attachment";
 import type { ChatFile } from "../client-history";
 import type { CreativeReference } from "../creative-references";
 
@@ -88,6 +90,13 @@ async function binaryAttachmentToChatFile(
 }
 
 export async function readAgentChatFile(file: File, createId: AttachmentIdFactory) {
+  if (isPhotoshopFile(file)) {
+    const { content, truncated } = await readPhotoshopSummary(file);
+    return {
+      id: createId("file"), name: file.name, mimeType: "text/plain;charset=utf-8", content,
+      encoding: "utf8" as const, size: new TextEncoder().encode(content).length, sourceSize: file.size, truncated,
+    } satisfies ChatFile & { sourceSize: number; truncated: boolean };
+  }
   const extension = file.name.split(".").pop()?.toLowerCase() || "";
   if (BINARY_ATTACHMENT_EXTENSIONS.has(extension)) {
     return binaryAttachmentToChatFile(file, extension, createId);
@@ -124,6 +133,9 @@ export async function createCreativeReferenceFromFile(
   file: File,
   options: CreativeReferenceFileOptions,
 ) {
+  if (options.target === "agent" && isPhotoshopFile(file)) {
+    return chatFileToCreativeReference(await readAgentChatFile(file, options.createId), options.createId);
+  }
   if (options.target === "angle" && !file.type.startsWith("image/")) {
     throw new Error("角度控制台只接受图片参考");
   }

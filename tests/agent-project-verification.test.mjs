@@ -7,7 +7,7 @@ const { createDeliveryVerification } = load('./packages/agent-core/delivery-veri
 const { reviewApprovedTerminal } = load('./packages/agent-core/approved-terminal-review');
 const { projectObservation } = load('./packages/tool-runtime/project-observation');
 const { selectLocalProjectCommand } = load('./lib/agent-routing');
-const { directProjectChecks, nextProjectCheck, requestedChecks } = load('./packages/agent-core/project-verification');
+const { directProjectChecks, isExpectedReadOnlySearchMiss, nextProjectCheck, requestedChecks } = load('./packages/agent-core/project-verification');
 const { executeProjectTerminalCapability } = load('./packages/tool-runtime/project-terminal-capability');
 
 function fixture(objective, acceptanceCriteria = []) {
@@ -124,6 +124,48 @@ test('a file-only task completes on exact readback without inventing a code chec
     tools,
   }), [], 'a new runnable CLI project is complete when its requested launch command succeeds');
 });
+
+test('a read-only code-entry audit does not require a project test run', () => {
+  assert.deepEqual(requestedChecks({
+    plan: {
+      objective: '请读取当前项目的目录结构，并检查最可能导致 Agent 只聊天、不执行的代码入口。先实际读取文件，再给出结论。',
+      acceptanceCriteria: [],
+    },
+    projectWork: true,
+    terminalName: 'project_terminal',
+    tools: [],
+  }), [], 'a source audit is complete from its requested reads and findings; it does not imply code changes or runtime validation');
+
+  assert.deepEqual(requestedChecks({
+    plan: { objective: '检查应用功能并验证修复结果。', acceptanceCriteria: [] },
+    projectWork: true,
+    terminalName: 'project_terminal',
+    tools: [],
+  }), [{ kind: 'verify' }], 'runtime checks and repair verification still require independent evidence');
+});
+
+test('only known read-only search CLIs treat exit code 1 as a successful no-match result', () => {
+  for (const command of [
+    'rg -n "missing marker" src',
+    'grep -R -n "missing marker" src',
+    'egrep -n "missing marker" src',
+    'fgrep -n "missing marker" src',
+    'findstr /s /n "missing marker" src\\*.ts',
+    'git grep -n "missing marker" -- src',
+  ]) {
+    assert.equal(isExpectedReadOnlySearchMiss(command, 1), true, command);
+    assert.equal(isExpectedReadOnlySearchMiss(command, 2), false, command);
+  }
+  for (const [command, exitCode] of [
+    ['rg -n "missing marker" src', 2],
+    ['npm test', 1],
+    ['rg -n "missing marker" src > result.txt', 1],
+    ['git status --short', 1],
+  ]) {
+    assert.equal(isExpectedReadOnlySearchMiss(command, exitCode), false, command);
+  }
+});
+
 test('distinct test files, negation and explicit build variants survive receipt matching', () => {
   const { run, gap, check } = fixture('运行 node --test tests/a.test.mjs 和 node --test tests/b.test.mjs，跳过 npm run build:docs，运行 npm run build:web');
   run('node --test tests/a.test.mjs');

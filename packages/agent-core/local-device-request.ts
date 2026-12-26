@@ -34,6 +34,14 @@ function stripConversationalLead(value: string) {
   }
   return text;
 }
+function stripDeviceDeliveryReceiptTail(value: string) {
+  // A receipt request is an output requirement, not part of the software name.
+  // Only strip a completion clause when it asks for verifiable file metadata;
+  // “download, then install” and other follow-up operations remain intact.
+  const match = /(?:[，,；;]\s*)(?:下载|安装|任务|操作)?完成后\s*(?:请|帮我|给我|向我)?(?:返回|提供|告诉我|报告|给出|列出)\s*[^。！？!?]{0,180}$/iu.exec(value);
+  if (!match || !/(?:路径|位置|大小|SHA\s*-?\s*256|哈希|校验)/iu.test(match[0])) return value;
+  return value.slice(0, match.index).trim();
+}
 function stripLocalReadOnlyQualifiers(raw: string) {
   let value = raw.trim();
   for (let index = 0; index < 3; index += 1) {
@@ -50,19 +58,25 @@ const downloadLocation = /(?:[，,、。:：]?\s*(?:放|保存|存放|存储)?(?
 function packageRequest(candidate: string, action: 'inspect' | 'install' | 'download'): LocalDeviceRequest | undefined {
   const location = action === 'download' ? downloadLocation.exec(candidate) : null;
   const target = location ? candidate.slice(0, location.index).trim() : candidate;
-  const name = compact(target
+  const name = compact(stripDesktopPackageQualifier(target
     .replace(/(?:的)?(?:离线)?安装(?:程序包|程序|包|文件|器)$/u, '')
     .replace(/\s*(?:installer|installation(?: package)?|setup(?:\.exe)?)$/iu, '')
     .replace(/(?:的)?(?:官方版|最新版|官方|最新)$/u, '')
     .replace(/^(?:the|a|an)\s+/iu, '')
     .replace(/^(?:windows|pc|桌面|电脑)版/u, '')
-    .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)?$/u, ''));
+    .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)?$/u, '')));
   const item = packages.find(aliases => aliases.some(alias => compact(alias) === name));
   if (!item) return;
   const packageId = item[0];
   if (action !== 'download') return { kind: 'package', packageId, action };
   const destination: LocalDownloadDestination = location?.[1] === '桌面' || location?.[2]?.toLowerCase() === 'desktop' ? 'desktop' : 'downloads';
   return { kind: 'package', packageId, action, ...(destination === 'desktop' ? { destination } : {}) };
+}
+function stripDesktopPackageQualifier(value: string) {
+  return value
+    .replace(/(?:的)?(?:windows|pc|桌面|电脑|desktop|computer)(?:客户端|版|端|app|application|software|program)?$/iu, '')
+    .replace(/(?:的)?(?:客户端|版|端)(?:应用程序|应用|软件|程序)?$/iu, '')
+    .trim();
 }
 function packageCapabilityQuestion(value: string) {
   return /^(?:请问)?(?:你)?(?:可以|能不能|能否)(?!(?:帮我|替我|为我))(?:直接)?(?:下载|安装).+(?:吗|么)$/u.test(compact(value));
@@ -100,6 +114,7 @@ function unknownPackageRequest(raw: string): LocalDeviceRequest | undefined {
     .replace(/^(?:windows|pc|桌面|电脑)版/u, '')
     .replace(/(?:的)?(?:(?:windows|pc|桌面|电脑)版)?(?:应用程序|客户端|应用|软件|程序)$/u, '')
     .trim();
+  query = stripDesktopPackageQualifier(query);
   const unsupportedDownloadDestination = match.action === 'download'
     && /(?:到\s*[a-z]\s*(?:盘|[:：])|\bto\s+(?:my\s+)?(?:disk|drive)\b)/iu.test(raw);
   if (query.length < 2 || query.length > 80 || unsupportedDownloadDestination || /[\p{Cc}\p{Cf}`'"“”《》<>/\\;|&]/u.test(query)
@@ -186,7 +201,30 @@ function explicitFileDownloadRequest(value: string): LocalDeviceRequest | undefi
   return { kind: 'file', url: urlText, ...(destination === 'desktop' ? { destination } : {}) };
 }
 
-export type LocalDeviceRequestContext = { previousUserText?: unknown };
+export type LocalDeviceRequestContext = {
+  previousUserText?: unknown;
+  previousUserTexts?: readonly unknown[];
+  allowIncompleteContinuation?: boolean;
+};
+
+function isLocalDeviceContinuation(value: string) {
+  const text = value.trim().replace(/[。！？!.?]+$/u, '');
+  return /(?:我知道|我明白|确实)?[^。！？!?]{0,48}(?:没(?:有)?|未)(?:下载|安装|执行|完成)[^。！？!?]{0,48}(?:但|可是|不过)[^。！？!?]{0,40}(?:你|平台|助手)[^。！？!?]{0,30}(?:要|请|得|帮我)[^。！？!?]{0,24}(?:下载|安装|执行|完成)/u.test(text)
+    || /(?:直接)?(?:帮我)?把(?:这个|刚才的|上一个)?任务(?:做完|完成|搞定)|(?:直接)?继续(?:帮我)?(?:完成|执行|下载|安装|做完|搞定)(?:刚才的)?(?:任务|事)?|直接帮我(?:下载|安装|执行|完成)(?:它|这个|刚才的任务)?/u.test(text);
+}
+
+function continuePreviousDeviceRequest(value: string, context: LocalDeviceRequestContext): LocalDeviceRequest | undefined {
+  if (!context.allowIncompleteContinuation || !isLocalDeviceContinuation(value)) return;
+  const previous = [
+    ...(Array.isArray(context.previousUserTexts) ? context.previousUserTexts : []),
+    context.previousUserText,
+  ];
+  for (const candidate of previous.reverse()) {
+    const request = selectLocalDeviceRequest(candidate);
+    if (request?.kind === 'package' && (request.action === 'download' || request.action === 'install')) return request;
+    if (request?.kind === 'disk' || request?.kind === 'applications' || request?.kind === 'system') return request;
+  }
+}
 
 /** Match direct turns and narrowly scoped disk follow-ups. Never mine assistant text, attachments or quoted instructions for host actions. */
 export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceRequestContext = {}): LocalDeviceRequest | undefined {
@@ -194,7 +232,9 @@ export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceReq
   const fileDownload = explicitFileDownloadRequest(value);
   if (fileDownload) return fileDownload;
   if (value.length > 140 || /[\r\n`'"“”《》<>]/u.test(value)) return;
-  const raw = stripLocalReadOnlyQualifiers(value.trim().replace(/[。！？!.?]+$/u, ''));
+  const raw = stripDeviceDeliveryReceiptTail(
+    stripLocalReadOnlyQualifiers(value.trim().replace(/[。！？!.?]+$/u, '')),
+  );
   if (packageCapabilityQuestion(raw)) return;
   const text = compact(stripConversationalLead(raw));
   if (!text) return;
@@ -217,6 +257,8 @@ export function selectLocalDeviceRequest(value: unknown, context: LocalDeviceReq
   }
   const dynamicPackage = unknownPackageRequest(raw);
   if (dynamicPackage) return dynamicPackage;
+  const continued = continuePreviousDeviceRequest(value, context);
+  if (continued) return continued;
   const disk = diskRequest(text, raw);
   if (disk) return disk;
   const followUp = followUpDrive(raw);

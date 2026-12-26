@@ -332,6 +332,18 @@ test('Agent execution boundary owns bounded skill and artifact follow-ups', asyn
   assert.equal(result.trace.length, 2);
 });
 
+test('skill preparation does not count as the requested execution tool', () => {
+  const { hasRequiredExecutionToolCall } = load('./apps/api/agent-execution');
+  const required = new Set(['project_terminal', 'project_files_write']);
+  assert.equal(hasRequiredExecutionToolCall([
+    { id: 'skill-1', function: { name: 'skill_read' } },
+  ], required), false);
+  assert.equal(hasRequiredExecutionToolCall([
+    { id: 'skill-1', function: { name: 'skill_read' } },
+    { id: 'terminal-1', function: { name: 'project_terminal' } },
+  ], required), true);
+});
+
 test('a generated PPT image continues to the presentation tool with its returned ref', async () => {
   const { runCapabilityFollowups } = load('./apps/api/agent-execution');
   const imageRef = '/api/storage/file?name=ppt-visual.png';

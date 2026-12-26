@@ -80,6 +80,7 @@ test('update archives remain the single source of installed updater code', async
   assert.match(windowsUpdaterCore, /protectedProgramEntries/);
   assert.match(windowsUpdaterCore, /用户数据目录不能与程序目录相同/);
   assert.match(windowsUpdaterCore, /function Restore-PreviousProgram/);
+  assert.match(windowsUpdaterCore, /'\.agents', 'update\.json'/);
   assert.match(windowsUpdaterCore, /Move-Item -LiteralPath \$_.FullName -Destination \$backupPath -Force/);
   assert.match(windowsUpdaterCore, /programBackupComplete/);
   assert.match(windowsUpdaterCore, /if \(\$destination -eq \$PSCommandPath\) \{ return \}/);
@@ -88,7 +89,12 @@ test('update archives remain the single source of installed updater code', async
   assert.match(windowsUpdaterCore, /RedirectStandardError \$launcherStderrPath/);
   assert.match(windowsUpdaterCore, /-ArgumentList \$launcherArguments/);
   assert.doesNotMatch(windowsUpdaterCore, /\$launcherCommand =/);
-  assert.match(windowsUpdaterCore, /AddSeconds\(600\)/);
+  assert.match(windowsUpdaterCore, /StartupTimeoutSeconds = 3600/);
+  assert.match(windowsUpdaterCore, /AddSeconds\(\$StartupTimeoutSeconds\)/);
+  assert.match(windowsUpdaterCore, /Stop-StartedLauncherTree/);
+  assert.match(windowsUpdaterCore, /if \(\$rollbackSucceeded -and \(Test-Path -LiteralPath \$backupPath\)\)/);
+  assert.match(windowsUpdaterCore, /旧版程序恢复未完成；程序备份已保留/);
+  assert.match(unixUpdater, /! -name update\.json/);
   assert.match(windowsUpdaterCore, /Write-UpdateProgress 'starting'/);
   assert.match(unixUpdater, /! -name \.agents/);
   assert.match(unixUpdater, /resolve_provider_config_dir/);

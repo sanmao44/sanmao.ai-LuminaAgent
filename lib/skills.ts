@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { EnvHttpProxyAgent } from 'undici';
 import { resolveLocalDataDir } from './data-paths';
 import { normalizePluginOrigin, type PluginOrigin } from '@/packages/contracts/plugin';
+import { PS2AE } from '@/packages/contracts/ps2ae';
 import { SANMAO_DOCS_PUBLIC_PATH, SANMAO_DOCS_SKILL_ID, SANMAO_DOCS_SKILL_NAME } from '@/packages/contracts/sanmao-docs';
 
 /**
@@ -551,13 +552,19 @@ function readSkillDir(dir: string, id: string, pending: boolean): SkillRecord | 
   };
 }
 
-function readBuiltInSanmaoDocs(options: SkillStoreOptions): SkillRecord | null {
-  const bundledDir = path.join(process.cwd(), 'public', SANMAO_DOCS_PUBLIC_PATH.slice(1));
-  const bundled = readSkillDir(bundledDir, SANMAO_DOCS_SKILL_ID, false);
+const bundledSkills = [
+  { id: SANMAO_DOCS_SKILL_ID, name: SANMAO_DOCS_SKILL_NAME, skillPath: SANMAO_DOCS_PUBLIC_PATH },
+  PS2AE,
+];
+const builtInSkill = (id: string) => bundledSkills.find((entry) => entry.id === id);
+
+function readBuiltInSkill(entry: typeof bundledSkills[number], options: SkillStoreOptions): SkillRecord | null {
+  const bundledDir = path.join(process.cwd(), 'public', entry.skillPath.slice(1));
+  const bundled = readSkillDir(bundledDir, entry.id, false);
   if (!bundled) return null;
-  const preferences = readSkillMetaFile(path.join(resolveSkillsDir(options), SANMAO_DOCS_SKILL_ID));
+  const preferences = readSkillMetaFile(path.join(resolveSkillsDir(options), entry.id));
   return {
-    ...bundled, name: SANMAO_DOCS_SKILL_NAME, builtIn: true,
+    ...bundled, name: entry.name, builtIn: true,
     enabled: preferences?.enabled !== false, source: 'local', sourceUrl: '', sourceDir: '',
     useCount: Number(preferences?.useCount) || 0, lastUsedAt: Number(preferences?.lastUsedAt) || 0,
     installer: { kind: 'import', name: 'SANMAO.AI', at: bundled.createdAt }, warnings: [],
@@ -570,15 +577,17 @@ export function listSkills(options: SkillStoreOptions & { includeBuiltIn?: boole
     for (const entry of safeReadDir(root)) {
       if (!entry.isDirectory()) continue;
       const id = normalizeSkillId(entry.name);
-      if (!id || id === SANMAO_DOCS_SKILL_ID) continue;
+      if (!id || builtInSkill(id)) continue;
       const record = readSkillDir(path.join(root, entry.name), id, pending);
       if (record) records.push(record);
     }
   };
   if (options.pending !== true) {
     if (options.includeBuiltIn !== false) {
-      const builtIn = readBuiltInSanmaoDocs(options);
-      if (builtIn) records.push(builtIn);
+      for (const entry of bundledSkills) {
+        const builtIn = readBuiltInSkill(entry, options);
+        if (builtIn) records.push(builtIn);
+      }
     }
     collect(resolveSkillsDir(options), false);
   }
@@ -589,7 +598,8 @@ export function listSkills(options: SkillStoreOptions & { includeBuiltIn?: boole
 export function readSkill(id: unknown, options: SkillStoreOptions = {}): SkillRecord | null {
   const safeId = normalizeSkillId(id);
   if (!safeId) return null;
-  if (safeId === SANMAO_DOCS_SKILL_ID) return options.pending === true ? null : readBuiltInSanmaoDocs(options);
+  const entry = builtInSkill(safeId);
+  if (entry) return options.pending === true ? null : readBuiltInSkill(entry, options);
   const roots: Array<[string, boolean]> = [];
   if (options.pending !== true) roots.push([resolveSkillsDir(options), false]);
   if (options.pending !== false) roots.push([resolvePendingSkillsDir(options), true]);
@@ -671,7 +681,7 @@ export function installSkill(input: InstallSkillInput, options: SkillStoreOption
   if (!body) throw new Error('技能内容不能为空');
   const pending = Boolean(input?.pending);
   const id = resolveSkillId(input?.id || name);
-  if (id === SANMAO_DOCS_SKILL_ID) throw new Error('内置技能标识已保留，请使用其他标识。');
+  if (builtInSkill(id)) throw new Error('内置技能标识已保留，请使用其他标识。');
   const root = pending ? resolvePendingSkillsDir(options) : resolveSkillsDir(options);
   const dir = path.join(root, id);
   if (existsSync(dir) && !input?.overwrite) throw new Error('技能「' + name + '」已存在，请改名或选择覆盖');
@@ -884,7 +894,7 @@ function removeSkillDir(root: string, id: unknown) {
 }
 
 export function deleteSkill(id: unknown, options: SkillStoreOptions = {}) {
-  if (normalizeSkillId(id) === SANMAO_DOCS_SKILL_ID) throw new Error('内置技能可以停用。');
+  if (builtInSkill(normalizeSkillId(id))) throw new Error('内置技能可以停用。');
   return removeSkillDir(resolveSkillsDir(options), id);
 }
 

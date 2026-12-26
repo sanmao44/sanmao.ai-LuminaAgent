@@ -648,6 +648,50 @@ test('provider failures cannot opt into the trusted model input public error cha
   assert.doesNotMatch(JSON.stringify(output), /private upstream body/);
 });
 
+test('PS2AE 主对话和画布助手只提供内置工具入口，不调用模型、网络或桌面', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-ps2ae-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ noChatModel: true, skillDataDir });
+  const skillId = 'builtin-ps2ae';
+  const speak = (content, options) => h.post([{ role: 'user', content }], options);
+  for (const surface of [{}, { source: 'canvas', executionMode: 'agent-dock' }]) {
+    for (const result of [await speak('/ps2ae', surface), await speak('整理这批文件', { ...surface, skillId })]) {
+      assert.equal(result.ok, true);
+      assert.equal(result.skills[0].id, skillId);
+      assert.match(result.message, /\]\(\/ps2ae\)/);
+      assert.equal(result.files.length, 0);
+    }
+  }
+  realSkills.setSkillEnabled(skillId, false, { dataDir: skillDataDir });
+  assert.match((await speak('/ps2ae', {})).message, /技能未启用/);
+  assert.equal(realSkills.readSkill(skillId, { dataDir: skillDataDir }).useCount, 4);
+  assert.equal(h.modelCalls.length + h.externalRouteClassifierCalls.length + h.candidateCalls.length, 0);
+  assert.equal(h.searchCalls.length + h.runtimeLoads.length + h.discoveryCalls.length, 0);
+});
+
+test('PS2AE 普通 PSD 附件与未注册指令不抢占主对话、画布助手或其他技能', async (t) => {
+  const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-ps2ae-attachment-'));
+  t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
+  const h = harness({ skillDataDir, reply: () => ({ content: '普通对话回复。' }) });
+  const summary = 'PSD 只读结构摘要：300 × 160 px，RGB，8 位/通道，3 通道。';
+  const name = '设计稿.psd';
+  const attachments = [
+    { references: [{ id: 'ref', name, kind: 'text', text: summary, mimeType: 'text/plain' }] },
+    { files: [{ id: 'file', name, content: summary, encoding: 'utf8', mimeType: 'text/plain' }] },
+  ];
+  for (const [index, attachment] of attachments.entries()) {
+    const surface = index ? { source: 'canvas', executionMode: 'agent-dock' } : {};
+    for (const content of ['帮我把 PSD 图层整理给 AE 做动画', '/future-psd 获取图层名']) {
+      const output = await h.post([{ role: 'user', content, ...attachment }], { ...surface, intentText: content });
+      assert.equal(output.message, '普通对话回复。');
+      assert.ok(JSON.stringify(h.modelCalls.at(-1)?.payload).includes('只读结构摘要'));
+    }
+    const docs = await h.post([{ role: 'user', content: '/sanmao-docs', ...attachment }], surface);
+    assert.equal(docs.skills[0].id, 'builtin-sanmao-docs');
+  }
+  assert.equal(realSkills.readSkill('builtin-ps2ae', { dataDir: skillDataDir }).useCount, 0);
+});
+
 test('SANMAO.AI 平台指南在两个入口实读资料，跳过模型、联网、MCP 路由', async (t) => {
   const skillDataDir = mkdtempSync(path.join(os.tmpdir(), 'sanmao-docs-app-'));
   t.after(() => rmSync(skillDataDir, { recursive: true, force: true }));
@@ -8081,6 +8125,60 @@ test('a selected project named 测试 can create and read back one file without 
   assert.equal(agent.projectTerminalCalls.length, 0, 'file-level readback is the acceptance evidence; project tests are not required');
   assert.deepEqual(agent.mcpCalls, []);
 });
+test('a read-only project code audit can finish after an rg search returns no matches', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-audit-no-match-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'src', 'agent.ts');
+  mkdirSync(path.dirname(sourcePath), { recursive: true });
+  writeFileSync(sourcePath, 'export async function runAgent() { return executeTools(); }\n');
+  const commands = [];
+  const search = { id: 'audit-search-no-match', type: 'function', function: {
+    name: 'project_terminal', arguments: JSON.stringify({ command: 'rg --fixed-strings "missing-marker" src' }),
+  } };
+  const read = { id: 'audit-read-source', type: 'function', function: {
+    name: 'project_files_read', arguments: JSON.stringify({ operation: 'read', path: 'src/agent.ts' }),
+  } };
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'full' },
+    runProjectTerminal: async (request) => {
+      commands.push(request.command);
+      assert.equal(request.command, 'rg --fixed-strings "missing-marker" src');
+      return { command: request.command, directory: root, exitCode: 1, stdout: '', stderr: '', durationMs: 1,
+        timedOut: false, cancelled: false, outputTruncated: false };
+    },
+    reply: (payload, count) => {
+      const offered = (payload.tools || []).map((tool) => tool.function.name);
+      const searchReceipt = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === search.id);
+      const sourceReceipt = payload.messages.find((message) => message.role === 'tool' && message.tool_call_id === read.id);
+      if (count === 1) {
+        assert.ok(offered.includes('project_terminal'));
+        assert.ok(offered.includes('project_files_read'));
+        return { content: null, tool_calls: [search] };
+      }
+      if (count === 2) {
+        assert.match(searchReceipt?.content || '', /"exitCode":1/u);
+        return { content: null, tool_calls: [read] };
+      }
+      assert.equal(count, 3);
+      assert.match(sourceReceipt?.content || '', /executeTools\(\)/u);
+      return { content: '已读取 src/agent.ts。入口是 runAgent，它会调用 executeTools；搜索词没有匹配项，不影响本次只读审查完成。' };
+    },
+  });
+
+  const result = await agent.post([{ role: 'user', content: '请读取当前项目的目录结构，并检查最可能导致 Agent 只聊天、不执行的代码入口。先实际读取文件，再给出结论。' }], {
+    projectDirectory: root, interactionMode: 'work',
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(result.message, /已读取 src\/agent\.ts/u);
+  assert.equal(result.verificationGap, undefined);
+  assert.deepEqual(commands, ['rg --fixed-strings "missing-marker" src']);
+  assert.equal(readFileSync(sourcePath, 'utf8'), 'export async function runAgent() { return executeTools(); }\n');
+  assert.equal(agent.projectTerminalCalls.length, 1);
+  assert.equal(agent.mcpCalls.length, 0);
+});
+
 test('a standalone project file write delivers from its verified receipt without a model summary call', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-project-file-receipt-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -10326,6 +10424,45 @@ test('automatic mode executes a natural bug-fix request inside the sole authoriz
   assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
 });
 
+test('an explicit plan request in automatic mode returns a confirmation plan without tool discovery or execution', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-inferred-plan-mode-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const proposal = {
+    version: 1, state: 'ready', revision: 1,
+    objective: '交付离线待办清单网页项目', summary: '确认后在选定项目中新建独立目录并完成运行验收。',
+    assumptions: ['只使用 Node 内置模块'], questions: [],
+    steps: [{ id: 'create', title: '创建项目文件', details: '生成页面、脚本、服务端和 README。', outputs: ['四个项目文件'] }],
+    acceptanceCriteria: ['语法检查通过', '真实 smoke test 通过'], risks: [],
+  };
+  let observedPayload;
+  const agent = harness({
+    filesystemRoots: [root], filesystemWriteRoots: [root],
+    publicSettings: { mcpApprovalPolicy: 'ask' },
+    mcpServers: [{ id: 'filesystem-test', name: 'Filesystem', catalogId: 'filesystem', transport: 'stdio', enabled: true, allowWrite: true }],
+    reply: (payload) => {
+      observedPayload = payload;
+      return { content: JSON.stringify(proposal) };
+    },
+  });
+
+  const result = await agent.post([
+    { role: 'user', content: '请在当前已授权项目下新建离线待办清单网页项目，完成后运行语法检查和真实 smoke test。' },
+    { role: 'assistant', content: '我会先整理执行计划。' },
+    { role: 'user', content: '请为当前离线待办网页任务生成完整执行计划，列明项目文件、语法检查、启动、HTTP smoke test 和停止服务步骤。此轮只生成计划，确认前不要创建目录、写文件或执行命令。' },
+  ], { interactionMode: 'auto', projectDirectory: root });
+
+  assert.equal(result.inputRequest?.kind, 'plan_confirmation', JSON.stringify(result));
+  assert.equal(result.inputRequest?.planProposal?.state, 'ready');
+  assert.match(result.message, /计划已整理，确认后才会切换到工作模式执行/u);
+  assert.equal(observedPayload?.messages.some((message) => message.role === 'system' && message.content.includes('计划模式')), true);
+  assert.equal((observedPayload?.tools || []).some((tool) => tool.function.name === 'project_files_read'), false,
+    'a request that only lists planned files and checks must not read the selected project');
+  assert.equal((observedPayload?.tools || []).some((tool) => /project_files_write|project_terminal|filesystem/i.test(tool.function.name)), false);
+  assert.deepEqual(agent.discoveryCalls, []);
+  assert.deepEqual(agent.mcpCalls, []);
+  assert.deepEqual(agent.projectTerminalCalls, []);
+});
+
 test('a provider failure after a verified project check does not mark the completed task as failed', async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sanmao-verified-project-summary-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -10492,7 +10629,7 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
     download: async (id, version, _signal, destination) => {
       if (id === 'Tencent.QQ.NT') assert.equal(destination, 'desktop');
       actions.push('download:' + id);
-      const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + version);
+      const directory = path.resolve('Downloads', 'SANMAO.AI', id + '_' + (version ?? 'latest'));
       return { status: 'completed', directory, files: [{ path: path.join(directory, 'ChromeSetup.exe'), size: 42, sha256: 'a'.repeat(64) }] };
     },
     downloadFile: async (url, _signal, destination) => {
@@ -10533,8 +10670,12 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
   assert.match(download.body.message, /已下载并核对 微信/u);
   const chromeDownload = await execute('帮我下载谷歌浏览器的安装包，放到磁盘上。', binding);
   assert.equal(chromeDownload.body.ok, true);
-  assert.match(chromeDownload.body.message, /已下载并核对 Google Chrome 1\.0/u);
+  assert.match(chromeDownload.body.message, /已下载并核对 Google Chrome 当前版本/u);
   assert.match(chromeDownload.body.message, /ChromeSetup\.exe/u);
+  const bilibiliReceiptDownload = await execute('请帮我下载哔哩哔哩桌面端的安装程序包，下载完成后返回文件路径、文件大小和 SHA-256。', binding);
+  assert.equal(bilibiliReceiptDownload.body.ok, true, JSON.stringify(bilibiliReceiptDownload.body));
+  assert.match(bilibiliReceiptDownload.body.message, /已下载并核对 哔哩哔哩 当前版本/u);
+  assert.match(bilibiliReceiptDownload.body.message, /SHA-256/u);
   const fileStepStart = executionSteps.length;
   const fileDownload = await execute('请帮我下载这个文件到本机：https://downloads.example.org/releases/tool.zip', binding);
   assert.equal(fileDownload.body.ok, true);
@@ -10580,10 +10721,56 @@ test('direct local requests resolve contextual disks, expose each read, and avoi
     ['请介绍硬盘', binding, { intentText: disk }], [disk, binding, { referenceImages: [{}] }]]) {
     assert.equal((await execute(user, local, extra)).body.verificationGap, 'tool_incomplete');
   }
-  assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'resolve:QQ', 'Tencent.QQ.NT', 'download:Tencent.QQ.NT',
-    'resolve:微信', 'Tencent.WeChat', 'download:Tencent.WeChat', 'resolve:Google Chrome', 'Google.Chrome', 'download:Google.Chrome',
+  assert.deepEqual(actions, ['C', 'C', 'D', 'D', 'C', 'D', 'inventory', 'download:Tencent.QQ.NT',
+    'download:Tencent.WeChat', 'download:Google.Chrome', 'download:Bilibili.Bilibili',
     'download-file:https://downloads.example.org/releases/tool.zip', 'resolve:哔哩哔哩', 'Bilibili.Bilibili', 'resolve:Obsidian', 'Obsidian.Obsidian']);
   for (const calls of [agent.modelCalls, agent.searchCalls, agent.discoveryCalls, agent.mcpCalls, agent.externalRouteClassifierCalls, agent.runtimeLoads]) assert.equal(calls.length, 0);
+});
+
+test('main Agent resumes an explicitly unfinished package download from recent user instructions', async (t) => {
+  const projectDirectory = mkdtempSync(path.join(os.tmpdir(), 'sanmao-device-download-project-'));
+  t.after(() => rmSync(projectDirectory, { recursive: true, force: true }));
+  const calls = [];
+  const agent = harness({
+    filesystemRoots: [projectDirectory], filesystemWriteRoots: [],
+    device: {
+      resolvePackage: async (query) => {
+        calls.push(['resolve', query]);
+        assert.equal(query, '哔哩哔哩');
+        return { matches: [{ packageId: 'Bilibili.Bilibili', name: '哔哩哔哩' }], complete: true };
+      },
+      inspect: async (packageId, _signal, purpose) => {
+        calls.push(['inspect', packageId, purpose]);
+        return { installed: null, available: '1.0' };
+      },
+      download: async (packageId, version, _signal, destination) => {
+        calls.push(['download', packageId, version, destination]);
+        const directory = path.resolve('Downloads', 'SANMAO.AI', packageId + '_' + (version ?? 'latest'));
+        return { status: 'completed', directory, files: [{ path: path.join(directory, 'BilibiliSetup.exe'), size: 42, sha256: 'c'.repeat(64) }] };
+      },
+    },
+  });
+  const original = '请帮我下载哔哩哔哩桌面端的安装程序包。';
+  const messages = [
+    { role: 'user', content: original },
+    { role: 'assistant', content: '验收未通过：WinGet 搜索失败，安装包没有下载。' },
+    { role: 'user', content: '我知道肯定没下载，但你要自己帮我下载。' },
+    { role: 'assistant', content: '工具调用失败，请检查已启用的模型或服务商接口。' },
+    { role: 'user', content: '调用失败，为什么你老是报失败？' },
+    { role: 'assistant', content: '当前无法直接帮你下载；没有确认安装包已下载。' },
+    { role: 'user', content: '你可以不用回我，直接帮我把任务做完。' },
+  ];
+  const binding = { owner: 'safe-owner', origin: 'http://localhost' };
+  const response = await agent.postRaw(new Request('http://localhost/api/agent', { method: 'POST', body: JSON.stringify({
+    messages, interactionMode: 'work', webMode: 'off', managedRun: true, runId: 'unfinished-bilibili-download', projectDirectory,
+  }) }), { runId: 'unfinished-bilibili-download', checkpoint: async () => {}, recordCommandStep: () => {},
+    signal: new AbortController().signal }, undefined, binding);
+
+  assert.equal(response.body.ok, true, JSON.stringify(response.body));
+  assert.match(response.body.message, /已下载并核对 哔哩哔哩 当前版本/u);
+  assert.match(response.body.downloadedFiles[0].path, /BilibiliSetup\.exe$/u);
+  assert.deepEqual(calls, [['download', 'Bilibili.Bilibili', undefined, 'downloads']]);
+  assert.equal(agent.modelCalls.length, 0, 'an explicitly unfinished device task resumes through the native tool path');
 });
 
 test('selected writable project receives direct file downloads and read-only projects never fall back', async () => {
@@ -11151,6 +11338,28 @@ test('创建软件任务用 create_tree 写入多文件项目，再由真实 OS 
     projectDirectory: root,
   });
 
+  // On Windows without PSEC the real sandbox must reject even the initial inspection.
+  if (process.platform === 'win32' && process.env.SANMAO_RUN_SANDBOX_INTEGRATION !== '1') {
+    const { probe } = await import('@microsoft/mxc-sdk/v1');
+    const capability = await probe({
+      containment: { type: 'process' }, command: 'cmd.exe /c echo ok',
+      workingDirectory: root, filesystem: { readonlyPaths: [root] },
+    });
+    if (capability.error === 'Windows ProcessContainer is unavailable: PSEC is not enabled') {
+      assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND]);
+      assert.equal(result.commandSteps.length, 1);
+      const [step] = result.commandSteps;
+      assert.equal(step.started, false);
+      assert.equal(step.state, 'failed');
+      assert.match(step.error, /SANDBOX_UNAVAILABLE/u);
+      assert.equal(result.resultState, 'partial');
+      assert.equal(result.verificationGap, 'unconfirmed');
+      assert.match(result.message, /任务未完成/u);
+      assert.equal(existsSync(path.join(root, 'tools/tiny-tool')), false);
+      t.diagnostic('PSEC unavailable: verified fail-closed behavior, not successful execution');
+      return;
+    }
+  }
   assert.equal(result.message, '工具已写入项目目录并通过启动检查。', JSON.stringify({ result, actualCommands }));
   assert.deepEqual(actualCommands, [PROJECT_OBSERVATION_COMMAND, command]);
   assert.equal(readFileSync(path.join(root, 'tools/tiny-tool/src/main.js'), 'utf8'), 'const fs=require("node:fs"),path=require("node:path");fs.writeFileSync(path.join(__dirname,"..",".started"),"ok");console.log("tool started");\n');

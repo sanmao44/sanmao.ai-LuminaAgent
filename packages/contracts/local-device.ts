@@ -38,6 +38,7 @@ export type LocalDevicePort = {
   resolvePackage?(query: string, signal: AbortSignal): Promise<LocalPackageLookup>;
   inspect(packageId: string, signal: AbortSignal, purpose?: 'inspect' | 'install' | 'download'): Promise<LocalPackageState>;
   install(packageId: string, version: string, signal: AbortSignal): Promise<'completed' | 'failed' | 'unknown'>;
-  download(packageId: string, version: string, signal: AbortSignal, destination?: LocalDownloadDestination, projectDirectory?: string): Promise<LocalPackageDownload>;
+  /** Omit version to let the verified WinGet source resolve the current package version during download. */
+  download(packageId: string, version: string | undefined, signal: AbortSignal, destination?: LocalDownloadDestination, projectDirectory?: string): Promise<LocalPackageDownload>;
   downloadFile(url: string, signal: AbortSignal, destination?: LocalDownloadDestination, projectDirectory?: string): Promise<LocalFileDownload>;
 };

@@ -1,0 +1,510 @@
+// Pure ES3: Photoshop ExtendScript and the Node regression tests use the same rules.
+var PSAEPlan = (function () {
+    function isText(n) { return n.kind === 3; }
+    function isAdjustment(n) { return n.kind === 2; }
+    function count(n) {
+        var total = 1;
+        if (n.children) for (var i = 0; i < n.children.length; i++) total += count(n.children[i]);
+        return total;
+    }
+    function scopes(roots, width, height) {
+        var result = [];
+        for (var i = 0; i < roots.length; i++) if (roots[i].board) result.push(roots[i]);
+        if (!result.length) result.push({id: 0, name: '画布', visible: true,
+            rect: [0, 0, width, height], children: roots});
+        return result;
+    }
+    // Discover version folders ONCE, before removal, baking or ungrouping.
+    // Their own eyes are saved; their children are planned in a separate pass.
+    function namedPage(name) {
+        name = name.replace(/^\s+|\s+$/g, '');
+        // ExtendScript miscompiles complex alternations containing mixed
+        // numeric/CJK character classes. Require a real prefix in every case.
+        if (name.indexOf('[画板]') === 0 || /^(首页|首屏|封面|封底)$/.test(name)) return true;
+        if (name.charAt(0) === '第') return /^第[0-9一二三四五六七八九十]+(页|屏)/.test(name);
+        if (/^(画板|画布|页面|artboard|page)($|[\s_:：0-9一二三四五六七八九十-])/i.test(name)) return true;
+        return /^(en|cn|zh([-_]?(cn|tw|hk|hans|hant))?|jp|ja|kr|ko|fr|de|es|ru|english|chinese|中文|英文|简中|繁中|简体中文|繁体中文|日文|韩文)(版)?($|[\s_:：0-9-])/i.test(name);
+    }
+    // Slightly cropped layouts and large direct groups inside native artboards
+    // are page candidates; small utility groups still need the old guards.
+    function pageScore(n, rect, m, siblings, regional) {
+        if (!n.children || n.clip || /^\[(拆组|留组)\]/.test(n.name)) return 0;
+        if (/^(bg+|背景|background|文字|文本|按钮块?|图标|text|btn|button|icon)($|[\s_0-9-])/i.test(n.name)) return 0;
+        measure(n.children, m);
+        // Anonymous native-artboard candidates need at least two visible
+        // components; a lone full-frame utility layer is not a canvas.
+        if (regional && m.parts < 2) return 0;
+        var share = coverage(m.box, rect);
+        if (share < 0.60) {
+            var wide = m.box && m.box[2] - m.box[0] >= (rect[2] - rect[0]) * 0.50;
+            var nearFull = share >= 0.55 && m.parts >= 4 && wide &&
+                (m.text || !generic(n.name));
+            var regionalLayout = regional && large(n, rect, siblings || 1);
+            if (!nearFull && !regionalLayout) return 0;
+        }
+        return m.text && m.parts ? 2 : 1;
+    }
+    function partition(scope) {
+        // A closed alternate may sit UNDER a complete, ungrouped design.
+        // Smaller text-bearing panels in that design are not page boundaries.
+        function mark(nodes, atRoot) {
+            var i, n, m, score, candidates = [], layouts = [], hidden = false, found = false, looseText = false;
+            if (atRoot) for (i = 0; i < nodes.length; i++) {
+                n = nodes[i];
+                m = {parts: 0, box: null, text: false, ownEyes: true};
+                score = pageScore(n, scope.rect, m, nodes.length, !!scope.id);
+                if (score === 2) layouts.push(n);
+                if (score) {
+                    candidates.push(n);
+                    if (!n.visible) hidden = true;
+                } else if (n.visible && (m.text || isText(n) || (n.children && n.name === '文字'))) looseText = true;
+            }
+            var promoted = hidden ? candidates : (layouts.length > 1 ? layouts : []);
+            for (i = 0; i < promoted.length; i++) {
+                n = promoted[i];
+                // Native artboards can contain direct groups that are separate canvases.
+                if (!n.visible || !looseText || scope.id) n.page = true;
+            }
+            for (i = 0; i < nodes.length; i++) {
+                n = nodes[i];
+                if (!n.children) continue;
+                n.page = !!n.page || namedPage(n.name);
+                n.containsPage = mark(n.children, atRoot && !n.page && !n.clip && candidates.length <= 1 && n.visible);
+                if (n.containsPage && !n.visible) n.page = true;
+                if (n.page || n.containsPage) found = true;
+            }
+            return found;
+        }
+        function collect(parent, nodes) {
+            for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                if (n.page) {
+                    parent.pages.push(n);
+                    n.rect = scope.rect;
+                    n.pages = [];
+                }
+                if (n.containsPage) collect(n.page ? n : parent, n.children);
+            }
+        }
+        scope.pages = [];
+        // Also discover anonymous direct page groups inside native artboards.
+        mark(scope.children, true);
+        collect(scope, scope.children);
+    }
+    // Photoshop reports clipping from top to bottom, with the base LAST. Resolve
+    // dependencies before deleting anything, otherwise a hidden base can leak
+    // its overlays onto the next visible layer.
+    function stacks(nodes) {
+        var all = [], pending = [];
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            pending.push(n);
+            if (!n.clip) { all.push(pending); pending = []; }
+        }
+        if (pending.length) all.push(pending); // Preserve orphan clips as a unit.
+        return all;
+    }
+    function boundary(stack) {
+        if (stack[stack.length - 1].clip) return true;
+        if (stack.length > 1) for (var i = 0; i < stack.length; i++) {
+            if (stack[i].page || stack[i].containsPage) return true;
+        }
+        return false;
+    }
+    function cleanup(nodes, plan, ancestors) {
+        var result = [], units = stacks(nodes);
+        function discard(items, parents) {
+            var total = 0;
+            for (var k = 0; k < items.length; k++) total += count(items[k]);
+            plan.deletes.push({items: items, count: total, parents: parents});
+        }
+        for (var i = 0; i < units.length; i++) {
+            var stack = units[i], base = stack[stack.length - 1];
+            if (boundary(stack)) {
+                plan.preserved.push({items: stack, parents: ancestors});
+                result = result.concat(stack);
+                continue;
+            }
+            if (base.page) { result.push(base); continue; }
+            if (!base.visible) { discard(stack, ancestors); continue; }
+            for (var j = 0; j < stack.length; j++) {
+                var n = stack[j], parents = ancestors.concat([base.id]);
+                if (!n.visible) { discard([n], parents); continue; }
+                if (n.children) {
+                    var start = plan.deletes.length, children = cleanup(n.children, plan, parents);
+                    if (!children.length && stack.length === 1) {
+                        // Removing the empty parent already removes its descendants.
+                        plan.deletes.length = start;
+                        discard([n], ancestors);
+                        continue;
+                    }
+                    var clean = {};
+                    for (var key in n) if (n.hasOwnProperty(key)) clean[key] = n[key];
+                    clean.children = children;
+                    n = clean;
+                }
+                result.push(n);
+            }
+        }
+        return result;
+    }
+    function neutral(n) {
+        return !n.fx && !n.mask && n.opacity === 255 && n.fill === 255 &&
+            (n.mode === 'passThrough' || n.mode === 'normal');
+    }
+    function hasBackdrop(nodes) {
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (!n.clip && (isAdjustment(n) || (n.mode !== 'passThrough' && n.mode !== 'normal'))) return true;
+            if (n.children && n.mode === 'passThrough' && hasBackdrop(n.children)) return true;
+        }
+        return false;
+    }
+    // A mask or group opacity need not turn an entire region into one item.
+    // Flatten neutral wrappers only. Never cut a clip off its base or move an
+    // adjustment across the isolation boundary. Treat mask + fade as one effect.
+    function sharedParts(n, rect, plan, textGroup) {
+        var fade = n.opacity < 255;
+        if ((!fade && !n.mask) || (fade && n.mask) || n.fx || n.fill !== 255 ||
+            (n.mode !== 'passThrough' && n.mode !== 'normal')) return null;
+        var parts = [], wrappers = [], budget = 64;
+        function gather(nodes, trail) {
+            budget -= nodes.length;
+            if (budget < 0) return false;
+            var units = stacks(nodes);
+            for (var i = 0; i < units.length; i++) {
+                var chain = units[i], base = chain[chain.length-1], ids = [];
+                if (boundary(chain) || base.page || base.containsPage || isAdjustment(base)) return false;
+                if (base.children) {
+                    if (chain.length !== 1 || !neutral(base)) return false;
+                    wrappers.push(base.id);
+                    if (!gather(base.children, generic(base.name) || base.name === '文字' ? trail : base.name)) return false;
+                    continue;
+                }
+                if (base.mode !== 'normal' || parts.length >= 32) return false;
+                for (var j = 0; j < chain.length; j++) {
+                    if (chain[j].children) return false;
+                    ids.push(chain[j].id);
+                }
+                if (fade && (!base.bounds || base.bounds[0] >= base.bounds[2] || base.bounds[1] >= base.bounds[3])) return false;
+                parts.push({base:base, stack:chain, ids:ids, text:isText(base), trail:trail});
+            }
+            return true;
+        }
+        if (!gather(n.children, '') || parts.length < (fade ? 1 : 2)) return null;
+        var ends = overlapRanges(parts), result = {parts:parts, wrappers:wrappers, clusters:null};
+        if (fade) {
+            // Even a fully covered intersection must NOT receive opacity twice.
+            // For isolated leaves reuse the ordinary type/fill/FX policy.
+            if (!ends) return null;
+            result.fadeEnds = ends;
+            result.graphics = 0;
+            for (var i = 0, start = 0; i < ends.length; i++) {
+                var first = parts[start];
+                if (ends[i] === start+1) {
+                    first.op = compile(first.stack, rect, true, plan, textGroup)[0];
+                    first.text = first.op.text;
+                }
+                for (var k = start; k < ends[i]; k++) if (!parts[k].text) { result.graphics++; break; }
+                start = ends[i];
+            }
+        } else if (ends && ends.length > 1 && ends.length < parts.length) result.clusters = ends;
+        return result;
+    }
+    // No cut may separate overlapping bases. Keep intervening items in stack order.
+    function overlapRanges(parts) {
+        var ends = [], last = 0;
+        for (var i = 0; i < parts.length; i++) {
+            var a = parts[i].base.bounds;
+            if (!a) return null;
+            for (var j = i+1; j < parts.length; j++) {
+                var b = parts[j].base.bounds;
+                if (!b) return null;
+                if (a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]) last = Math.max(last,j);
+            }
+            if (i >= last) ends.push(i+1);
+        }
+        return ends;
+    }
+    function boxUnion(b, c) {
+        if (!c || c[2] <= c[0] || c[3] <= c[1]) return b;
+        if (!b) return c.slice(0);
+        return [Math.min(b[0], c[0]), Math.min(b[1], c[1]), Math.max(b[2], c[2]), Math.max(b[3], c[3])];
+    }
+    // Measure real component bounds, not the full-canvas bounds returned for
+    // many Photoshop folders. Outside-of-board bleed does not count.
+    function measure(nodes, m) {
+        var units = stacks(nodes);
+        for (var i = 0; i < units.length; i++) {
+            var u = units[i], b = u[u.length - 1];
+            if (b.page || (m.ownEyes && !b.visible) || isAdjustment(b)) continue;
+            if (isText(b)) { m.text = true; if (m.ownEyes) m.box = boxUnion(m.box, b.bounds); continue; }
+            if (b.children) measure(b.children, m);
+            else { m.box = boxUnion(m.box, b.bounds); m.parts++; }
+        }
+        return m;
+    }
+    function generic(name) { return /^(?:(?:图层)?组|group|folder|副本|拷贝|图层|layer)[\s\d_\-拷贝副本]*$/i.test(name); }
+    function coverage(r, rect) {
+        if (!r) return 0;
+        var area = Math.max(0, Math.min(r[2], rect[2]) - Math.max(r[0], rect[0])) *
+            Math.max(0, Math.min(r[3], rect[3]) - Math.max(r[1], rect[1]));
+        return area / ((rect[2] - rect[0]) * (rect[3] - rect[1]));
+    }
+    function large(n, rect, siblings) {
+        if (/^\[拆组\]|^(?:按钮块?|文字|文本|图标|button|btn|icon|text|label|title|标题)[\s_\-\d]*$/i.test(n.name)) return false;
+        var m = measure(n.children, {parts: 0, box: null});
+        if (!m.box || m.parts < 2 || n.children.length < 2) return false;
+        var share = coverage(m.box, rect);
+        if (/^\[留组\]/.test(n.name)) return true;
+        if (generic(n.name) && (siblings === 1 || share > 0.9 || m.parts < 3)) return false;
+        if (m.text && m.parts >= 6 && share >= 0.08 && m.box[2] - m.box[0] >= (rect[2] - rect[0]) / 2) return true;
+        return share >= (generic(n.name) ? 0.22 : 0.15);
+    }
+    function allText(n) {
+        if (n.page || n.containsPage) return false;
+        if (!n.children) return isText(n);
+        var units = stacks(n.children);
+        for (var i = 0; i < units.length; i++) if (!allText(units[i][units[i].length - 1])) return false;
+        return units.length > 0;
+    }
+    function compile(nodes, rect, inPanel, plan, textGroup) {
+        var units = stacks(nodes), result = [];
+        for (var i = 0; i < units.length; i++) {
+            var stack = units[i], n = stack[stack.length - 1];
+            if (n.page || boundary(stack)) continue; // Never lift a page or its text into the parent.
+            // A previous export contains editable text AND rendered smart text.
+            // Do not eject its rendered titles on a second pass.
+            var op = {base: n, stack: stack, text: allText(n) || (!!textGroup && n.kind === 5)};
+            if (stack.length > 1) op.type = 'bake';
+            else if (n.children) {
+                if (!n.containsPage) op.split = sharedParts(n, rect, plan, textGroup || n.name === '文字');
+                if (op.split) {
+                    op.type = 'split';
+                    op.keepPanel = op.split.graphics >= 2 && !inPanel && large(n, rect, units.length);
+                } else if (!n.containsPage && !neutral(n)) op.type = 'bake';
+                else {
+                    var isolated = n.mode === 'normal' && hasBackdrop(n.children);
+                    var keep = isolated || !neutral(n) || (!n.containsPage && !inPanel && large(n, rect, units.length));
+                    op.type = keep ? 'panel' : 'unwrap';
+                    op.children = compile(n.children, rect, inPanel || keep, plan, textGroup || n.name === '文字');
+                }
+            } else if (isAdjustment(n)) op.type = 'adjustment';
+            else if (n.fx || n.mask || n.filters || n.kind === 4 || n.kind === 9 || n.kind === 10 || n.kind === 11) op.type = 'bake';
+            else if (isText(n)) op.type = 'text';
+            else if (n.kind === 5 && !n.linked) op.type = 'keep';
+            else if (n.kind === 1 && (!n.bounds || n.bounds[2] <= n.bounds[0] || n.bounds[3] <= n.bounds[1])) op.type = 'empty';
+            else op.type = 'smart';
+            // Keep the base and all overlays INSIDE one SO, but composite that
+            // SO against the real backdrop. A cover can hide a wrong Normal
+            // result from the full-frame pixel check. Do not transfer styles,
+            // special Fill, pass-through groups or standalone adjustments.
+            op.composite = op.type === 'bake' && !n.fx && n.fill === 255 && !isAdjustment(n) &&
+                n.mode !== 'passThrough' && (n.mode !== 'normal' || n.opacity < 255) &&
+                (stack.length > 1 || !!n.children);
+            var single = stack.length === 1 && !n.children && !n.fx;
+            op.outer = single && (op.type === 'smart' || op.type === 'bake') &&
+                (n.mode !== 'normal' || n.opacity !== 255 || n.fill !== 255);
+            // AE 24 can ignore Photoshop Fill on a standalone layer. Only
+            // fold it into opacity where Fill has no special blending math.
+            op.foldFill = single && n.fill < 255 && /^(normal|multiply|screen|darken|lighten|overlay|softLight|hardLight|pinLight|exclusion|subtract|divide|hue|saturation|color|luminosity)$/.test(n.mode);
+            if (op.foldFill && (op.type === 'text' || op.type === 'keep')) op.type = 'opacity';
+            result.push(op);
+            plan.steps++;
+        }
+        return result;
+    }
+    function cleanName(name) { return name.replace(/[\u200B\uFEFF]/g, '').replace(/^\s+|\s+$/g, ''); }
+    // Search labels only: never use copy text for page detection or edit the
+    // type layer itself. Limit the first line without cutting a surrogate pair.
+    function shortText(text) {
+        var line = cleanName(text).split(/[\r\n\u2028\u2029]/)[0].replace(/[\x00-\x20]+/g, ' ');
+        if (line.length <= 24) return line;
+        var end = line.charCodeAt(23);
+        return line.substring(0, end >= 0xD800 && end <= 0xDBFF ? 23 : 24) + '…';
+    }
+    function captionName(name, preview, repeated) {
+        if (!preview || name.indexOf(preview) !== -1 || /^#[0-9]{2,} /.test(name)) return name;
+        var stem = copyStem(name);
+        if (!stem || generic(stem) || /^(text|type|文字|文本|文案)[\s_\d-]*$/i.test(stem))
+            return /^#[0-9]{2,} /.test(preview) ? '文字 · ' + preview : preview;
+        if (repeated || stem !== name || /^(title|subtitle|label|主标题|副标题|标题|正文)[\s_\d-]*$/i.test(stem))
+            return stem + ' · ' + preview;
+        return name;
+    }
+    function number(n) { return (n < 10 ? '0' : '') + n; }
+    // A code links the REAL panel to its graphics and lifted captions without
+    // extra precomps. Physical position is a separate, purely visual cue.
+    function hints(ops, rect, counter) {
+        var freq = {}, labels = {}, panels = [];
+        function captions(list, collect) {
+            for (var i = 0; i < list.length; i++) {
+                var op = list[i], name = captionName(cleanName(op.base.name), op.base.preview, false), key = '$' + name.toLowerCase();
+                if (op.children) captions(op.children, collect);
+                else if (op.text && name.length >= 2 && name.length <= 32 && /[a-zA-Z\u4e00-\u9fff]/.test(name)) {
+                    if (!collect) freq[key] = (freq[key] || 0) + 1;
+                    else if (freq[key] === 1) collect.push(name);
+                }
+            }
+        }
+        function titleFor(children) {
+            var candidates = [];
+            captions(children, candidates);
+            // Sibling cards may all have different headings. Never let the
+            // first card's title become the name of the entire section.
+            return candidates.length === 1 ? candidates[0] : '';
+        }
+        function assign(list, parent, trail) {
+            for (var i = 0; i < list.length; i++) {
+                var op = list[i], n = op.base, name = cleanName(n.name), panel = parent, context = trail;
+                var keptFade = op.keepPanel && op.out.length > 1;
+                if ((op.type === 'panel' || keptFade) && !n.containsPage && !parent && name !== '文字') {
+                    var title = generic(name) ? titleFor(op.children || []) : name;
+                    panel = {title:title, index:panels.length, xs:[], ys:[], code:''};
+                    panels.push(panel);
+                    labels[n.id] = {panel:panel, head:true};
+                    context = '';
+                } else if (op.type === 'unwrap' && !generic(name) && name !== '文字' && name.length <= 24 &&
+                           !/^\d+$/.test(name) && (!context || name.length > 1)) {
+                    context = copyStem(name.replace(/^\[拆组\]\s*/, ''));
+                }
+                if (op.children) assign(op.children, panel, context);
+                else for (var j = 0; j < op.out.length; j++) {
+                    var out = op.out[j], origin = out.origin || n, b = origin.bounds;
+                    labels[out.id] = {panel:panel, trail:out.trail || context, text:!!out.text || op.text, preview:origin.preview};
+                    if (panel && !origin.children && !isAdjustment(origin) && b && b[2] > b[0] && b[3] > b[1]) {
+                        panel.xs.push((b[0]+b[2])/2); panel.ys.push((b[1]+b[3])/2);
+                    }
+                }
+            }
+        }
+        function median(a) {
+            a.sort(function (x,y) { return x-y; });
+            return (a[Math.floor((a.length-1)/2)] + a[Math.floor(a.length/2)]) / 2;
+        }
+        captions(ops, null);
+        assign(ops, null, '');
+        // Ignore full-canvas group bounds and isolated outliers when ordering.
+        for (var i = 0; i < panels.length; i++) {
+            var p = panels[i];
+            p.x = p.y = p.band = 0;
+            if (p.xs.length) {
+                p.x = median(p.xs); p.y = median(p.ys);
+                p.center = [p.x,p.y,p.x,p.y];
+                p.band = Math.round(20 * (p.y-rect[1]) / Math.max(1,rect[3]-rect[1]));
+            }
+            delete p.xs; delete p.ys;
+        }
+        panels.sort(function (a,b) { return a.band-b.band || a.x-b.x || a.y-b.y || a.index-b.index; });
+        for (i = 0; i < panels.length; i++) panels[i].code = '#' + number(++counter.panels) + ' ';
+        return labels;
+    }
+    // Only replace application-generated names. Never guess what an image depicts.
+    function copyStem(name) {
+        return name.replace(/(\s*(拷贝|副本)|\s+copy)\s*\d*$/i, '') || name;
+    }
+    function role(n, name) {
+        var b = n.bounds, w = b && b[2]-b[0], h = b && b[3]-b[1];
+        var base = copyStem(name).replace(/[\d\s_-]+$/, '').toLowerCase();
+        if (/^(椭圆|ellipse)$/.test(base)) return w && h && Math.abs(w-h) <= Math.max(w,h)*0.1 ? '圆形' : '椭圆';
+        if (/^(形状|矩形|圆角矩形|直线|shape|rectangle|rounded rectangle|line)$/.test(base)) {
+            if (w > 0 && h > 0 && Math.max(w,h) >= Math.min(w,h)*20) return w > h ? '横线' : '竖线';
+            return /矩形|rectangle/.test(base) ? '矩形' : '形状';
+        }
+        if (generic(name) || /^(图像|矢量智能对象|vector smart object|smart object|智能对象)$/.test(base) ||
+            /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(name)) return '图像';
+        return '';
+    }
+    function names(nodes, rect, labels, fixed) {
+        var used = {}, freq = {}, stems = {}, changes = [], families = {}, prepared = {}, i, name, key;
+        for (i = 0; i < nodes.length; i++) {
+            key = '$' + copyStem(cleanName(nodes[i].name)).toLowerCase();
+            stems[key] = (stems[key] || 0) + 1;
+        }
+        function axis(value, length) { return Math.min(2, Math.max(0, Math.floor(3 * value / length))); }
+        function location(b) {
+            if (!b || rect[2] <= rect[0] || rect[3] <= rect[1]) return '部件';
+            var x = axis((b[0] + b[2]) / 2 - rect[0], rect[2] - rect[0]);
+            var y = axis((b[1] + b[3]) / 2 - rect[1], rect[3] - rect[1]);
+            return ['左上','上方','右上','左侧','中间','右侧','左下','下方','右下'][3 * y + x];
+        }
+        for (i = 0; i < nodes.length; i++) {
+            var n = nodes[i], hint = labels[n.id] || {}, panel = hint.panel, b = n.bounds;
+            name = cleanName(n.name);
+            key = '$' + name.toLowerCase();
+            freq[key] = (freq[key] || 0) + 1;
+            used[key] = true;
+            if (fixed[n.id] || /^#[0-9]{2,} /.test(name)) continue;
+            if (hint.text || isText(n)) {
+                var copies = stems['$' + copyStem(name).toLowerCase()];
+                var label = captionName(name, hint.preview || n.preview, copies > 1);
+                if (label !== name) prepared[n.id] = name = label;
+            }
+            var code = panel ? panel.code : '';
+            if (hint.head) {
+                prepared[n.id] = code + (panel.title || '区域') + (panel.center ? ' · ' + location(panel.center) : '');
+            } else if (panel && (hint.text || isText(n))) {
+                prepared[n.id] = code + (name || '文字') + (panel.title && panel.title !== name ? ' · ' + panel.title : '');
+            } else {
+                var shape = !n.children && !hint.text && !isText(n) && !isAdjustment(n) && role(n, name);
+                if (!shape && !n.children && !isText(n) && !hint.text && !isAdjustment(n)) {
+                    var stemName = copyStem(name);
+                    if (stemName !== name && stems['$' + stemName.toLowerCase()] > 1 && !/^\d+$/.test(stemName)) shape = stemName;
+                }
+                if (shape && b && b[2] > b[0] && b[3] > b[1]) {
+                    key = '$' + code + (hint.trail ? hint.trail + ' · ' : '') + shape;
+                    if (!families[key]) families[key] = [];
+                    families[key].push({id:n.id, x:(b[0]+b[2])/2, y:(b[1]+b[3])/2, b:b, index:i});
+                } else if (panel && name) prepared[n.id] = code + name;
+            }
+        }
+        // Number repeated parts in visual order, never change the layer stack.
+        for (key in families) if (families.hasOwnProperty(key)) {
+            var a = families[key], band = Math.max(1,(rect[3]-rect[1])/40);
+            a.sort(function (u,v) { return u.y-v.y || u.x-v.x || u.index-v.index; });
+            var start = 0, row = 0;
+            while (start < a.length) {
+                var end = start+1;
+                while (end < a.length && a[end].y-a[start].y <= band) end++;
+                var line = a.slice(start,end);
+                line.sort(function (u,v) { return u.x-v.x || u.y-v.y || u.index-v.index; });
+                row++;
+                for (i = 0; i < line.length; i++) {
+                    var pos = line.length === a.length ? '' : ' · 第' + row + '行';
+                    if (line.length > 1) pos += ' ' + number(i+1);
+                    prepared[line[i].id] = key.substring(1) + pos + ' · ' + location(line[i].b);
+                }
+                start = end;
+            }
+        }
+        for (i = 0; i < nodes.length; i++) {
+            n = nodes[i];
+            if (fixed[n.id]) continue;
+            name = cleanName(n.name);
+            if (!name) name = n.children ? '区域' : '部件';
+            if (prepared[n.id]) name = prepared[n.id];
+            else if (freq['$' + name.toLowerCase()] > 1) name += ' · ' + location(n.bounds);
+            if (name === n.name) continue;
+            var stem = name.substring(0, 240), k = 1;
+            name = stem;
+            if (name !== cleanName(n.name)) while (used['$' + name.toLowerCase()]) name = stem + ' ' + (++k);
+            used['$' + name.toLowerCase()] = true;
+            changes.push({id: n.id, name: name});
+        }
+        return changes;
+    }
+    function build(scope) {
+        if (!scope.pages) partition(scope);
+        var plan = {scope: scope, deletes: [], preserved: [], remove: [], removed: 0, steps: 0};
+        var visible = cleanup(scope.children, plan, []);
+        for (var i = 0; i < plan.deletes.length; i++) {
+            var batch = plan.deletes[i];
+            plan.removed += batch.count;
+            for (var j = 0; j < batch.items.length; j++) plan.remove.push(batch.items[j].id);
+        }
+        plan.empty = !visible.length;
+        plan.ops = compile(visible, scope.rect, false, plan);
+        return plan;
+    }
+    return {scopes: scopes, partition: partition, build: build, hints: hints, names: names, generic: generic, allText: allText, shortText: shortText};
+}());

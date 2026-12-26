@@ -499,8 +499,8 @@ function confirmedPlanInputText(plan: NonNullable<ReturnType<typeof readAgentPla
   return `用户已确认按以下服务端保存的计划执行（revision ${plan.revision}）：${JSON.stringify(plan)}`;
 }
 
-function confirmedPlanForGuidance(text: string, interactionMode: unknown, request: AgentAssistantRunInputRequest | undefined) {
-  if (interactionMode !== 'plan' || text !== '确认计划并开始执行') return undefined;
+function confirmedPlanForGuidance(text: string, request: AgentAssistantRunInputRequest | undefined) {
+  if (text !== '确认计划并开始执行') return undefined;
   const plan = readAgentPlanProposal(request?.planProposal);
   return plan?.state === 'ready' ? plan : undefined;
 }
@@ -1923,7 +1923,7 @@ export async function submitAgentAssistantRunGuidance(
     try {
       const { version: _version, ...snapshotBody } = record.inputSnapshot;
       const initialText = initialIntentText(snapshotBody);
-      const confirmedPlan = confirmedPlanForGuidance(text, snapshotBody.interactionMode, request);
+      const confirmedPlan = confirmedPlanForGuidance(text, request);
       const nextBody = {
         ...snapshotBody,
         ...(confirmedPlan ? { interactionMode: 'work' as const, interactionModeProvenance: 'plan-confirmed' as const } : {}),
@@ -1995,7 +1995,7 @@ export async function submitAgentAssistantRunGuidance(
   const currentMessages = inputMessages(live.input.body);
   const currentRequest = record.inputRequest;
   const prompt = currentRequest?.prompt || '';
-  const confirmedPlan = confirmedPlanForGuidance(text, live.input.body.interactionMode, currentRequest);
+  const confirmedPlan = confirmedPlanForGuidance(text, currentRequest);
   const nextGuidanceTexts = [...live.guidanceTexts, text];
   const latestUserMessage: InputMessage = {
     role: 'user',

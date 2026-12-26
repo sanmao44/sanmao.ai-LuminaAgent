@@ -30,7 +30,7 @@ function directionDisplayLabel(direction: FollowUpDirection) {
 }
 
 function renderInlineMarkdown(text: string): ReactNode[] {
-  const pattern = /(!\[[^\]]*\]\([^)\s]+\)|\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)|\*[^*]+\*|_[^_]+_)/g;
+  const pattern = /(!\[[^\]]*\]\([^)\s]+\)|\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/ps2ae|\/api\/ps2ae\?asset=navigator|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)|\*[^*]+\*|_[^_]+_)/g;
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let match: RegExpExecArray | null;
@@ -46,8 +46,10 @@ function renderInlineMarkdown(text: string): ReactNode[] {
     else if (token.startsWith("**") || token.startsWith("__")) nodes.push(<strong key={`${match.index}-b`}>{token.slice(2, -2)}</strong>);
     else if (token.startsWith("`")) nodes.push(<code className="inline-code" key={`${match.index}-c`}>{token.slice(1, -1)}</code>);
     else if (token.startsWith("[")) {
-      const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)$/);
-      nodes.push(link ? <a href={link[2]} target="_blank" rel="noreferrer" key={`${match.index}-a`}>{link[1]}</a> : token);
+      const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/ps2ae|\/api\/ps2ae\?asset=navigator|\/builtin-skills\/sanmao-docs\/references\/[a-z]+\.md)\)$/);
+      nodes.push(link
+        ? <a href={link[2]} {...(link[2] === "/ps2ae" ? {} : { target: "_blank", rel: "noreferrer" })} key={`${match.index}-a`}>{link[1]}</a>
+        : token);
     } else nodes.push(<em key={`${match.index}-i`}>{token.slice(1, -1)}</em>);
     cursor = match.index + token.length;
   }

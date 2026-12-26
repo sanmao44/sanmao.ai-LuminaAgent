@@ -576,6 +576,42 @@ test('plan clarification keeps its saved proposal and explicit confirmation cont
   assert.equal(receivedBodies[2].messages.at(-1).content, '确认计划并开始执行');
 });
 
+test('a plan requested in automatic mode converts to work only after its ready plan is confirmed', async () => {
+  const receivedBodies = [];
+  const runId = 'assistant-auto-plan-confirm-19';
+  const ready = { version: 1, state: 'ready', revision: 1, objective: '交付离线待办网页', summary: '确认后创建并验收。',
+    assumptions: ['只使用 Node 内置模块'], questions: [],
+    steps: [{ id: 'deliver', title: '创建并验证项目', details: '生成文件，执行语法检查与 HTTP smoke test。', outputs: ['可运行项目'] }],
+    acceptanceCriteria: ['HTTP smoke test 通过'], risks: [] };
+
+  await startAgentAssistantRun(
+    { body: {
+      interactionMode: 'auto', interactionModeProvenance: 'composer',
+      intentText: '请为离线待办网页生成完整执行计划，确认后再执行。',
+      messages: [{ role: 'user', content: '请为离线待办网页生成完整执行计划，确认后再执行。' }],
+    }, signal: new AbortController().signal },
+    runId, owner, async (input) => {
+      receivedBodies.push(input.body);
+      if (receivedBodies.length === 1) return { kind: 'json', body: {
+        ok: true, needsInput: true, message: '计划已整理。',
+        inputRequest: { prompt: '请确认计划。', planProposal: ready },
+      } };
+      return { kind: 'json', body: { ok: true, message: '已按确认计划完成并验证。', deliverable: 'TEXT' } };
+    },
+  );
+
+  const waiting = await waitForRun(runId, 'waiting_for_input');
+  assert.equal(waiting.run.inputRequest.kind, 'plan_confirmation');
+  assert.equal(waiting.run.completedToolCalls, 0);
+  assert.equal((await submitAgentAssistantRunGuidance(owner, runId, waiting.run.inputRequest.questionId, '确认计划并开始执行')).ok, true);
+  await waitForRun(runId, 'succeeded');
+  assert.equal(receivedBodies.length, 2);
+  assert.equal(receivedBodies[1].interactionMode, 'work');
+  assert.equal(receivedBodies[1].interactionModeProvenance, 'plan-confirmed');
+  assert.match(receivedBodies[1].intentText, /用户已确认按以下服务端保存的计划执行（revision 1）/u);
+  assert.ok(receivedBodies[1].intentText.includes(JSON.stringify(ready)));
+});
+
 test('guidance keeps the original intent and attachments while rotating question IDs', async () => {
   const receivedBodies = [];
   const prompts = ['请告诉我要检查哪个目录。', '还需要知道输出格式。'];

@@ -1,0 +1,73 @@
+// Desktop and downloaded script share this exact interactive entry point.
+// Return plain, escaped fields to the local desktop bridge, without requiring JSON in ExtendScript.
+function receipt(mode, path, detail) {
+    return mode + '\t' + encodeURIComponent(path) + '\t' + encodeURIComponent(detail.substring(0, 1200));
+}
+function selectDocuments() {
+    var filter = File.fs === 'Macintosh'
+        ? function (item) { return item instanceof Folder || /\.(psd|psb)$/i.test(item.name); }
+        : 'Photoshop:*.psd;*.psb';
+    var files = File.openDialog('PS2AE · 选择设计稿（可多选）', filter, true);
+    return !files ? [] : files instanceof Array ? files : [files];
+}
+function showReport(reports, warnings) {
+    var title = warnings ? 'PS2AE · 请核对处理结果' : 'PS2AE · 处理完成';
+    var text = reports.join('\n\n');
+    if (text.length < 700 && text.split('\n').length < 18) return alert(text, title, warnings);
+    var dialog = new Window('dialog', title);
+    var detail = dialog.add('edittext', undefined, text, {multiline: true, readonly: true, scrolling: true});
+    detail.preferredSize = [580, 340];
+    dialog.add('button', undefined, '确定', {name:'ok'});
+    dialog.show();
+}
+function start() {
+    var active = !localFolders && app.documents.length ? app.activeDocument : null;
+    var current = false;
+    if (active) {
+        var dialog = new Window('dialog', 'PS2AE · 整理图层');
+        dialog.add('statictext', undefined, '在原文件旁另存 _AE.psd，不覆盖原稿。处理期间请勿操作 Photoshop。');
+        var actions = dialog.add('group');
+        actions.add('button', undefined, '选择设计稿…', {name:'ok'});
+        var useActive = actions.add('button', undefined, '处理当前文档');
+        useActive.onClick = function () { current = true; dialog.close(1); };
+        actions.add('button', undefined, '取消', {name:'cancel'});
+        if (dialog.show() !== 1) return;
+    }
+    var files = [], folder;
+    if (localFolders) {
+        folder = Folder.selectDialog('ps图层整理 · 选择 _AE.psd 的保存文件夹（不覆盖原稿）');
+        if (!folder) return;
+        for (var n = 0; n < localFolders.length; n++) {
+            var inputs = new Folder(localFolders[n]).getFiles(function (f) { return f instanceof File && /\.ps[db]$/i.test(f.name); });
+            files.push(inputs && inputs.length === 1 ? inputs[0] : null);
+        }
+    } else files = current ? [active] : selectDocuments();
+    var reports = [], rows = [], warnings = false;
+    for (var i = 0; i < files.length; i++) {
+        var item = files[i], result;
+        try {
+            if (!item) throw new Error('本机临时副本不可用，请重新选择设计稿。');
+            if (current) {
+                try { folder = item.path; } catch (unsaved) {}
+                if (!folder || !folder.exists) folder = Folder.selectDialog('选择优化 PSD 的保存位置');
+                if (!folder) return;
+                result = PSAE.run(item, folder);
+            } else result = PSAE.processFile(item, folder);
+            if (result.originalOnly || result.cleanupOnly || result.notes.length) warnings = true;
+            var summary = PSAE.summary(result);
+            reports.push(summary);
+            if (desktop) rows.push(receipt(result.originalOnly ? 'backup' : result.cleanupOnly ? 'cleanup' : 'optimized', result.file, summary.substring(result.file.length + 1)));
+        } catch (e) {
+            warnings = true;
+            var failure = (item ? item.name : '第 ' + (i + 1) + ' 份') + ' · 未完成：' + (e.message || String(e));
+            reports.push(failure);
+            if (desktop) rows.push(receipt('failed', '', failure));
+        }
+    }
+    if (desktop) return rows.join('\n');
+    if (reports.length) showReport(reports, warnings);
+}
+try { return start() || ''; } catch (e) {
+    if (desktop) return receipt('failed', '', e.message || String(e));
+    alert(e.message || String(e), 'PS2AE · 未完成', true);
+}
