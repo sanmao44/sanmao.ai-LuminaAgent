@@ -43,7 +43,7 @@ test('command headers and exit codes stay visible with completed output collapse
   assertDetails(markup, 3);
   assert.match(markup, /成功 · 退出码 0 · 1.3s/);
   assert.match(markup, /失败 · 退出码 1/);
-  assert.match(markup, /<summary>执行过程 · 2 条命令 · 1 次文件操作<\/summary>/);
+  assert.match(markup, /data-icon="terminal".*已运行 2 条命令.*1 次文件操作/u);
   assert.equal((markup.match(/class="agent-command-caret"/g) ?? []).length, 3);
   assert.match(markup, /Typecheck passed/);
   assert.match(markup, /Test failed/);
@@ -61,7 +61,7 @@ test('live command details stay expanded on request and recovered history keeps 
       steps: [{ stage: 'workspace_tool', status: 'active', message: '检查工作区' }],
     });
     assertDetails(markup, 1, live ? [1] : []);
-    assert.match(markup, live ? /执行中 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/ : /结果待核对 · 检查项目 · 执行过程 · 1 条命令 · 1 个工作区步骤/);
+    assert.match(markup, live ? /执行中 · 检查项目.*data-icon="terminal".*已运行 1 条命令.*1 个工作区步骤/u : /结果待核对 · 检查项目.*data-icon="terminal".*已运行 1 条命令.*1 个工作区步骤/u);
     assert.match(markup, /等待进程输出/);
     assert.ok(markup.includes(live ? '（进行中）' : '（结果未确认）'));
   }
@@ -72,7 +72,7 @@ test('live summaries name the current operation and approval waits without expan
     live: true,
     commandSteps: [{ ...command, state: 'running', exitCode: null, stdout: '', durationMs: 0 }],
   });
-  assert.match(runningMarkup, /执行中 · 检查项目 · 执行过程 · 1 条命令/u);
+  assert.match(runningMarkup, /执行中 · 检查项目.*data-icon="terminal".*已运行 1 条命令/u);
   assert.match(runningMarkup, /<details class="agent-progress-summary">/u);
 
   const waitingMarkup = render({
@@ -233,7 +233,7 @@ test('tool, screenshot, and Ultra delegation receipts survive sanitization and r
   ]);
   const markup = render({ commandSteps: steps });
 
-  assert.match(markup, /执行过程 · 1 条命令 · 其他工具 1 次 · 1 次图像观察 · 1 个子智能体/);
+  assert.match(markup, /data-icon="terminal".*已运行 1 条命令.*其他工具 1 次.*1 次图像观察.*1 个子智能体/u);
   assert.match(markup, /desktop__screenshot/);
   assert.match(markup, /智能体查看的图像 1/);
   assert.match(markup, /CLI 回执显示入口文件为 src\/index\.ts/);
@@ -302,8 +302,10 @@ test('filesystem read receipts show the authorized relative path without retaini
 test('terminal receipts show uncertain and unstarted outcomes without a fabricated exit', () => {
   for (const [state, label] of [['timed_out', '超时'], ['cancelled', '已取消'], ['unknown', '待核对'], ['failed', '未启动']]) {
     const markup = render({ commandSteps: [{ ...command, executable: 'PowerShell · MXC 操作系统沙箱',
-      args: ['node check.cjs'], state, started: state !== 'failed', exitCode: null }] });
+      args: ['node check.cjs'], state, started: state === 'failed' ? false : state === 'unknown' ? undefined : true, exitCode: null }] });
     assert.ok(markup.includes(label));
+    if (state === 'failed') { assert.match(markup, /命令未启动 · 1 条/u); assert.doesNotMatch(markup, /已运行/u); }
+    if (state === 'unknown') assert.match(markup, /命令状态待核 · 1 条/u);
     assert.match(markup, /<code>node check.cjs<\/code>/);
     assert.doesNotMatch(markup, /退出码 0/);
   }

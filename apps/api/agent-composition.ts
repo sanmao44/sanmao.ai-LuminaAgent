@@ -122,8 +122,8 @@ import type { AgentProjectTerminalPort } from '@/packages/contracts/project-term
 import { createProjectTerminalPort } from '@/lib/agent/project-terminal';
 import type { AgentProjectTerminalJobsPort } from '@/packages/contracts/project-terminal';
 import { projectTerminalJobsPort } from '@/lib/agent/project-terminal-jobs';
-import type { AgentProjectWorktreePort } from '@/packages/contracts/project-worktree';
-import { createProjectWorktreePort } from '@/lib/agent/project-worktree';
+import type { AgentProjectWorktreeManagementPort, AgentProjectWorktreePort } from '@/packages/contracts/project-worktree';
+import { createProjectWorktreeManagementPort, createProjectWorktreePort } from '@/lib/agent/project-worktree';
 import type { AgentProjectFilesystemPort } from '@/packages/contracts/project-filesystem';
 import { createAgentProjectFilesystemPort } from '@/lib/agent/project-filesystem';
 import { createAgentImageReviewer, verifySavedAgentImage } from '@/lib/creative-review/image';
@@ -180,6 +180,7 @@ export type AgentApplicationInfrastructure = {
   projectTerminal: AgentProjectTerminalPort;
   projectTerminalJobs?: AgentProjectTerminalJobsPort;
   projectWorktree?: AgentProjectWorktreePort;
+  projectWorktreeManagement?: AgentProjectWorktreeManagementPort;
   projectRetest?: ProjectRetestPort;
   device?: LocalDevicePort;
   assetDiscovery: AgentAssetDiscoveryPort;
@@ -342,6 +343,12 @@ export async function runComposedSavedAgentImageDelivery(receipt: AgentSavedImag
   }
 }
 
+export function createComposedProjectWorktreeManagementPort() {
+  return createProjectWorktreeManagementPort({
+    terminal: createProjectTerminalPort({ listAuthorizedRoots: listFilesystemRoots }),
+  });
+}
+
 export function createAgentApplicationInfrastructure(): AgentApplicationInfrastructure {
   const reviewAgentVisuals: CreativeVisualReviewer = (input) => reviewCreativeVisualsLocally(input, { deadlineMs: 45_000 });
   const routeSkillRequest = (input: string, options: { dataDir?: string } & SkillRouteOptions = {}) => {
@@ -373,6 +380,7 @@ export function createAgentApplicationInfrastructure(): AgentApplicationInfrastr
     projectCommand: createProjectCommandPort({ listAuthorizedRoots: listFilesystemRoots }),
     projectTerminal,
     projectWorktree: createProjectWorktreePort({ terminal: projectTerminal }),
+    projectWorktreeManagement: createProjectWorktreeManagementPort({ terminal: projectTerminal }),
     projectTerminalJobs: projectTerminalJobsPort,
     projectRetest,
     device: localDevicePort,

@@ -1,0 +1,92 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { AgentProjectWorktreeListResult } from '@/packages/contracts/project-worktree';
+import styles from './AgentProjectWorktreeManager.module.css';
+
+type WorktreeAction = 'inspect' | 'cleanup';
+
+export default function AgentProjectWorktreeManager({
+  directory,
+  open,
+  onPrepareAction,
+}: {
+  directory: string;
+  open: boolean;
+  onPrepareAction?: (action: WorktreeAction, worktreeKey: string) => void;
+}) {
+  const [worktrees, setWorktrees] = useState<AgentProjectWorktreeListResult['worktrees']>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [pendingCleanup, setPendingCleanup] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    setPendingCleanup('');
+    void fetch(`/api/agent/worktrees?directory=${encodeURIComponent(directory)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    }).then(async (response) => {
+      const body = await response.json().catch(() => null) as AgentProjectWorktreeListResult | { message?: string; error?: string } | null;
+      if (!response.ok || !body || !('worktrees' in body) || body.ok !== true) {
+        const message = body && 'message' in body ? body.message : body && 'error' in body ? body.error : undefined;
+        throw new Error(message || '隔离 worktree 列表读取失败。');
+      }
+      if (!controller.signal.aborted) {
+        setWorktrees(body.worktrees);
+        setTruncated(body.truncated);
+      }
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '隔离 worktree 列表读取失败。');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [directory, open, refreshVersion]);
+
+  if (!open) return null;
+
+  return <section id="agent-project-worktree-manager" className={styles.manager} aria-label="隔离 worktree 管理" aria-busy={loading}>
+    <header className={styles.header}>
+      <div>
+        <strong>隔离 worktree</strong>
+        <small>只列出当前授权项目中 SANMAO 创建且归属可核验的隔离区。</small>
+      </div>
+      <button type="button" className={styles.refresh} disabled={loading} onClick={() => setRefreshVersion((current) => current + 1)}>
+        {loading ? '读取中…' : '刷新'}
+      </button>
+    </header>
+
+    {error && <p className={styles.error} role="status">{error}</p>}
+    {!error && loading && <p className={styles.muted} role="status">正在检查隔离区状态…</p>}
+    {!error && !loading && worktrees.length === 0 && <p className={styles.muted}>当前项目没有可核验的 Agent worktree。</p>}
+    {worktrees.length > 0 && <ul className={styles.list}>
+      {worktrees.map((worktree) => <li className={styles.item} key={worktree.key}>
+        <div className={styles.details}>
+          <strong>{worktree.worktreePath}</strong>
+          <small>{worktree.clean ? '干净，可安全回收' : `有 ${worktree.changedCount || '未核实'} 项未提交变更，已保留`}</small>
+        </div>
+        <div className={styles.actions}>
+          {!worktree.clean && onPrepareAction && <button type="button" className={styles.secondary}
+            onClick={() => onPrepareAction('inspect', worktree.key)}>让 Agent 检查</button>}
+          {worktree.clean && onPrepareAction && <button type="button" className={styles.danger}
+            onClick={() => setPendingCleanup(worktree.key)}>清理…</button>}
+        </div>
+        {pendingCleanup === worktree.key && <div className={styles.confirm}>
+          <p>只回收这个干净的隔离目录，分支会保留。确认后会先生成输入草稿，发送后再按当前 AgentRun 权限执行。</p>
+          <div className={styles.actions}>
+            <button type="button" className={styles.danger} onClick={() => onPrepareAction?.('cleanup', worktree.key)}>确认并准备请求</button>
+            <button type="button" className={styles.secondary} onClick={() => setPendingCleanup('')}>取消</button>
+          </div>
+        </div>}
+      </li>)}
+    </ul>}
+    {truncated && <p className={styles.note}>仅显示前 50 个隔离区，请清理后刷新。</p>}
+    <p className={styles.note}>有未提交内容的隔离区不会出现在回收确认中；请先检查、应用或恢复。</p>
+  </section>;
+}

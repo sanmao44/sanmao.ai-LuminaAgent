@@ -9,7 +9,7 @@ const toolMessage = (callId: string | undefined, payload: unknown): ChatMessage 
   content: JSON.stringify(payload),
 });
 
-const actions = new Set<AgentProjectWorktreeAction>(['create', 'inspect', 'apply']);
+const actions = new Set<AgentProjectWorktreeAction>(['create', 'inspect', 'apply', 'cleanup']);
 
 export async function executeProjectWorktreeCapability(input: {
   call: ToolRuntimeCall;
@@ -25,6 +25,13 @@ export async function executeProjectWorktreeCapability(input: {
     const result = { ok: false, errorCode: 'INVALID_WORKTREE_ACTION', message: 'worktree 操作无效；没有运行 Git 命令。' };
     return { message: toolMessage(input.call.id, result), result };
   }
+  const worktreeKey = input.args.worktreeKey;
+  if ((worktreeKey !== undefined && (typeof worktreeKey !== 'string' || !/^[a-f\d]{24}$/u.test(worktreeKey)))
+    || (action === 'create' && worktreeKey !== undefined)
+    || (action === 'cleanup' && worktreeKey === undefined)) {
+    const result = { ok: false, action, errorCode: 'INVALID_WORKTREE_KEY', message: 'worktree 标识无效；没有运行 Git 命令。' };
+    return { message: toolMessage(input.call.id, result), result };
+  }
   if (!input.port || !input.directory || !input.runId) {
     const result = { ok: false, action, errorCode: 'PROJECT_WORKTREE_UNAVAILABLE', message: '当前请求没有可用的受管 AgentRun 项目 worktree；没有运行 Git 命令。' };
     return { message: toolMessage(input.call.id, result), result };
@@ -34,6 +41,7 @@ export async function executeProjectWorktreeCapability(input: {
       action: action as AgentProjectWorktreeAction,
       runId: input.runId,
       directory: input.directory,
+      ...(typeof worktreeKey === 'string' ? { worktreeKey } : {}),
       stepId: input.call.id || 'project-worktree',
       signal: input.signal,
       ...(input.onStep ? { onStep: input.onStep } : {}),

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { createProjectWorktreePort } = load('./lib/agent/project-worktree');
+const { createProjectWorktreeManagementPort, createProjectWorktreePort } = load('./lib/agent/project-worktree');
 const { isValidAgentProjectTerminalCommand } = load('./packages/contracts/project-terminal');
 
 function native(command, args, cwd) {
@@ -70,8 +70,8 @@ async function createProject(t) {
   return { project, terminal: terminalFor(project), port: createProjectWorktreePort({ terminal: terminalFor(project) }) };
 }
 
-function runRequest(port, action, runId, directory) {
-  return port.execute({ action, runId, directory, stepId: `${runId}-${action}`, signal: new AbortController().signal });
+function runRequest(port, action, runId, directory, worktreeKey) {
+  return port.execute({ action, runId, directory, ...(worktreeKey ? { worktreeKey } : {}), stepId: `${runId}-${action}`, signal: new AbortController().signal });
 }
 
 test('worktrees isolate AgentRuns, resume by run id, apply checked patches, and preserve conflicts', async (t) => {
@@ -130,4 +130,57 @@ test('worktree actions reject a project path outside the selected authorized roo
   assert.equal(result.ok, false);
   assert.equal(result.errorCode, 'PROJECT_PATH_REJECTED');
   assert.equal(commandCount, 0);
+});
+
+test('worktree manager lists only verified SANMAO worktrees and reports status without file names', async (t) => {
+  const { project, terminal, port } = await createProject(t);
+  const clean = await runRequest(port, 'create', 'manager-clean', project);
+  const dirty = await runRequest(port, 'create', 'manager-dirty', project);
+  assert.equal(clean.ok && dirty.ok, true);
+  writeFileSync(path.join(project, dirty.worktreePath, 'src', 'shared.txt'), 'pending change\n', 'utf8');
+
+  const manager = createProjectWorktreeManagementPort({ terminal });
+  const result = await manager.list({ directory: project, signal: new AbortController().signal });
+
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.truncated, false);
+  assert.equal(result.worktrees.length, 2);
+  assert.equal(result.worktrees.find((item) => item.key === clean.worktreeKey)?.clean, true);
+  assert.equal(result.worktrees.find((item) => item.key === clean.worktreeKey)?.changedCount, 0);
+  assert.equal(result.worktrees.find((item) => item.key === dirty.worktreeKey)?.clean, false);
+  assert.equal(result.worktrees.find((item) => item.key === dirty.worktreeKey)?.changedCount, 1);
+  assert.doesNotMatch(JSON.stringify(result), /shared\.txt|pending change/u);
+});
+
+test('cleanup removes only a clean exact managed worktree and retains its branch', async (t) => {
+  const { project, port, terminal } = await createProject(t);
+  const created = await runRequest(port, 'create', 'cleanable-run', project);
+  assert.equal(created.ok, true, created.message);
+
+  const removed = await runRequest(port, 'cleanup', 'cleanup-request-run', project, created.worktreeKey);
+
+  assert.equal(removed.ok, true, removed.message);
+  assert.equal(removed.branchRetained, true);
+  assert.equal(existsSync(path.join(project, created.worktreePath)), false);
+  assert.equal(git(project, 'branch', '--list', created.branch).trim(), created.branch);
+  const listed = await createProjectWorktreeManagementPort({ terminal }).list({ directory: project });
+  assert.deepEqual(listed.worktrees, []);
+});
+
+test('cleanup refuses dirty worktrees and invalid keys without deleting project content', async (t) => {
+  const { project, port } = await createProject(t);
+  const created = await runRequest(port, 'create', 'dirty-cleanup-run', project);
+  assert.equal(created.ok, true, created.message);
+  const file = path.join(project, created.worktreePath, 'src', 'shared.txt');
+  writeFileSync(file, 'user worktree change\n', 'utf8');
+
+  const dirty = await runRequest(port, 'cleanup', 'cleanup-request-run', project, created.worktreeKey);
+  const invalid = await runRequest(port, 'cleanup', 'cleanup-request-run', project, '../outside');
+
+  assert.equal(dirty.ok, false);
+  assert.equal(dirty.errorCode, 'PROJECT_WORKTREE_DIRTY');
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.errorCode, 'INVALID_WORKTREE_KEY');
+  assert.equal(existsSync(file), true);
+  assert.equal(git(project, 'worktree', 'list', '--porcelain').split(/\r?\nworktree /u).length, 2);
 });

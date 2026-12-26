@@ -53,7 +53,9 @@
     ".next-codex-ps2ae-qa-20261226/types/**/*.ts",
     ".next-codex-ps2ae-qa-20261226/dev/types/**/*.ts",
     ".next-runtime-restart-91e81d86-13b9-4cda-aba5-a39ed3781ea7/types/**/*.ts",
-    ".next-runtime-restart-91e81d86-13b9-4cda-aba5-a39ed3781ea7/dev/types/**/*.ts"
+    ".next-runtime-restart-91e81d86-13b9-4cda-aba5-a39ed3781ea7/dev/types/**/*.ts",
+    ".next-runtime-restart-3042be97-4586-4c49-a8b4-1c2faa6f2431/types/**/*.ts",
+    ".next-runtime-restart-3042be97-4586-4c49-a8b4-1c2faa6f2431/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

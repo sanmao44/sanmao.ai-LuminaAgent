@@ -11,7 +11,6 @@ import AgentReasoningControl from '@/components/AgentReasoningControl';
 import AgentProjectAccessControl from '@/components/AgentProjectAccessControl';
 import AgentTerminalPanel, { type AgentTerminalPanelHandle } from '@/components/AgentTerminalPanel';
 import AgentComposerMoreMenu from '@/components/AgentComposerMoreMenu';
-import AgentApprovalPolicyControl from '@/components/AgentApprovalPolicyControl';
 import { confirmAgentFullAccess, type AgentApprovalPolicy } from '@/components/agent-approval-policy';
 import AgentComposerModelPicker from '@/components/AgentComposerModelPicker';
 import { useAgentProjectAccess } from '@/components/useAgentProjectAccess';
@@ -29,6 +28,7 @@ import UpdateNotice from '@/components/UpdateNotice';
 import { useImageStudioDraft } from '@/components/creation/useImageStudioDraft';
 import RuntimeServiceControl from '@/components/RuntimeServiceControl';
 import SettingsWorkspace from '@/components/settings/SettingsWorkspace';
+import AgentCapabilitiesSettings from '@/components/settings/AgentCapabilitiesSettings';
 import ImageStorageSettings from '@/components/settings/ImageStorageSettings';
 import { saveImagesToDirectory } from '@/lib/browser-image-directory';
 import { defaultResponsesPath, getProviderPreset, normalizeResponsesPath, providerPresets } from '@/lib/provider-presets';
@@ -10077,7 +10077,19 @@ export default function Page() {
                                                                 /*#__PURE__*/ _jsxs("div", {
                                                                     className: "composer-utility-group",
                                                                     children: [
-                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, approvalPolicy: state.settings.mcpApprovalPolicy || 'trusted', onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope) }, activeChatId),
+                                                                        /*#__PURE__*/ _jsx(AgentProjectAccessControl, { ...projectAccess, directory: agentProjectDirectory, approvalPolicy: state.settings.mcpApprovalPolicy || 'trusted', onSelectDirectory: (directory)=>handleAgentProjectChange(directory, activeChatId, projectSelectionDraftScope), onPrepareIsolatedWorktree: ()=>{
+                                                                                const instruction = '本轮代码任务请使用当前项目的隔离 worktree：先创建隔离工作区，只在返回的 worktreePath 内读写和测试；验收后 inspect 核对差异并 apply。若主工作区不干净、创建失败或应用冲突，保留现有状态并说明具体结果。';
+                                                                                setAgentInput((current)=>composeAgentDraft(current, instruction));
+                                                                                setAgentInputBeforeOptimization(null);
+                                                                                window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
+                                                                            }, onPrepareWorktreeAction: (action, worktreeKey)=>{
+                                                                                const instruction = action === 'inspect'
+                                                                                    ? `请检查隔离 worktree ${worktreeKey}：使用 project_worktree(action=inspect, worktreeKey=${worktreeKey})，仅报告状态与差异摘要，不应用或删除内容。`
+                                                                                    : `我已在隔离 worktree 管理面板确认回收 ${worktreeKey}。请仅在它仍归属当前授权项目、且没有未提交内容时调用 project_worktree(action=cleanup, worktreeKey=${worktreeKey})；如果状态变脏或归属无法确认，停止并保留隔离区。`;
+                                                                                setAgentInput((current)=>composeAgentDraft(current, instruction));
+                                                                                setAgentInputBeforeOptimization(null);
+                                                                                window.setTimeout(()=>focusContentEditableToEnd(agentInputRef.current), 0);
+                                                                            } }, activeChatId),
                                                                         /*#__PURE__*/ _jsx(AgentTerminalPanel, { ref: agentTerminalPanelRef, directory: agentProjectDirectory, projectReady: agentTerminalProjectReady, showLauncher: false, onSessionActiveChange: setAgentTerminalSessionActive }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
@@ -10149,7 +10161,7 @@ export default function Page() {
                                                                         }),
                                                                         /*#__PURE__*/ _jsx(AgentComposerMoreMenu, {
                                                                             Icon: Icon,
-                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto' || (state.settings.mcpApprovalPolicy || 'trusted') !== 'trusted'),
+                                                                            active: Boolean(agentWebMode !== 'auto' || agentInteractionMode !== 'auto' || activeAgentImageModelId !== 'auto' || agentReasoningEffort !== 'auto'),
                                                                             children: /*#__PURE__*/ _jsxs(_Fragment, {
                                                                                 children: [
                                                                                     /*#__PURE__*/ _jsxs("section", {
@@ -10158,11 +10170,6 @@ export default function Page() {
                                                                                             /*#__PURE__*/ _jsx("small", { children: "工作方式" }),
                                                                                             /*#__PURE__*/ _jsx(AgentInteractionModeControl, { mode: agentInteractionMode, onChange: setAgentInteractionModePreference })
                                                                                         ]
-                                                                                    }),
-                                                                                    /*#__PURE__*/ _jsx(AgentApprovalPolicyControl, {
-                                                                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
-                                                                                        disabled: agentApprovalPolicyBusy,
-                                                                                        onChange: setAgentApprovalPolicyPreference
                                                                                     }),
                                                                                     /*#__PURE__*/ _jsxs("section", {
                                                                                         className: "agent-composer-settings-section",
@@ -12231,6 +12238,12 @@ export default function Page() {
                             section === 'settings' && /*#__PURE__*/ _jsx("section", {
                                 className: "settings-page",
                                 children: _jsx(SettingsWorkspace, {
+                                    agentCapabilities: _jsx(AgentCapabilitiesSettings, {
+                                        policy: state.settings.mcpApprovalPolicy || 'trusted',
+                                        busy: agentApprovalPolicyBusy,
+                                        disabled: activeAgentBusy,
+                                        onChange: setAgentApprovalPolicyPreference
+                                    }),
                                     preferences: _jsxs(_Fragment, { children: [_jsxs("section", {
                                         id: "settings-appearance",
                                         className: "settings-card surface",

@@ -6,6 +6,7 @@ import { useId, useState, type ReactNode } from 'react';
 import styles from './SettingsWorkspace.module.css';
 
 export type SettingsWorkspaceProps = {
+  agentCapabilities: ReactNode;
   preferences: ReactNode;
   network: ReactNode;
   storage: ReactNode;
@@ -26,6 +27,15 @@ type CategoryDescription = {
 };
 
 const categories: readonly CategoryDescription[] = [
+  {
+    id: 'agentCapabilities',
+    icon: 'mcp',
+    label: '智能体',
+    summary: '能力与权限',
+    title: '智能体能力与权限',
+    description: '集中管理 Agent 的审批方式、连接器、技能和插件。',
+    saveHint: '授权按全局或项目范围生效',
+  },
   {
     id: 'preferences',
     icon: 'adjust',
@@ -110,6 +120,8 @@ export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
         {categories.map((category) => {
           const content = category.id === 'agentConnect'
             ? <AgentConnectSettings />
+            : category.id === 'agentCapabilities'
+              ? props.agentCapabilities
             : props[category.id as keyof SettingsWorkspaceProps];
           return (
           <section

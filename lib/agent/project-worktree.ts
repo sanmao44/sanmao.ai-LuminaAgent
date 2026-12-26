@@ -1,9 +1,16 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { AgentProjectTerminalPort, AgentProjectTerminalResult } from '@/packages/contracts/project-terminal';
-import type { AgentProjectWorktreeAction, AgentProjectWorktreePort, AgentProjectWorktreeResult } from '@/packages/contracts/project-worktree';
+import type {
+  AgentProjectWorktreeAction,
+  AgentProjectWorktreeListResult,
+  AgentProjectWorktreeManagementPort,
+  AgentProjectWorktreePort,
+  AgentProjectWorktreeResult,
+} from '@/packages/contracts/project-worktree';
 
 const WORKTREE_RELATIVE_ROOT = path.join('.sanmao-agent', 'worktrees');
 const WORKTREE_IGNORE_ENTRY = `/${WORKTREE_RELATIVE_ROOT.replaceAll('\\', '/')}/`;
@@ -13,6 +20,7 @@ type WorktreeExecutionInput = Parameters<AgentProjectWorktreePort['execute']>[0]
 type WorktreeContext = {
   action: AgentProjectWorktreeAction;
   branch: string;
+  worktreeKey: string;
   worktreePath: string;
 };
 
@@ -140,9 +148,97 @@ function worktreeResult(context: WorktreeContext, message: string, extra: Partia
     ok: true,
     action: context.action,
     message,
+    worktreeKey: context.worktreeKey,
     worktreePath: context.worktreePath,
     branch: context.branch,
     ...extra,
+  };
+}
+
+function managementFailure(errorCode: string, message: string): AgentProjectWorktreeListResult {
+  return { ok: false, worktrees: [], truncated: false, errorCode, message };
+}
+
+export function createProjectWorktreeManagementPort(input: {
+  terminal: AgentProjectTerminalPort;
+  platform?: NodeJS.Platform;
+}): AgentProjectWorktreeManagementPort {
+  const platform = input.platform || process.platform;
+  return {
+    async list(request): Promise<AgentProjectWorktreeListResult> {
+      const selected = input.terminal.validateDirectory(request.directory, input.terminal.listAuthorizedRoots());
+      if (!selected.ok || selected.directory !== request.directory) {
+        return managementFailure('PROJECT_PATH_REJECTED', '当前项目目录没有有效授权；隔离 worktree 列表未读取。');
+      }
+      const directory = selected.directory;
+      const run = (command: string) => input.terminal.run({ command, directory }, { signal: request.signal });
+      const gitRoot = await run('git rev-parse --show-toplevel');
+      if (!runSucceeded(gitRoot)) return managementFailure('PROJECT_WORKTREE_GIT_FAILED', '无法确认当前项目的 Git 根目录；隔离 worktree 列表未读取。');
+      if (normalizedPath(gitRoot.stdout.trim(), platform) !== normalizedPath(directory, platform)) {
+        return managementFailure('PROJECT_WORKTREE_ROOT_MISMATCH', '选中的项目目录不是 Git 仓库根目录；隔离 worktree 列表未读取。');
+      }
+      if (!ensureGitMetadataDirectory(directory)) {
+        return managementFailure('PROJECT_WORKTREE_GIT_LAYOUT_UNSUPPORTED', '当前 Git 元数据不是受支持的主工作树目录；隔离 worktree 列表未读取。');
+      }
+
+      const worktreeRoot = path.resolve(directory, WORKTREE_RELATIVE_ROOT);
+      let rootMetadata: ReturnType<typeof lstatSync>;
+      try { rootMetadata = lstatSync(worktreeRoot); }
+      catch (error) {
+        if (errorCode(error) === 'ENOENT') return { ok: true, worktrees: [], truncated: false };
+        return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录无法安全读取；列表未返回。');
+      }
+      if (!rootMetadata.isDirectory() || rootMetadata.isSymbolicLink()) {
+        return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录包含符号链接或不是普通目录；列表未返回。');
+      }
+      let canonicalRoot: string;
+      try { canonicalRoot = realpathSync.native(worktreeRoot); }
+      catch { return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录无法解析到安全路径；列表未返回。'); }
+      if (!pathInside(directory, canonicalRoot)) {
+        return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录解析到授权项目之外；列表未返回。');
+      }
+
+      let entries: Dirent[];
+      try { entries = readdirSync(worktreeRoot, { withFileTypes: true }); }
+      catch { return managementFailure('PROJECT_WORKTREE_LIST_FAILED', '无法读取隔离 worktree 目录；项目文件未修改。'); }
+      const candidates = entries.flatMap((entry) => {
+        const match = /^run-([a-f\d]{24})$/iu.exec(entry.name);
+        return match && entry.isDirectory() && !entry.isSymbolicLink() ? [{ name: entry.name, key: match[1]!.toLowerCase() }] : [];
+      }).sort((left, right) => left.key.localeCompare(right.key));
+      const limit = 50;
+      const worktrees: AgentProjectWorktreeListResult['worktrees'] = [];
+      for (const candidate of candidates.slice(0, limit)) {
+        const worktreePath = path.join(WORKTREE_RELATIVE_ROOT, candidate.name);
+        const absoluteWorktree = path.resolve(directory, worktreePath);
+        if (!existingWorktreePathIsSafe(directory, worktreePath)) {
+          return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '某个隔离目录包含符号链接或越出项目根目录；列表未返回。');
+        }
+        let canonicalWorktree: string;
+        try { canonicalWorktree = realpathSync.native(absoluteWorktree); }
+        catch { continue; }
+        if (!pathInside(canonicalRoot, canonicalWorktree)) {
+          return managementFailure('PROJECT_WORKTREE_PATH_UNSAFE', '某个隔离目录解析到受管区域之外；列表未返回。');
+        }
+        const quotedWorktree = quoteShell(worktreePath, platform);
+        const gitAtWorktree = (command: string) => `git -C ${quotedWorktree} ${command}`;
+        const root = await run(gitAtWorktree('rev-parse --show-toplevel'));
+        const branch = await run(gitAtWorktree('branch --show-current'));
+        const expectedBranch = `sanmao/agent-run-${candidate.key}`;
+        if (!runSucceeded(root) || !runSucceeded(branch)
+          || normalizedPath(root.stdout.trim(), platform) !== normalizedPath(absoluteWorktree, platform)
+          || branch.stdout.trim() !== expectedBranch) continue;
+        const status = await run(gitAtWorktree('status --porcelain=v1 --untracked-files=all'));
+        const changes = status.stdout.split(/\r?\n/u).filter(Boolean).length;
+        worktrees.push({
+          key: candidate.key,
+          worktreePath,
+          branch: expectedBranch,
+          clean: runSucceeded(status) && !status.outputTruncated && changes === 0,
+          changedCount: status.outputTruncated ? Math.max(1, changes) : changes,
+        });
+      }
+      return { ok: true, worktrees, truncated: candidates.length > limit };
+    },
   };
 }
 
@@ -162,7 +258,11 @@ export function createProjectWorktreePort(input: {
         return { ok: false, action: request.action, errorCode: 'PROJECT_WORKTREE_RUN_REQUIRED', message: 'worktree 需要稳定的 AgentRun 标识；Git 操作未启动。' };
       }
       const directory = selected.directory;
-      const key = createHash('sha256').update(request.runId).digest('hex').slice(0, 24);
+      const currentKey = createHash('sha256').update(request.runId).digest('hex').slice(0, 24);
+      const key = request.worktreeKey || currentKey;
+      if (!/^[a-f\d]{24}$/u.test(key) || (request.action === 'create' && request.worktreeKey !== undefined)) {
+        return { ok: false, action: request.action, errorCode: 'INVALID_WORKTREE_KEY', message: 'worktree 标识无效；没有运行 Git 命令。' };
+      }
       const branch = `sanmao/agent-run-${key}`;
       const worktreePath = path.join(WORKTREE_RELATIVE_ROOT, `run-${key}`);
       let stepIndex = 0;
@@ -171,7 +271,7 @@ export function createProjectWorktreePort(input: {
         ...(request.onStep ? { receipt: { id: `${request.stepId}:${++stepIndex}`, onStep: request.onStep } } : {}),
       });
       const context: WorktreeContext = {
-        action: request.action, branch, worktreePath,
+        action: request.action, branch, worktreeKey: key, worktreePath,
       };
 
       const gitRoot = await run('git rev-parse --show-toplevel');
@@ -252,7 +352,9 @@ export function createProjectWorktreePort(input: {
         return worktreeResult(context, '已为当前 AgentRun 创建独立分支和 worktree；可用项目相对路径在隔离区读写与测试。', { reused: false });
       }
 
-      const status = await run(`${gitAtWorktree('status --short --branch --untracked-files=all')}`);
+      const status = await run(request.action === 'cleanup'
+        ? gitAtWorktree('status --porcelain=v1 --untracked-files=all')
+        : gitAtWorktree('status --short --branch --untracked-files=all'));
       if (!runSucceeded(status)) return terminalFailure(request.action, status);
       if (request.action === 'inspect') {
         const diff = await run(gitAtWorktree('diff HEAD --stat'));
@@ -261,6 +363,45 @@ export function createProjectWorktreePort(input: {
           status: shortened(status.stdout),
           diffStat: shortened(diff.stdout, 4_000) || '当前没有已跟踪差异；请查看 status 中的未跟踪文件。',
         });
+      }
+
+      if (request.action === 'cleanup') {
+        if (status.stdout.trim() || status.outputTruncated) {
+          return {
+            ok: false,
+            action: request.action,
+            errorCode: 'PROJECT_WORKTREE_DIRTY',
+            worktreeKey: key,
+            worktreePath,
+            branch,
+            message: '隔离 worktree 含有未提交内容；没有删除文件或目录，请先检查或恢复。',
+          };
+        }
+        const removed = await run(`git worktree remove -- ${quotedWorktree}`);
+        if (!runSucceeded(removed)) return terminalFailure(request.action, removed);
+        try {
+          lstatSync(absoluteWorktree);
+          return {
+            ok: false,
+            action: request.action,
+            errorCode: 'PROJECT_WORKTREE_CLEANUP_UNCONFIRMED',
+            worktreeKey: key,
+            worktreePath,
+            branch,
+            message: 'Git 命令结束但隔离目录仍存在；没有继续清理，请核对项目状态。',
+          };
+        } catch (error) {
+          if (errorCode(error) !== 'ENOENT') return {
+            ok: false,
+            action: request.action,
+            errorCode: 'PROJECT_WORKTREE_CLEANUP_UNCONFIRMED',
+            worktreeKey: key,
+            worktreePath,
+            branch,
+            message: 'Git 命令结束但隔离目录状态无法确认；没有继续清理，请核对项目状态。',
+          };
+        }
+        return worktreeResult(context, '已回收无未提交内容的隔离 worktree；Git 分支保留。', { branchRetained: true });
       }
 
       const staged = await run(gitAtWorktree('add -A'));

@@ -78,6 +78,36 @@ test('Windows system-control requests select desktop MCP and exclude browser aut
   assert.equal(routing.classifyAgentRequest('打开 bilibili').browserAutomation, true);
 });
 
+test('contextual desktop repair follow-ups inherit the recent local application target', () => {
+  const history = [
+    { role: 'user', content: 'After Effects 2024 启动后闪退' },
+    { role: 'assistant', content: '可以先重置应用首选项。我不能远程操作注册表或命令行。' },
+  ];
+  const repair = routing.classifyAgentRequest('给我修复', { messages: history }, { webMode: 'off' });
+  assert.equal(repair.desktopAutomation, true);
+  assert.equal(repair.contextNeed, 'required');
+  assert.equal(repair.tools.useMcp, true);
+  assert.equal(repair.tools.useBrowserMcp, false);
+  for (const issue of ['UnknownEditor 2030 启动后崩溃', '剪映客户端启动后闪退']) {
+    const continuation = routing.classifyAgentRequest('修复一下', {
+      messages: [{ role: 'user', content: issue }, { role: 'assistant', content: '可以尝试重置应用首选项。' }],
+    }, { webMode: 'off' });
+    assert.equal(continuation.desktopAutomation, true, issue);
+  }
+
+  assert.equal(routing.classifyAgentRequest('给我修复', {}, { webMode: 'off' }).desktopAutomation, false);
+  assert.equal(routing.classifyAgentRequest('为什么它会闪退？', { messages: history }, { webMode: 'off' }).desktopAutomation, false);
+  assert.equal(routing.classifyAgentRequest('给我修复', { messages: history }, { webMode: 'off', interactionMode: 'conversation' }).desktopAutomation, false);
+  assert.equal(routing.classifyAgentRequest('给我修复', { messages: history }, { webMode: 'off', interactionMode: 'plan' }).desktopAutomation, false);
+
+  const claimedSuccessHistory = [...history, { role: 'assistant', content: 'After Effects 已修复并恢复正常。' }];
+  assert.equal(routing.classifyAgentRequest('给我修复', { messages: claimedSuccessHistory }, { webMode: 'off' }).desktopAutomation, true);
+  const codeFailureHistory = [
+    { role: 'user', content: '项目代码启动后崩溃，编译错误需要修复' },
+    { role: 'assistant', content: '我会检查项目日志。' },
+  ];
+  assert.equal(routing.classifyAgentRequest('给我修复', { messages: codeFailureHistory }, { webMode: 'off' }).desktopAutomation, false);
+});
 test('English browser commands select Browser MCP while questions and web search stay separate', () => {
   for (const input of ['Open bilibili', 'Please open bilibili', 'Visit example.com', 'Go to example.com', 'Navigate to example.com', 'Open https://example.com and click submit']) {
     const route = routing.classifyAgentRequest(input, {}, { webMode: 'auto' });

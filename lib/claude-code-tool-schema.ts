@@ -11,7 +11,7 @@ type UnsupportedResult = { supported: false; reason: string };
 type JsonSchema = Record<string, unknown>;
 
 const ANNOTATION_KEYS = new Set(['$comment', 'title', 'description', 'default', 'examples', 'deprecated', 'readOnly', 'writeOnly']);
-const COMMON_KEYS = new Set(['type', 'enum', 'nullable', 'minimum', 'maximum', 'minLength', 'maxLength', 'minItems', 'maxItems', 'format', 'properties', 'required', 'items', 'additionalProperties', 'anyOf']);
+const COMMON_KEYS = new Set(['type', 'enum', 'nullable', 'minimum', 'maximum', 'minLength', 'maxLength', 'minItems', 'maxItems', 'format', 'pattern', 'properties', 'required', 'items', 'additionalProperties', 'anyOf']);
 const OBJECT_KEYS = new Set(['type', 'properties', 'required', 'additionalProperties']);
 
 class UnsupportedSchemaError extends Error {}
@@ -107,6 +107,12 @@ function convertSchema(value: unknown, path: string): ZodType {
   const maxLength = integerConstraint(value, 'maxLength', path);
   const minItems = integerConstraint(value, 'minItems', path);
   const maxItems = integerConstraint(value, 'maxItems', path);
+  const patternValue = value.pattern;
+  let stringPattern: RegExp | undefined;
+  if (patternValue !== undefined) {
+    if (typeof patternValue !== 'string') unsupported(path, 'pattern');
+    try { stringPattern = new RegExp(patternValue); } catch { unsupported(path, 'pattern'); }
+  }
   if (min !== undefined && max !== undefined && min > max) unsupported(path, 'minimum/maximum');
   if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) unsupported(path, 'minLength/maxLength');
   if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) unsupported(path, 'minItems/maxItems');
@@ -118,6 +124,7 @@ function convertSchema(value: unknown, path: string): ZodType {
         let field = z.string();
         if (minLength !== undefined) field = field.min(minLength);
         if (maxLength !== undefined) field = field.max(maxLength);
+        if (stringPattern) field = field.regex(stringPattern);
         if (value.format !== undefined) {
           if (value.format !== 'uri') unsupported(path, 'format');
           field = field.refine(isUri, { message: 'Expected an absolute URI' });
@@ -165,6 +172,7 @@ function convertSchema(value: unknown, path: string): ZodType {
 
   if (value.format !== undefined && !types.includes('string')) unsupported(path, 'format');
   if ((minLength !== undefined || maxLength !== undefined) && !types.includes('string')) unsupported(path, 'minLength/maxLength');
+  if (patternValue !== undefined && !types.includes('string')) unsupported(path, 'pattern');
   if ((minItems !== undefined || maxItems !== undefined) && !types.includes('array')) unsupported(path, 'minItems/maxItems');
   const hasNumericType = types.some((type) => type === 'number' || type === 'integer');
   const hasLegacyArrayMaximum = types.length === 1 && types[0] === 'array' && max !== undefined;

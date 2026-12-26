@@ -48,6 +48,34 @@ const contextualBrowserActionPattern = /^(?:(?:please|then|now|next)\s+)?(?:clic
 const contextualBrowserActionZhPattern = /^(?:(?:请|麻烦|帮我|然后|接着|再)\s*)?(?:点击|点一下|点开|选择|选中|滚动|输入|填写|提交|点赞|收藏|评论|回复|播放)(?=\s|第|这|那|上|下|一|\d|[\u4e00-\u9fff])/i;
 const failedBrowserResponsePattern = /(?:navigation|page|browser).{0,28}(?:failed|not opened|not loaded|could not|unable to)|(?:failed|not completed|not executed|could not|unable to).{0,28}(?:open|navigate|load|browser|page)|(?:打开|访问|导航|页面|浏览器).{0,12}(?:失败|未执行|未完成|没成功|没有成功|无法|未能)|(?:失败|未执行|未完成|无法|未能).{0,12}(?:打开|访问|导航|页面|浏览器)|(?:操作|请求|任务).{0,16}(?:尚未执行|未执行|失败|未完成|无法完成)|(?:模型没有成功调用|没有成功调用所需工具)|没有打开的页面/i;
 
+const desktopApplicationFailurePattern = /(?:闪退|崩溃|崩了|启动失败|无法启动|打开后退出|启动后退出|crash(?:es|ed)?|fails? to (?:start|launch)|closes? immediately)/iu;
+const desktopRepairFollowUpPattern = /^(?:(?:请|麻烦|那就|那|现在|直接|帮我|请帮我|给我|就|你)\s*){0,5}(?:修复|修好|修一下|修理|处理好|解决|fix(?:\s+it)?|repair(?:\s+it)?)(?:一下|它|这个|吧)?[。！!]?$/iu;
+const localApplicationContextPattern = /(?:windows|\bwin(?:dows)?\b|电脑|桌面|本地|软件|应用程序|客户端|桌面端|程序|\bapp\b|\bapplication\b)/iu;
+const namedApplicationLaunchFailurePattern = /(?:^|[\s，,：:「『“"(])(?:\p{Lu}[\p{L}\p{N}._-]*(?:\s+\p{Lu}[\p{L}\p{N}._-]*){0,3}|\p{L}[\p{L}\p{N}._-]{1,24}\s+20\d{2})\s*(?:一)?(?:启动|打开|运行)(?:后|就|时|立即|马上)?[^。！？?]{0,20}(?:闪退|崩溃|崩了|启动失败|无法启动|打开后退出|启动后退出|crash(?:es|ed)?|fails? to (?:start|launch)|closes? immediately)/u;
+
+function isDesktopApplicationFailureReport(input: string) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!text || !desktopApplicationFailurePattern.test(text)
+    || /(?:https?:\/\/|www\.|项目|源代码|代码|脚本|编译|构建|服务器|容器)/iu.test(text)) return false;
+  return localApplicationContextPattern.test(text) || namedApplicationLaunchFailurePattern.test(text);
+}
+
+function recentDesktopRepairContinuation(input: string, messages: AgentIntentMessage[]) {
+  const text = String(input || '').replace(/\s+/g, ' ').trim();
+  if (!desktopRepairFollowUpPattern.test(text)) return false;
+  const history = Array.isArray(messages) ? messages : [];
+  let previousUserIndex = -1;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index]?.role === 'user') {
+      previousUserIndex = index;
+      break;
+    }
+  }
+  if (previousUserIndex < 0 || !isDesktopApplicationFailureReport(String(history[previousUserIndex]?.content || ''))) return false;
+  const assistantText = history.slice(previousUserIndex + 1).reverse().find((message) => message?.role === 'assistant')?.content || '';
+  return Boolean(String(assistantText).trim());
+}
+
 function recentBrowserContinuation(input: string, messages: AgentIntentMessage[]) {
   const text = String(input || '').replace(/\s+/g, ' ').trim();
   if (!text || /[?？]\s*$/.test(text) || !(contextualBrowserActionPattern.test(text) || contextualBrowserActionZhPattern.test(text))) return null;
@@ -357,7 +385,9 @@ function isFilesystemLocationContinuation(input: string, messages: AgentIntentMe
 }
 export function classifyAgentRequest(input: string, context: AgentIntentContext = {}, options: AgentRequestRoutingOptions = {}): AgentRequestDecision {
   const text = options.intent ? String(input || '').replace(/\s+/g, ' ').trim() : agentInstructionText(undefined, input);
-  const conversationMode = options.interactionMode === 'conversation';
+  const interactionMode = options.interactionMode ?? context.interactionMode;
+  const conversationMode = interactionMode === 'conversation';
+  const planMode = interactionMode === 'plan';
   const messages = Array.isArray(context.messages) ? context.messages : [];
   // The API route already classifies the latest user instruction before it
   // builds this bounded route plan. Reuse that result to avoid running the
@@ -401,7 +431,10 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
     : { shouldAutomate: false, destination: '', steps: [], confidence: 'high', reason: 'declined-navigation' };
   const browserContinuation = conversationMode || currentBrowserIntent.reason === 'declined-navigation' ? null : recentBrowserContinuation(text, messages);
   const filesystemContinuation = !conversationMode && isFilesystemLocationContinuation(text, messages);
-  const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation) || filesystemContinuation;
+  const desktopRepairContinuation = !conversationMode && !planMode && requestMode !== 'discuss'
+    && recentDesktopRepairContinuation(text, messages);
+  const executable = requestMode === 'execute' || requestMode === 'follow_up' || Boolean(browserContinuation)
+    || filesystemContinuation || desktopRepairContinuation;
   const softwareBuildRequest = isSoftwareProjectBuildRequest(text);
   const fileDeliveryRequested = likelyFileGenerationRequest(text)
     || (softwareBuildRequest && options.projectWritable !== true
@@ -425,14 +458,17 @@ export function classifyAgentRequest(input: string, context: AgentIntentContext 
   const skillInstallation = !conversationMode && executable && !/[?？]\s*$/.test(text) && /(?:skill|技能)/i.test(text)
     && /(?:安装|导入|创建|制作|做成|打包成|生成|沉淀|install|import|create|build)/i.test(text);
   const artifactKind = skillInstallation ? 'none' as const : artifactKindCandidate;
-  const desktopAutomation = !conversationMode && executable && !skillInstallation && desktopIntent.shouldAutomate;
+  const desktopAutomation = !conversationMode && executable && !skillInstallation
+    && (desktopIntent.shouldAutomate || desktopRepairContinuation);
   const browserAutomation = !conversationMode && executable && !skillInstallation && !desktopAutomation && browserIntent.shouldAutomate;
   const filesystem = !conversationMode && executable && !skillInstallation && (filesystemContinuation || likelyFilesystemRequest(text, options.previousAssistant || '')
     || (softwareBuildRequest && options.projectWritable === true)
     || (options.interactionMode !== 'conversation' && options.interactionMode !== 'plan'
       && options.projectWritable === true && (isWorkModeProjectIncident(text)
         || isAgentExplicitProjectCodeWorkRequest(text, true))));
-  const contextInfo = browserContinuation
+  const contextInfo = desktopRepairContinuation
+    ? { need: 'required' as const, reason: '本轮明确承接最近一项本机软件故障并要求修复，需保留故障目标与排查上下文。' }
+    : browserContinuation
     ? { need: 'required' as const, reason: '本轮是最近已成功浏览器任务的明确页面操作，需承接站点和页面上下文。' }
     : filesystemContinuation
       ? { need: 'required' as const, reason: '本轮是上一项本地文件任务的目录补充，需承接原任务并重新应用文件授权策略。' }

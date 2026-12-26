@@ -620,6 +620,8 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-project-select .select-menu-trigger,
 .agent-project-write-trigger,
 .agent-project-access-trigger,
+.agent-project-worktree-trigger,
+.agent-project-worktree-manager-trigger,
 .agent-project-filesystem-trigger {
   display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 34px; height: auto;
   padding: 0 9px; border: 1px solid transparent; border-radius: 8px;
@@ -630,15 +632,15 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .agent-project-write-trigger { -webkit-appearance: none; appearance: none; border-color: var(--modern-line); background: var(--modern-panel-2); }
 .agent-project-write-trigger:disabled { border-color: var(--modern-line); background: color-mix(in srgb, var(--modern-panel-2) 76%, var(--modern-panel)); color: var(--modern-muted); opacity: 1; cursor: default; }
 .agent-project-write-trigger[aria-pressed="true"] { border-color: color-mix(in srgb, var(--modern-accent) 42%, var(--modern-line)); }
-.agent-project-write-trigger, .agent-project-access-trigger, .agent-project-filesystem-trigger { cursor: pointer; }
-.agent-project-access-trigger:disabled, .agent-project-filesystem-trigger:disabled { opacity: .62; cursor: default; }
-.agent-project-write-trigger:hover:not(:disabled), .agent-project-access-trigger:hover:not(:disabled), .agent-project-filesystem-trigger:hover:not(:disabled),
+.agent-project-write-trigger, .agent-project-access-trigger, .agent-project-worktree-trigger, .agent-project-worktree-manager-trigger, .agent-project-filesystem-trigger { cursor: pointer; }
+.agent-project-access-trigger:disabled, .agent-project-worktree-trigger:disabled, .agent-project-worktree-manager-trigger:disabled, .agent-project-filesystem-trigger:disabled { opacity: .62; cursor: default; }
+.agent-project-write-trigger:hover:not(:disabled), .agent-project-access-trigger:hover:not(:disabled), .agent-project-worktree-trigger:hover:not(:disabled), .agent-project-worktree-manager-trigger:hover:not(:disabled), .agent-project-filesystem-trigger:hover:not(:disabled),
 .agent-project-select .select-menu-trigger:hover:not(:disabled) { border-color: transparent; background: var(--modern-panel-2); color: var(--text); }
-.agent-project-write-trigger:focus-visible, .agent-project-access-trigger:focus-visible, .agent-project-filesystem-trigger:focus-visible,
+.agent-project-write-trigger:focus-visible, .agent-project-access-trigger:focus-visible, .agent-project-worktree-trigger:focus-visible, .agent-project-worktree-manager-trigger:focus-visible, .agent-project-filesystem-trigger:focus-visible,
 .agent-project-select .select-menu-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
-.agent-project-write-trigger svg, .agent-project-access-trigger svg, .agent-project-filesystem-trigger svg { flex: none; }
-.agent-project-write-trigger span, .agent-project-access-trigger span, .agent-project-filesystem-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-project-write-trigger[aria-pressed="true"], .agent-project-access-trigger[aria-pressed="true"], .agent-project-filesystem-trigger.is-ready { color: var(--accent-text); background: var(--modern-accent-soft); }
+.agent-project-write-trigger svg, .agent-project-access-trigger svg, .agent-project-worktree-trigger svg, .agent-project-filesystem-trigger svg { flex: none; }
+.agent-project-write-trigger span, .agent-project-access-trigger span, .agent-project-worktree-trigger span, .agent-project-worktree-manager-trigger span, .agent-project-filesystem-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-project-write-trigger[aria-pressed="true"], .agent-project-access-trigger[aria-pressed="true"], .agent-project-worktree-trigger[aria-pressed="true"], .agent-project-filesystem-trigger.is-ready { color: var(--accent-text); background: var(--modern-accent-soft); }
 .agent-project-notice {
   display: block; max-width: 100%; padding: 5px 7px; border-radius: 7px; background: var(--modern-panel-2);
   color: var(--text-2); font-size: 11px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere;

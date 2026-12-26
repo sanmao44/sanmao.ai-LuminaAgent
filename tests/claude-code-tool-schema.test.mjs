@@ -38,7 +38,7 @@ const cases = {
   project_terminal_jobs: [{ action: 'wait', job_id: 'job-1', after_version: 2, output_offset: 128, wait_ms: 1000 }, { action: 'start', job_id: 'job-1' }],
   project_terminal_job_cancel: [{ job_id: 'job-1' }, {}],
   project_terminal_job_detach: [{ job_id: 'job-1', readiness_evidence: 'http://localhost:3210 ready' }, { job_id: 'job-1', readiness_evidence: 'ok' }],
-  project_worktree: [{ action: 'create' }, { action: 'status' }],
+  project_worktree: [{ action: 'cleanup', worktreeKey: 'a'.repeat(24) }, { action: 'cleanup', worktreeKey: 'invalid' }],
   project_files_read: [{ operation: 'search', path: 'src', query: 'TODO', startLine: 1, maxLines: 20, maxEntries: 10 }, { operation: 'delete' }],
   project_files_write: [{ operation: 'create_tree', path: 'demo', files: [{ path: 'src/index.ts', content: 'export {}' }] }, { operation: 'create_tree', path: 'demo', files: [] }],
   agent_plan_update: [{ reason: '工具结果改变后续步骤', steps: [{ id: 'review', kind: 'review', label: '复核', purpose: '按工具回执复核', expectedOutputs: ['复核回执'], dependsOn: [] }] }, { reason: '', steps: [] }],
@@ -56,6 +56,26 @@ test('all twenty-two built-in tool schemas convert and validate representative i
     assert.equal(converted.validate(invalid), false, `${definition.name} should reject representative invalid input`);
     assert.deepEqual(Object.keys(converted.shape).sort(), Object.keys(definition.schema.properties || {}).sort());
   }
+});
+
+test('Claude Code tool schemas preserve JSON Schema string patterns and reject invalid patterns', () => {
+  const converted = createSdkToolSchema({
+    type: 'object',
+    properties: { worktreeKey: { type: 'string', pattern: '^[a-f0-9]{24}$' } },
+    required: ['worktreeKey'],
+    additionalProperties: false,
+  });
+  assert.equal(converted.supported, true);
+  assert.equal(converted.validate({ worktreeKey: 'a'.repeat(24) }), true);
+  assert.equal(converted.validate({ worktreeKey: 'a'.repeat(23) }), false);
+  assert.equal(converted.validate({ worktreeKey: 'g'.repeat(24) }), false);
+
+  const invalidPattern = createSdkToolSchema({ type: 'object', properties: { key: { type: 'string', pattern: '[' } } });
+  assert.equal(invalidPattern.supported, false);
+  assert.match(invalidPattern.reason, /pattern/u);
+  const nonStringPattern = createSdkToolSchema({ type: 'object', properties: { key: { type: 'number', pattern: '^[0-9]+$' } } });
+  assert.equal(nonStringPattern.supported, false);
+  assert.match(nonStringPattern.reason, /pattern/u);
 });
 
 test('image prompt and prompts anyOf requires at least one branch while accepting either', () => {
@@ -124,10 +144,10 @@ test('complex MCP references return an unsupported result with a reason', () => 
 });
 
 test('unknown constraints and unsupported anyOf variants fail explicitly', () => {
-  const pattern = createSdkToolSchema({ type: 'object', properties: { value: { type: 'string', pattern: '^x' } } });
+  const unknownConstraint = createSdkToolSchema({ type: "object", properties: { value: { type: "string", customConstraint: true } } });
   const nestedAnyOf = createSdkToolSchema({ type: 'object', properties: { value: { type: 'string' } }, anyOf: [{ required: ['value'] }, { required: ['other'] }] });
-  assert.equal(pattern.supported, false);
-  assert.match(pattern.reason, /pattern/);
+  assert.equal(unknownConstraint.supported, false);
+  assert.match(unknownConstraint.reason, /customConstraint/);
   assert.equal(nestedAnyOf.supported, false);
   assert.match(nestedAnyOf.reason, /anyOf/);
 });

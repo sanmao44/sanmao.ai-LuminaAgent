@@ -11,7 +11,7 @@ const load = (overrides = {}) => createTsRequire(process.cwd(), {
   ...overrides,
 })('./components/settings/SettingsWorkspace').default;
 const SettingsWorkspace = load();
-const labels = ['偏好', '联网', '存储', '备份', '维护', '智能体接入'];
+const labels = ['智能体', '偏好', '联网', '存储', '备份', '维护', '智能体接入'];
 
 function elements(tree, predicate) {
   if (Array.isArray(tree)) return tree.flatMap(child => elements(child, predicate));
@@ -23,7 +23,7 @@ function elements(tree, predicate) {
 }
 
 function fixtureSlots() {
-  return Object.fromEntries(['preferences', 'network', 'storage', 'backup', 'maintenance'].map(id => [
+  return Object.fromEntries(['agentCapabilities', 'preferences', 'network', 'storage', 'backup', 'maintenance'].map(id => [
     id,
     React.createElement('textarea', { 'aria-label': `${id} draft`, defaultValue: `${id} unsaved draft` }),
   ]));
@@ -50,7 +50,7 @@ test('settings initially shows preferences and links every category to its retai
   assert.match(markup, /<nav[^>]*aria-label="设置分类"/);
   assert.equal([...markup.matchAll(/aria-pressed="true"/g)].length, 1);
   assert.equal([...markup.matchAll(/<section[^>]*hidden=""/g)].length, labels.length - 1);
-  assert.equal([...markup.matchAll(/<textarea\b/g)].length, 5);
+  assert.equal([...markup.matchAll(/<textarea\b/g)].length, 6);
   assert.match(markup, />界面与通知<\/h2>/);
   assert.match(markup, /更改后即时生效/);
 

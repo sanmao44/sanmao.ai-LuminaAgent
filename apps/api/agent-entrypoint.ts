@@ -1,5 +1,6 @@
-import { createAgentApplicationInfrastructure, runComposedMcpJobReadback, runComposedProjectRetest, runComposedSavedAgentImageDelivery } from './agent-composition';
+import { createAgentApplicationInfrastructure, createComposedProjectWorktreeManagementPort, runComposedMcpJobReadback, runComposedProjectRetest, runComposedSavedAgentImageDelivery } from './agent-composition';
 import { runAgentApplication, type AgentApplicationInput } from './agent-application';
+import { listAgentProjectWorktrees } from './agent-project-worktree-management';
 import type { AgentHttpInput } from './agent-http-contract';
 import { startAgentAssistantRun as startRun, submitAgentAssistantRunGuidance as submitGuidance,
   resumeInterruptedAgentAssistantRun as resumeRun, type AgentAssistantRunInvoker } from './agent-assistant-runs';
@@ -12,6 +13,10 @@ export { readAgentAssistantRun, controlAgentAssistantRun, steerAgentAssistantRun
  */
 export function runComposedAgentApplication(input: AgentApplicationInput) {
   return runAgentApplication(input, createAgentApplicationInfrastructure());
+}
+
+export function listComposedAgentProjectWorktrees(directory: string, signal?: AbortSignal) {
+  return listAgentProjectWorktrees({ directory, signal, port: createComposedProjectWorktreeManagementPort() });
 }
 
 export function startAgentAssistantRun(input: AgentHttpInput, runId: string, owner: string, invoke: AgentAssistantRunInvoker) {

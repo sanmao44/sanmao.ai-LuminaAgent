@@ -3946,6 +3946,7 @@ html[data-motion="on"] .models-page .model-group-head>.workspace-icon{transition
 .agent-progress-current{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
 .agent-progress-summary{margin:9px 0 0;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--muted);font-size:12px}
 .agent-progress-summary>summary{cursor:pointer;padding:8px 10px;color:var(--accent-text);font-weight:750}
+.agent-progress-command-summary{display:inline-flex;align-items:center;gap:5px;vertical-align:middle}
 .agent-progress-summary .agent-progress-steps{margin:0;padding:0 10px 10px 26px}
 .message-pending-clock{flex:none;margin-top:1px;padding:2px 8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:9px;font-weight:850;font-variant-numeric:tabular-nums}
 

@@ -121,7 +121,7 @@ test('main chat displays real command receipts separately from ordinary processi
       state: 'failed', exitCode: 2, durationMs: 350, stdout: 'TAP version 13', stderr: 'TS2322', outputTruncated: true,
     }],
   }));
-  assert.match(markup, /^<details class="agent-progress-summary"><summary>执行过程 · 1 条命令<\/summary><div class="agent-command-steps" aria-label="执行步骤"><details class="agent-command-step" data-state="failed"><summary/);
+  assert.match(markup, /^<details class="agent-progress-summary"><summary>.*data-icon="terminal".*已运行 1 条命令.*<\/summary><div class="agent-command-steps" aria-label="执行步骤"><details class="agent-command-step" data-state="failed"><summary/u);
   assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.match(markup, /npm run test/);
   assert.match(markup, /工作目录<\/dt><dd>\/fixture<\/dd>/);
@@ -147,7 +147,7 @@ test('mixed live execution counts only received workspace steps, commands and fi
       { stage: 'answering', message: '整理回复', status: 'waiting' },
     ],
   }));
-  assert.match(markup, /^<details class="agent-progress-summary"><summary>等待中 · 整理回复 · 执行过程 · 1 条命令 · 1 次文件操作 · 2 个工作区步骤<\/summary>/);
+  assert.match(markup, /^<details class="agent-progress-summary"><summary>等待中 · 整理回复 · .*data-icon="terminal".*已运行 1 条命令.*1 次文件操作.*2 个工作区步骤<\/summary>/u);
   assert.doesNotMatch(markup.match(/^<details[^>]*>/)?.[0] || '', /\bopen(?:[\s=>])/);
   assert.equal((markup.match(/class="agent-progress-summary"/g) || []).length, 1);
   assert.equal((markup.match(/class="agent-command-step"/g) || []).length, 2);

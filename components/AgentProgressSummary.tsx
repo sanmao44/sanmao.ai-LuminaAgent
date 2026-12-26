@@ -67,7 +67,25 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
   ) : null;
   if (commandSteps.length || steps.some((step) => step.stage === 'workspace_tool')) {
     const activity = currentExecutionActivity(steps, commandSteps, live);
-    const commandCount = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file').length;
+    const commandReceipts = commandSteps.filter(isAgentCommandStep).filter((step) => step.kind !== 'file');
+    const commandCount = commandReceipts.length;
+    const startedCommandCount = commandReceipts.filter((step) => step.state !== 'unknown'
+      && (step.started === true || step.started === undefined)).length;
+    const unstartedCommandCount = commandReceipts.filter((step) => step.started === false).length;
+    const uncertainCommandCount = commandReceipts.filter((step) => step.state === 'unknown' && step.started !== false).length;
+    const commandSummaryLabel = commandCount
+      ? startedCommandCount
+        ? `已运行 ${startedCommandCount} 条命令${unstartedCommandCount ? ` · ${unstartedCommandCount} 条未启动` : ''}${uncertainCommandCount ? ` · ${uncertainCommandCount} 条状态待核` : ''}`
+        : uncertainCommandCount
+          ? `命令状态待核 · ${uncertainCommandCount} 条${unstartedCommandCount ? ` · ${unstartedCommandCount} 条未启动` : ''}`
+          : `命令未启动 · ${unstartedCommandCount} 条`
+      : null;
+    const commandSummary = commandSummaryLabel ? (
+      <span className="agent-progress-command-summary">
+        <WorkspaceIcon name="terminal" size={15} />
+        <span>{commandSummaryLabel}</span>
+      </span>
+    ) : null;
     const fileCount = commandSteps.filter((step) => isAgentCommandStep(step) && step.kind === 'file').length;
     const toolCount = commandSteps.filter((step) => step.kind === 'tool').length;
     const browserCount = commandSteps.filter((step) => step.kind === 'tool' && step.executor === 'browser').length;
@@ -79,7 +97,6 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
     const omittedCount = commandSteps.reduce((count, step) => count + (step.kind === 'omitted' ? step.count : 0), 0);
     const workspaceStepCount = steps.filter((step) => step.stage === 'workspace_tool').length;
     const counts = [
-      commandCount ? `${commandCount} 条命令` : '',
       fileCount ? `${fileCount} 次文件操作` : '',
       browserCount ? `浏览器执行 ${browserCount} 步` : '',
       webSearchCount ? `网页搜索 ${webSearchCount} 次` : '',
@@ -94,7 +111,7 @@ export default function AgentProgressSummary({ steps = [], commandSteps = [], ex
       ? `${activity.state === 'waiting' ? '等待中' : activity.state === 'uncertain' ? '结果待核对' : '执行中'} · ${activity.label} · `
       : '';
     return <>{planCard}{activePlanNotice}<details className="agent-progress-summary">
-      <summary>{activityLabel}执行过程{counts.length ? ` · ${counts.join(' · ')}` : ''}</summary>
+      <summary>{activityLabel}{commandSummary || '执行过程'}{counts.length ? ` · ${counts.join(' · ')}` : ''}</summary>
       <AgentCommandSteps steps={commandSteps} live={live} />
       {commandCount && steps.length && !workspaceStepCount ? (
         <details className="agent-command-stages">
