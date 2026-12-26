@@ -31,9 +31,14 @@ function SelectMenu({ ariaLabel, triggerLabel, className }) {
   return createElement('button', { type: 'button', 'aria-label': ariaLabel, className }, triggerLabel);
 }
 
+function WorktreeManager(props) {
+  return createElement('section', { 'data-worktree-manager': true, ...props });
+}
+
 const load = createTsRequire(process.cwd(), {
   react: reactHooks,
   '@/components/SelectMenu': { __esModule: true, default: SelectMenu },
+  './AgentProjectWorktreeManager': { __esModule: true, default: WorktreeManager },
   './useAgentProjectFilesystem': { useAgentProjectFilesystem: () => filesystem },
 });
 const AgentProjectAccessControl = load('./components/AgentProjectAccessControl').default;
@@ -167,6 +172,30 @@ test('full access makes the selected authorized project writable without a secon
   assert.match(writeButton.props['aria-label'], /完全访问可写/u);
   assert.match(writeButton.props['aria-description'], /当前已授权项目.*自动读写/u);
   assert.match(renderToStaticMarkup(tree), /本轮自动可写/u);
+});
+
+test('worktree manager opens for the selected project and prepares only the confirmed target action', () => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  const prepared = [];
+  const componentProps = props({ onPrepareWorktreeAction: (...args) => prepared.push(args) });
+  const firstTree = renderTree(componentProps);
+  const [toggle] = findElements(firstTree, (element) => element.props?.className === 'agent-project-worktree-manager-trigger');
+
+  assert.ok(toggle);
+  assert.equal(toggle.props['aria-expanded'], false);
+  toggle.props.onClick();
+  const openTree = renderTree(componentProps);
+  const [manager] = findElements(openTree, (element) => element.type === WorktreeManager);
+  assert.equal(manager.props.directory, directory);
+  assert.equal(manager.props.open, true);
+
+  const [context] = findElements(openTree, (element) => element.type === 'details');
+  context.props.ref.current = { open: true };
+  manager.props.onPrepareAction('cleanup', 'a'.repeat(24));
+
+  assert.deepEqual(prepared, [['cleanup', 'a'.repeat(24)]]);
+  assert.equal(context.props.ref.current.open, false);
 });
 
 test('fixed-check permission is grouped with project controls and disabled when no project is selected', async () => {
