@@ -2088,9 +2088,11 @@ export default function Page() {
     const webSearchProviderMenuRef = useRef(null);
     const webSearchAnySearchSelected = webSearchApiProvider === 'anysearch';
     const webSearchAnySearchKeyConfigured = Boolean(state.settings.webSearchAnySearchConfigured);
-    const selectedWebSearchConfigured = webSearchAnySearchSelected
-        ? webSearchAnySearchKeyConfigured || (state.settings.webSearchProvider === 'anysearch' && Boolean(state.settings.webSearchStoredConfigured))
-        : Boolean(state.settings.webSearchQianfanConfigured);
+    const webSearchQianfanKeyConfigured = Boolean(state.settings.webSearchQianfanConfigured);
+    const selectedWebSearchConfigured = webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured : webSearchQianfanKeyConfigured;
+    const selectedWebSearchStoredConfigured = webSearchAnySearchSelected
+        ? Boolean(state.settings.webSearchAnySearchStoredConfigured)
+        : Boolean(state.settings.webSearchQianfanStoredConfigured);
     const webSearchApiKeyUrl = webSearchAnySearchSelected
         ? 'https://www.anysearch.com/console/api-keys'
         : 'https://console.bce.baidu.com/qianfan/ais/console/apiKey';
@@ -9640,10 +9642,22 @@ export default function Page() {
                                                                         && activeAssistantRunStatus.runId === message.assistantRun?.runId
                                                                         && ['running', 'pausing', 'paused', 'waiting_for_input', 'waiting_for_approval', 'executing_approval', 'cancelling'].includes(activeAssistantRunStatus.state)
                                                                     ),
-                                                                    executionPlan: activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId ? activeAssistantRunStatus.executionPlan || message.executionPlan : message.executionPlan,
-                                                                    verificationSummary: message.verificationSummary,
+                                                                    executionPlan: activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId ? activeAssistantRunStatus.executionPlan || message.agentRunStatus?.executionPlan || message.executionPlan : message.agentRunStatus?.executionPlan || message.executionPlan,
+                                                                    verificationSummary: activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId
+                                                                        ? activeAssistantRunStatus.verificationSummary || message.agentRunStatus?.verificationSummary || message.verificationSummary
+                                                                        : message.agentRunStatus?.verificationSummary || message.verificationSummary,
+                                                                    verificationHistorical: (activeAssistantRunStatus?.runId && activeAssistantRunStatus.runId === message.assistantRun?.runId ? activeAssistantRunStatus.verificationSummaryHistorical : message.agentRunStatus?.verificationSummaryHistorical),
                                                                     commandSteps: message.commandSteps,
                                                                     steps: message.activity?.steps?.length ? message.activity.steps : message.progressSteps
+                                                                }),
+                                                                message.role === 'assistant' && message.agentRunStatus?.state === 'interrupted' && message.assistantRun?.runId === message.agentRunStatus.runId && activeAssistantRunStatus?.runId !== message.agentRunStatus.runId && /*#__PURE__*/ _jsx(AgentRunPauseButton, {
+                                                                    status: message.agentRunStatus,
+                                                                    busy: activeAgentBusy,
+                                                                    showLifecycleControls: false,
+                                                                    showExecutionPlan: false,
+                                                                    onAction: (action) => {
+                                                                        if (action === 'resume_interrupted') void resumeInterruptedManagedAssistantRun(activeChatId, message, message.agentRunStatus);
+                                                                    }
                                                                 }),
                                                                 (!waitingAssistantRunStatus || waitingAssistantRunStatus.runId !== message.assistantRun?.runId) && showAgentImageLoadingCard(message) ? /*#__PURE__*/ _jsx(AgentImageLoadingCard, {
                                                                     activity: message.activity
@@ -12389,7 +12403,7 @@ export default function Page() {
                                                             })
                                                         ]
                                                     }),
-                                                    /*#__PURE__*/ _jsxs(_Fragment, { children: [ _jsx("p", { className: "settings-card-note", children: "优先使用模型原生联网；不可用时自动回退到外部搜索。AnySearch 和百度千帆都支持配置 Key，Key 会加密保存在本机服务端。" }), _jsxs("details", { className: "settings-help-details", children: [ _jsx("summary", { children: "搜索优先级与 Key 配置" }), _jsx("p", { children: "联网搜索支持模型原生搜索、AnySearch 和百度千帆。当前模型带“原生联网”能力时会优先调用模型自身搜索；原生搜索失败、限流或无结果时自动回退外部搜索 API。没有原生搜索能力的模型直接使用已配置的外部搜索服务。AnySearch 需要 API Key，可通过环境变量 ANYSEARCH_API_KEY 或页面加密保存；百度千帆 Key 也会加密保存在本机服务端，或使用 QIANFAN_API_KEY。" }) ] }) ] }),
+                                                    /*#__PURE__*/ _jsxs(_Fragment, { children: [ _jsx("p", { className: "settings-card-note", children: "优先使用模型原生联网；不可用时自动回退到外部搜索。AnySearch 和百度千帆的 Key 分开保存，可以同时配置；保存或清除一项不会覆盖另一项。" }), _jsxs("details", { className: "settings-help-details", children: [ _jsx("summary", { children: "搜索优先级与 Key 配置" }), _jsx("p", { children: "联网搜索支持模型原生搜索、AnySearch 和百度千帆。当前模型带“原生联网”能力时会优先调用模型自身搜索；原生搜索失败、限流或无结果时自动回退外部搜索 API。没有原生搜索能力的模型直接使用已配置的外部搜索服务。AnySearch 需要 API Key，可通过环境变量 ANYSEARCH_API_KEY 或页面加密保存；百度千帆 Key 也会加密保存在本机服务端，或使用 QIANFAN_API_KEY。两项页面保存的 Key 独立存在。" }) ] }) ] }),
                                                     /*#__PURE__*/ _jsxs("div", {
                                                         className: "settings-api-grid",
                                                         children: [
@@ -12421,7 +12435,7 @@ export default function Page() {
                                                                                                 children: webSearchAnySearchSelected ? "AnySearch" : "百度千帆"
                                                                                             }),
                                                                                             /*#__PURE__*/ _jsx("small", {
-                                                                                                children: webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured ? "Key 已配置" : "需要 API Key" : "Key 可加密保存"
+                                                                                                children: selectedWebSearchConfigured ? "Key 已配置" : "需要 API Key"
                                                                                             })
                                                                                         ]
                                                                                     }),
@@ -12459,7 +12473,7 @@ export default function Page() {
                                                                                                         children: "AnySearch"
                                                                                                     }),
                                                                                                     /*#__PURE__*/ _jsx("small", {
-                                                                                                        children: "主源 · 需要 API Key"
+                                                                                                        children: webSearchAnySearchKeyConfigured ? "主源 · Key 已配置" : "主源 · 未配置"
                                                                                                     })
                                                                                                 ]
                                                                                             }),
@@ -12493,7 +12507,7 @@ export default function Page() {
                                                                                                         children: "百度千帆"
                                                                                                     }),
                                                                                                     /*#__PURE__*/ _jsx("small", {
-                                                                                                        children: "备用源 · 可页面保存 Key"
+                                                                                                        children: webSearchQianfanKeyConfigured ? "备用源 · Key 已配置" : "备用源 · 未配置"
                                                                                                     })
                                                                                                 ]
                                                                                             }),
@@ -12524,8 +12538,8 @@ export default function Page() {
                                                                             setWebSearchApiResult('');
                                                                         },
                                                                         placeholder: webSearchAnySearchSelected
-                                                                            ? selectedWebSearchConfigured ? `已配置 ${state.settings.webSearchProvider === 'anysearch' && state.settings.webSearchStoredConfigured ? state.settings.webSearchKeyMasked || '••••••••' : '环境变量 Key'}，留空保持不变` : '粘贴 AnySearch API Key，可加密保存（也可使用 ANYSEARCH_API_KEY）'
-                                                                        : selectedWebSearchConfigured ? `已配置 ${state.settings.webSearchProvider === 'baidu-qianfan' ? state.settings.webSearchKeyMasked || '••••••••' : '环境变量 Key'}，留空保持不变` : '粘贴百度千帆控制台 API Key（通常以 bce-v3/ 开头）'
+                                                                            ? selectedWebSearchConfigured ? `已配置${selectedWebSearchStoredConfigured ? '本机保存' : '环境变量'} Key，留空保持不变` : '粘贴 AnySearch API Key，可加密保存（也可使用 ANYSEARCH_API_KEY）'
+                                                                        : selectedWebSearchConfigured ? `已配置${selectedWebSearchStoredConfigured ? '本机保存' : '环境变量'} Key，留空保持不变` : '粘贴百度千帆控制台 API Key（通常以 bce-v3/ 开头）'
                                                                     })
                                                                 ]
                                                             })
@@ -12552,7 +12566,7 @@ export default function Page() {
                                                             }),
                                                             /*#__PURE__*/ _jsx("span", {
                                                                 className: "settings-api-env-hint",
-                                                                children: webSearchAnySearchSelected ? webSearchAnySearchKeyConfigured ? "Key 已配置，可测试或更新" : "Key 会加密保存在本机服务端" : "Key 会加密保存在本机服务端"
+                                                                children: selectedWebSearchConfigured ? selectedWebSearchStoredConfigured ? "本机已加密保存，可测试或更新" : "环境变量已配置，可测试连接" : "Key 会单独加密保存在本机服务端"
                                                             }),
                                                             /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
@@ -12568,7 +12582,7 @@ export default function Page() {
                                                                 onClick: ()=>void saveWebSearchApi(),
                                                                 children: webSearchApiBusy ? '保存中…' : `保存${webSearchAnySearchSelected ? ' AnySearch' : '百度千帆'}`
                                                             }),
-                                                            selectedWebSearchConfigured && state.settings.webSearchStoredConfigured && state.settings.webSearchProvider === webSearchApiProvider && /*#__PURE__*/ _jsx("button", {
+                                                            selectedWebSearchStoredConfigured && /*#__PURE__*/ _jsx("button", {
                                                                 type: "button",
                                                                 className: "ghost-button",
                                                                 disabled: webSearchApiBusy,
@@ -12581,8 +12595,8 @@ export default function Page() {
                                                         role: "status",
                                                         className: `settings-api-status ${webSearchApiResultOk ? 'ok' : ''}`,
                                                         children: webSearchApiResult || (webSearchAnySearchSelected
-                                                            ? selectedWebSearchConfigured ? 'AnySearch 已配置，将作为主源；失败、限流或无结果时自动切换百度千帆' : 'AnySearch 尚未配置，将无法使用外部搜索，请先保存 API Key'
-                                                            : selectedWebSearchConfigured ? '百度千帆已配置，将作为备用源；AnySearch 环境变量存在时会优先使用 AnySearch' : '当前未配置百度千帆，请粘贴 Key 保存，或设置 QIANFAN_API_KEY')
+                                                            ? selectedWebSearchConfigured ? webSearchQianfanKeyConfigured ? 'AnySearch 已配置为主源；失败、限流或无结果时自动切换百度千帆' : 'AnySearch 已配置为主源；百度千帆尚未配置备用 Key' : 'AnySearch 尚未配置，请保存 Key 或设置 ANYSEARCH_API_KEY；百度千帆配置不受影响'
+                                                            : selectedWebSearchConfigured ? webSearchAnySearchKeyConfigured ? '百度千帆已配置为备用源；AnySearch 可用时优先使用 AnySearch' : '百度千帆已配置为外部搜索源；AnySearch 配置不受影响' : '当前未配置百度千帆，请粘贴 Key 保存，或设置 QIANFAN_API_KEY；AnySearch 配置不受影响')
                                                     })
                                                 ]
                                             }),

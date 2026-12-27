@@ -46,7 +46,7 @@ export default function SidebarNavigation({
           <button aria-label="模型库" aria-current={section === 'models' ? 'page' : undefined} data-tooltip="模型库" className={section === 'models' ? 'active' : ''} onClick={() => onSection('models')}><Icon name="model" /><span>模型库</span></button>
           <button aria-label="接口服务商" aria-current={section === 'providers' ? 'page' : undefined} data-tooltip="接口服务商" className={section === 'providers' ? 'active' : ''} onClick={() => onSection('providers')}><Icon name="plug" /><span>接口服务商</span></button>
           <button aria-label="设置" aria-current={section === 'settings' ? 'page' : undefined} data-tooltip="设置" className={section === 'settings' ? 'active' : ''} onClick={() => onSection('settings')}><Icon name="settings" /><span>设置</span></button>
-          <button type="button" aria-label="Agent 定时任务" data-tooltip="Agent 定时任务" onClick={() => { window.location.href = '/agent/schedules'; }}><Icon name="history" /><span>Agent 定时任务</span></button>
+          <button type="button" aria-label="智能体定时任务" data-tooltip="智能体定时任务" onClick={() => { window.location.href = '/agent/schedules'; }}><Icon name="calendar" /><span>智能体定时任务</span></button>
         </nav>
       )}
     </>

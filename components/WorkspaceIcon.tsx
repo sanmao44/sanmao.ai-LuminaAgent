@@ -7,6 +7,7 @@ export const workspaceSymbols = {
   agent: <><path className="icon-plane" d="M7 3.8h10a4 4 0 0 1 4 4v6.6a4 4 0 0 1-4 4h-5.8l-4.8 3v-3A4 4 0 0 1 3 14.3V7.8a4 4 0 0 1 4-4Z" /><path className="icon-detail" d="m7.5 8.3 3 2.8-3 2.7m6.2-.1h3.1" /></>,
   canvas: <><path d="M9 6h4a5 5 0 0 1 5 5v4M6 9v4a5 5 0 0 0 5 5h4" /><rect className="icon-plane" x="2.5" y="2.5" width="7" height="7" rx="2" /><rect className="icon-plane icon-detail" x="14.5" y="14.5" width="7" height="7" rx="2" /></>,
   menu: <><rect className="icon-plane" x="2.75" y="4" width="18.5" height="16" rx="3.5" /><path d="M9 4v16M5.7 8h.5m-.5 4h.5" /></>,
+  calendar: <><rect className="icon-plane" x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 9h18M7.5 13h.01m4.5 0h.01m4.5 0h.01M7.5 17h.01m4.5 0h.01m4.5 0h.01" strokeWidth="2.5" /></>,
   history: <><path className="icon-plane" d="M3.5 10.5a8.6 8.6 0 1 1 1.1 6" /><path d="M3.5 5.8v4.7H8" /><path className="icon-detail" d="M12 7.5V12l3 2" /></>,
   logs: <><rect className="icon-plane" x="3.5" y="3.5" width="17" height="17" rx="4" /><path d="m7 9 1.4 1.4 2.4-3M13.5 9h3M7.5 15h1m4 0h4" /></>,
   model: <><rect className="icon-plane" x="3" y="3" width="7.3" height="7.3" rx="2" /><path className="icon-detail" d="m14 6.7 3.7-3.8 3.8 3.8-3.8 3.7Z" /><rect x="3" y="14" width="7.3" height="7.3" rx="2" /><rect className="icon-plane" x="14" y="14" width="7.3" height="7.3" rx="2" /></>,

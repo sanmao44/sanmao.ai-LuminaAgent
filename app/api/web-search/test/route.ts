@@ -16,11 +16,11 @@ export async function POST(request: Request) {
     const apiKey = String(body.apiKey || '').trim();
     if (!['anysearch', 'baidu-qianfan'].includes(provider)) return Response.json({ error: '不支持的联网搜索服务商。' }, { status: 400 });
     const envKey = provider === 'anysearch' ? process.env.ANYSEARCH_API_KEY?.trim() : process.env.QIANFAN_API_KEY?.trim();
-    const stored = await getWebSearchApiConfig();
+    const stored = await getWebSearchApiConfig(provider);
     const config = apiKey
       ? { provider, apiKey }
       : body.useStored === true
-        ? stored?.provider === provider ? stored : envKey ? { provider, apiKey: envKey } : null
+        ? stored || (envKey ? { provider, apiKey: envKey } : null)
         : envKey ? { provider, apiKey: envKey } : null;
     if (!config || config.provider !== provider || !config.apiKey) return Response.json({ error: provider === 'anysearch' ? '请先填写并保存 AnySearch API Key，或设置 ANYSEARCH_API_KEY。' : '请先填写、保存或设置 QIANFAN_API_KEY。' }, { status: 400 });
     return Response.json({ ok: true, ...(await testWebSearchApi(config)) });

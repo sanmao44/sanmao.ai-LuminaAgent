@@ -78,11 +78,15 @@ test('encrypted provider transfer moves provider keys and models while preservin
     { id: 'local-model', name: 'Local Chat', capabilities: ['chat'] },
   ]);
   const localWebSearchKey = await target.store.encryptSecret('target-web-search-secret');
+  const localAnySearchKey = await target.store.encryptSecret('target-anysearch-secret');
   const localUpscaleKey = await target.store.encryptSecret('target-upscale-secret');
   const localState = target.repository.snapshot();
   localState.settings.agentModelId = localModels[0].id;
   localState.settings.defaultProviderId = localProviderId;
-  localState.webSearch = { provider: 'baidu-qianfan', encryptedApiKey: localWebSearchKey };
+  localState.webSearchConfigs = {
+    anysearch: { encryptedApiKey: localAnySearchKey },
+    'baidu-qianfan': { encryptedApiKey: localWebSearchKey },
+  };
   localState.upscaleConnections = [{
     provider: 'tencent-ci',
     encryptedSecretId: await target.store.encryptSecret('secret-id'),
@@ -107,7 +111,7 @@ test('encrypted provider transfer moves provider keys and models while preservin
   const merged = target.repository.snapshot();
   assert.equal(merged.providers.length, 2);
   assert.deepEqual(merged.settings, localState.settings);
-  assert.deepEqual(merged.webSearch, localState.webSearch);
+  assert.deepEqual(merged.webSearchConfigs, localState.webSearchConfigs);
   assert.deepEqual(merged.upscaleConnections, localState.upscaleConnections);
   assert.deepEqual(merged.models.map((model) => model.rawId).sort(), ['chat-model', 'local-model']);
   const transferredModel = merged.models.find((model) => model.rawId === 'chat-model');

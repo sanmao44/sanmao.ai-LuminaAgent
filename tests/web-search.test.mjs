@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source, {
   fileName: sourceUrl.pathname,
 }).outputText.replace(
   "import { getWebSearchApiConfig } from '@/lib/store';",
-  'const getWebSearchApiConfig = async () => null;',
+  'const getWebSearchApiConfig = async (provider) => globalThis.__storedWebSearchApiConfigs?.[provider] || null;',
 );
 const webSearch = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 
@@ -27,6 +27,7 @@ after(() => {
   else process.env.ANYSEARCH_API_KEY = originalAnySearchKey;
   if (originalQianfanKey === undefined) delete process.env.QIANFAN_API_KEY;
   else process.env.QIANFAN_API_KEY = originalQianfanKey;
+  delete globalThis.__storedWebSearchApiConfigs;
 });
 
 function resultPayload(title = 'OpenAI API latest news') {
@@ -262,6 +263,37 @@ test('falls back from AnySearch failure to Baidu Qianfan', async () => {
   assert.ok(qianfanCall);
   assert.equal(qianfanCall.init.headers.Authorization, 'Bearer bce-v3/ALTAK-test/abcdef0123456789');
   assert.equal(JSON.parse(qianfanCall.init.body).max_results, 10);
+});
+
+test('uses both independently stored providers and falls back without environment keys', async () => {
+  delete process.env.ANYSEARCH_API_KEY;
+  delete process.env.QIANFAN_API_KEY;
+  globalThis.__storedWebSearchApiConfigs = {
+    anysearch: { provider: 'anysearch', apiKey: 'stored-anysearch-test-key' },
+    'baidu-qianfan': { provider: 'baidu-qianfan', apiKey: 'bce-v3/ALTAK-test/abcdef0123456789' },
+  };
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const endpoint = String(url);
+    calls.push({ endpoint, init });
+    if (endpoint === 'https://api.anysearch.com/v1/search') {
+      return new Response(JSON.stringify({ message: 'rate limited' }), { status: 429 });
+    }
+    if (endpoint === 'https://qianfan.baidubce.com/v2/ai_search') {
+      return new Response(JSON.stringify(resultPayload()), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (endpoint === 'https://example.com/openai-latest') return new Response('<html><body>OpenAI API latest news</body></html>', { status: 200 });
+    return new Response('', { status: 404 });
+  };
+
+  const response = await webSearch.searchWeb('OpenAI API latest stored-keys-fallback');
+
+  assert.equal(response.provider, 'baidu-qianfan');
+  assert.equal(response.resultCount, 1);
+  assert.equal(calls.some((call) => call.endpoint === 'https://api.anysearch.com/v1/search'), true, JSON.stringify(calls.map((call) => call.endpoint)));
+  const qianfanCall = calls.find((call) => call.endpoint === 'https://qianfan.baidubce.com/v2/ai_search');
+  assert.ok(qianfanCall);
+  assert.equal(qianfanCall.init.headers.Authorization, 'Bearer bce-v3/ALTAK-test/abcdef0123456789');
 });
 
 test('distinguishes a successful empty search from an API error', async () => {

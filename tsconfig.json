@@ -59,7 +59,9 @@
     ".next-runtime-restart-830a20cd-d77d-4419-8b16-9c98f11161a8/types/**/*.ts",
     ".next-runtime-restart-830a20cd-d77d-4419-8b16-9c98f11161a8/dev/types/**/*.ts",
     ".next-runtime-restart-ca0859f7-15c0-4c56-89ec-b378267af131/types/**/*.ts",
-    ".next-runtime-restart-ca0859f7-15c0-4c56-89ec-b378267af131/dev/types/**/*.ts"
+    ".next-runtime-restart-ca0859f7-15c0-4c56-89ec-b378267af131/dev/types/**/*.ts",
+    ".next-runtime-restart-7402f7fb-bcb1-4376-ab2a-8ac741e4b673/types/**/*.ts",
+    ".next-runtime-restart-7402f7fb-bcb1-4376-ab2a-8ac741e4b673/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -7,7 +7,8 @@ const generalConceptPattern = /^(?:请问)?(?:什么是|何为|请解释|解释�
 const conversationalPattern = /^(?:你好|嗨|哈喽|谢谢|感谢|晚安|早上好|你好吗|你是谁|你叫什么|能帮我吗|可以吗|在吗|有人吗)[。.!！?？]*$/i;
 const strongLocationPattern = /(?:附近|周边|当地|在我这里|到哪里|哪里可以|哪个城市|路线|天气|温度|空气质量|交通|门票|酒店|餐厅|咖啡店|展览|演出|旅游|旅行|nearby|near me|weather|air quality|traffic|route|hotel|restaurant)/i;
 const localDeviceResourcePattern = /(?:(?:我(?:的)?(?:电脑|计算机)|电脑|本机|本设备|这台(?:电脑|机器|设备)|本地|local)[^，。！？?]{0,20}(?:笔记|文件|文档|图片|照片|视频|音频|音乐|模型|部署|数据库|代码|项目|仓库|目录|文件夹|磁盘|硬盘|缓存|环境|应用|软件|程序|数据|资料|脚本|配置|日志|端口|主机|服务器|CPU|内存|硬件|notes?|files?|documents?|models?|database|repo|folder)|(?:笔记|文件|文档|图片|照片|模型|数据|资料|代码|项目|数据库|缓存)[^，。！？]{0,6}(?:都|全)?(?:存|保存|存储|放)(?:在|到)?\s*(?:本机|本设备|本地))/i;
-const optOut = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不|不许|避免|请勿|无需再|不准|不必|不再|不能|没让|没要求).{0,12}(?:联网|连网|上网|搜索|查询|查找|检索|浏览)|(?:联网|连网|上网|搜索|查询|查找|检索|浏览).{0,8}(?:不要|别再|无需|不用|不需要|禁止|关闭|关掉)|(?:离线回答|仅根据(?:上文|对话|已有知识))|(?:do not|don't|don’t|never|no)\s+(?:use (?:the )?(?:internet|web)|search|browse|look up|go online)/iu;
+const optOut = /(?:不要|别|无需|不用|不需要|禁止|关闭|关掉|不想|先不|不许|避免|请勿|无需再|不准|不必|不再|不能|没让|没叫|没有叫|没要求).{0,12}(?:联网|连网|上网|搜索|查询|查找|检索|浏览)|(?:联网|连网|上网|搜索|查询|查找|检索|浏览).{0,8}(?:不要|别再|无需|不用|不需要|禁止|关闭|关掉)|(?:离线回答|仅根据(?:上文|对话|已有知识))|(?:do not|don't|don’t|never|no)\s+(?:use (?:the )?(?:internet|web)|search|browse|look up|go online)/iu;
+const lookupDiscussion = /^(?:(?:这|那).{0,8}(?:跟|和).{0,12}(?:联网|连网|上网|搜索|搜(?:索|一下)?|查询|查找|检索).{0,10}(?:有什么关系|有啥关系|有什么必要)|(?:你)?(?:为什么|为何|为啥|怎么又|怎么还).{0,14}(?:联网|连网|上网|搜索|搜(?:索|一下)?|查询|查找|检索)|(?:谁(?:让|叫)你|我(?:没|没有)(?:让|叫|要求)).{0,12}(?:联网|连网|上网|搜索|搜(?:索|一下)?|查询|查找|检索))[。.!！?？]*$/iu;
 const localResource = /(?:[a-z][:：]?盘|[a-z]:[\\/]|已安装的?(?:应用|程序|软件)|我的?(?:桌面|文件|文档|照片|记录|项目|应用|软件|数据|资料)|本机|本设备|我的?(?:电脑|计算机|机器|笔记本)|这台(?:电脑|计算机|机器|设备)|当前(?:工作区|项目|目录)|(?:my|this) (?:computer|laptop|pc|machine|desktop)|installed (?:apps|applications|programs)|(?:下载|保存|放).{0,12}(?:桌面|下载目录)|(?:下载|安装).{1,32}安装(?:程序包|包|程序|器))/iu;
 // Require a request for retrieval with an object. A mention of search, or a
 // quotation about a tool, does not constitute a search instruction.
@@ -24,7 +25,7 @@ export function isDirectAnswerTask(text: string) {
 }
 
 export function declinesExternalLookup(text: string) {
-  return optOut.test(text) || /(?:不要|不想|不需要|别|不用|禁止|没让|没有让|不必|无需|请勿).{0,10}(?:查|搜|看|访问|调用|读取|获取|打开网页|打开浏览器)/u.test(text);
+  return lookupDiscussion.test(text) || optOut.test(text) || /(?:不要|不想|不需要|别|不用|禁止|没让|没有让|不必|无需|请勿).{0,10}(?:查|搜|看|访问|调用|读取|获取|打开网页|打开浏览器)/u.test(text);
 }
 
 export function isServiceRecordRequest(text: string) {

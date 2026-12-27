@@ -459,12 +459,16 @@ async function getSearchApiConfigs(): Promise<ApiConfig[]> {
   const configs: ApiConfig[] = [];
   const anySearchKey = normalizeSearchApiKey(process.env.ANYSEARCH_API_KEY);
   const qianfanEnvKey = normalizeSearchApiKey(process.env.QIANFAN_API_KEY);
-  const stored = await getWebSearchApiConfig();
-  const storedConfig = stored?.apiKey ? { ...stored, apiKey: normalizeSearchApiKey(stored.apiKey) } : null;
+  const [storedAnySearch, storedQianfan] = await Promise.all([
+    getWebSearchApiConfig('anysearch'),
+    getWebSearchApiConfig('baidu-qianfan'),
+  ]);
+  const storedAnySearchConfig = storedAnySearch?.apiKey ? { ...storedAnySearch, apiKey: normalizeSearchApiKey(storedAnySearch.apiKey) } : null;
+  const storedQianfanConfig = storedQianfan?.apiKey ? { ...storedQianfan, apiKey: normalizeSearchApiKey(storedQianfan.apiKey) } : null;
   if (anySearchKey) configs.push({ provider: 'anysearch', apiKey: anySearchKey });
-  else if (storedConfig?.provider === 'anysearch' && storedConfig.apiKey) configs.push(storedConfig);
+  else if (storedAnySearchConfig?.apiKey) configs.push(storedAnySearchConfig);
   if (qianfanEnvKey) configs.push({ provider: 'baidu-qianfan', apiKey: qianfanEnvKey });
-  else if (storedConfig?.provider === 'baidu-qianfan' && storedConfig.apiKey) configs.push(storedConfig);
+  else if (storedQianfanConfig?.apiKey) configs.push(storedQianfanConfig);
   return configs;
 }
 

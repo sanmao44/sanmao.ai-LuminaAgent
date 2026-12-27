@@ -89,7 +89,15 @@ async function fixture(t, backend) {
     try { return JSON.parse(await readFile(mcpPath, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
-  return { root, load, setMcp, getMcp, legacyMediaRoots, protectionPoints: () => protectionPoints, service: load('./lib/backup-application-service') };
+  const setState = async (value) => {
+    if (backend === 'sqlite') sqlite.writeSqliteRecord('provider-config', 'primary', value, root);
+    else await writeFile(path.join(root, 'state.json'), JSON.stringify(value));
+  };
+  const getState = async () => {
+    if (backend === 'sqlite') return sqlite.readSqliteRecord('provider-config', 'primary', root);
+    return JSON.parse(await readFile(path.join(root, 'state.json'), 'utf8'));
+  };
+  return { root, load, setMcp, getMcp, setState, getState, legacyMediaRoots, protectionPoints: () => protectionPoints, service: load('./lib/backup-application-service') };
 }
 
 async function exportedArchive(t, f, mode, transport) {
@@ -220,6 +228,37 @@ test('SQLite restore refuses live and closed WAL without overwriting committed r
   await assert.rejects(stat(databasePath + '-wal'), { code: 'ENOENT' });
   await assertRestoreRefused();
 });
+
+for (const backend of ['json', 'sqlite']) {
+  test(`${backend}: content restore preserves both local search credentials`, async (t) => {
+    const f = await fixture(t, backend);
+    const sourceState = {
+      ...state,
+      webSearchConfigs: {
+        anysearch: { encryptedApiKey: 'fixture-anysearch-cipher' },
+        'baidu-qianfan': { encryptedApiKey: 'fixture-qianfan-cipher' },
+      },
+    };
+    await f.setState(sourceState);
+
+    const encrypted = await exportedArchive(t, f, 'content', 'buffer');
+    const crypto = f.load('./lib/backup-crypto');
+    const archive = f.load('./lib/backup-archive');
+    const entries = archive.extractBackupArchive(crypto.decryptBackupPayload(encrypted, password));
+    const archivedState = JSON.parse(entries.find((entry) => entry.name === 'server/state.json').data);
+    assert.deepEqual(Object.keys(archivedState.webSearchConfigs).sort(), ['anysearch', 'baidu-qianfan']);
+    assert.equal(JSON.stringify(archivedState.webSearchConfigs).includes('encryptedApiKey'), false);
+
+    const localConfigs = {
+      anysearch: { encryptedApiKey: 'current-anysearch-cipher' },
+      'baidu-qianfan': { encryptedApiKey: 'current-qianfan-cipher' },
+    };
+    await f.setState({ ...sourceState, webSearchConfigs: localConfigs });
+    await restore(f, encrypted, 'buffer');
+
+    assert.deepEqual((await f.getState()).webSearchConfigs, localConfigs);
+  });
+}
 
 for (const [name, invalid, error] of [
   [mcpEntry, '{"servers":null}', /MCP 配置格式无效/],

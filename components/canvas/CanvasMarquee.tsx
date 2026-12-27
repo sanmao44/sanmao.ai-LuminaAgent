@@ -1,5 +1,7 @@
 "use client";
 
+import { forwardRef, useImperativeHandle, useState } from "react";
+
 export type CanvasMarqueeState = {
   x: number;
   y: number;
@@ -7,14 +9,26 @@ export type CanvasMarqueeState = {
   h: number;
 };
 
-export type CanvasMarqueeProps = {
-  marquee: CanvasMarqueeState | null;
+type CanvasMarqueeVisualState = {
+  marquee: CanvasMarqueeState;
   selectedCount: number;
 };
 
-export default function CanvasMarquee({ marquee, selectedCount }: CanvasMarqueeProps) {
-  if (!marquee) return null;
+export type CanvasMarqueeHandle = {
+  update: (marquee: CanvasMarqueeState, selectedCount: number) => void;
+  clear: () => void;
+};
 
+const CanvasMarquee = forwardRef<CanvasMarqueeHandle>(function CanvasMarquee(_, ref) {
+  const [visual, setVisual] = useState<CanvasMarqueeVisualState | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    update: (marquee, selectedCount) => setVisual({ marquee, selectedCount }),
+    clear: () => setVisual(null),
+  }), []);
+
+  if (!visual) return null;
+  const { marquee, selectedCount } = visual;
   const width = Math.abs(marquee.w);
   const height = Math.abs(marquee.h);
   const chipVisible = width >= 132 && height >= 40;
@@ -61,4 +75,6 @@ export default function CanvasMarquee({ marquee, selectedCount }: CanvasMarqueeP
       )}
     </div>
   );
-}
+});
+
+export default CanvasMarquee;

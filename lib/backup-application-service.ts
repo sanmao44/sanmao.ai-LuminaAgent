@@ -100,6 +100,8 @@ type BackupState = {
   providers: Array<Record<string, unknown>>;
   models: unknown[];
   settings: Record<string, unknown>;
+  webSearchConfigs?: Record<string, unknown>;
+  /** Legacy single-provider search configuration. */
   webSearch?: Record<string, unknown>;
   upscaleConnections?: Array<Record<string, unknown>>;
 };
@@ -150,10 +152,21 @@ function stripStateSecrets(state: BackupState): BackupState {
   const stripEncryptedFields = (value: Record<string, unknown>) => Object.fromEntries(
     Object.entries(value).filter(([key]) => !key.startsWith('encrypted')),
   );
+  const searchProviders = ['anysearch', 'baidu-qianfan'].filter((provider) => {
+    const config = state.webSearchConfigs?.[provider];
+    return Boolean(config && typeof config === 'object');
+  });
+  const legacySearchProvider = state.webSearch?.provider;
+  if ((legacySearchProvider === 'anysearch' || legacySearchProvider === 'baidu-qianfan') && !searchProviders.includes(legacySearchProvider)) {
+    searchProviders.push(legacySearchProvider);
+  }
   return {
     ...state,
     providers: state.providers.map(stripEncryptedFields),
-    webSearch: state.webSearch ? { provider: state.webSearch.provider } : undefined,
+    webSearch: undefined,
+    webSearchConfigs: searchProviders.length
+      ? Object.fromEntries(searchProviders.map((provider) => [provider, { provider }]))
+      : undefined,
     upscaleConnections: Array.isArray(state.upscaleConnections)
       ? state.upscaleConnections.map(stripEncryptedFields)
       : state.upscaleConnections,
@@ -379,7 +392,21 @@ async function restoreArchive(prepared: Awaited<ReturnType<typeof prepareArchive
         const existing = currentById.get(String(provider.id));
         return existing ? { ...provider, ...pickStateSecrets(existing) } : provider;
       });
-      if (current.webSearch?.encryptedApiKey && state.webSearch) state.webSearch.encryptedApiKey = current.webSearch.encryptedApiKey;
+      const currentSearchConfigs: Record<string, unknown> = {};
+      for (const provider of ['anysearch', 'baidu-qianfan']) {
+        const config = current.webSearchConfigs?.[provider];
+        if (config && typeof config === 'object' && typeof (config as Record<string, unknown>).encryptedApiKey === 'string') {
+          currentSearchConfigs[provider] = config;
+        }
+      }
+      const legacySearch = current.webSearch;
+      if ((legacySearch?.provider === 'anysearch' || legacySearch?.provider === 'baidu-qianfan')
+        && typeof legacySearch.encryptedApiKey === 'string' && !currentSearchConfigs[legacySearch.provider]) {
+        currentSearchConfigs[legacySearch.provider] = { encryptedApiKey: legacySearch.encryptedApiKey };
+      }
+      delete state.webSearch;
+      if (Object.keys(currentSearchConfigs).length) state.webSearchConfigs = currentSearchConfigs;
+      else delete state.webSearchConfigs;
       if (Array.isArray(current.upscaleConnections) && Array.isArray(state.upscaleConnections)) {
         const currentByProvider = new Map(current.upscaleConnections.map((connection) => [String(connection.provider), connection]));
         state.upscaleConnections = state.upscaleConnections.map((connection) => {

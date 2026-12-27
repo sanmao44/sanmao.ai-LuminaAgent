@@ -20,7 +20,7 @@ export function resolveAgentInteractionMode(value: unknown): AgentInteractionMod
 }
 export type AgentContextNeed = 'none' | 'recent' | 'required';
 export type AgentWebMode = 'auto' | 'always' | 'off';
-export type AgentWebDecisionReason = 'off' | 'always' | 'explicit-search' | 'fact-verification' | 'time-sensitive' | 'recommendation' | 'comparison' | 'location-sensitive' | 'context-follow-up' | 'ordinary-chat';
+export type AgentWebDecisionReason = 'off' | 'always' | 'explicit-search' | 'fact-verification' | 'time-sensitive' | 'recommendation' | 'comparison' | 'location-sensitive' | 'context-follow-up' | 'semantic-route' | 'ordinary-chat';
 export type AgentWebDecision = { shouldSearch: boolean; reason: AgentWebDecisionReason; query: string };
 export type AgentWebContextMessage = { role?: 'user' | 'assistant'; content?: string };
 export type AgentExternalRoute = 'none' | 'web' | 'mcp';

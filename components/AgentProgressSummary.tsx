@@ -11,6 +11,7 @@ type Props = {
   commandSteps?: readonly AgentExecutionStep[];
   executionPlan?: AgentExecutionPlanSummary;
   verificationSummary?: AgentVerificationSummary;
+  verificationHistorical?: boolean;
   live?: boolean;
   collapsible?: boolean;
 };
@@ -56,10 +57,10 @@ function currentExecutionActivity(steps: readonly AgentProgressStep[], commandSt
   return null;
 }
 /** The reply keeps the observed stages without exposing model reasoning or draft output. */
-export default function AgentProgressSummary({ steps = [], commandSteps = [], executionPlan, verificationSummary, live = false, collapsible = false }: Props) {
+export default function AgentProgressSummary({ steps = [], commandSteps = [], executionPlan, verificationSummary, verificationHistorical, live = false, collapsible = false }: Props) {
   // During a live run, show only the current plan step; the settled reply keeps
   // the complete plan as a collapsed, inspectable receipt.
-  const planCard = executionPlan && !live ? <AgentExecutionPlanCard plan={executionPlan} verificationSummary={verificationSummary} /> : null;
+  const planCard = executionPlan && !live ? <AgentExecutionPlanCard plan={executionPlan} verificationSummary={verificationSummary} verificationHistorical={verificationHistorical} /> : null;
   const activePlanStep = live ? currentExecutionPlanStep(executionPlan) : undefined;
   const showActivePlanStep = activePlanStep && !commandSteps.length && !steps.some((step) => step.stage === 'workspace_tool');
   const activePlanNotice = showActivePlanStep ? (

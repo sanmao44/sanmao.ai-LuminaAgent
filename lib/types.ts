@@ -205,6 +205,8 @@ export type AppSettings = MediaLibrarySettings & {
   webSearchAnySearchConfigured?: boolean;
   webSearchQianfanConfigured?: boolean;
   webSearchStoredConfigured?: boolean;
+  webSearchAnySearchStoredConfigured?: boolean;
+  webSearchQianfanStoredConfigured?: boolean;
   skillsEnabled?: boolean;
   skillsAutoApprove?: boolean;
   /** MCP 工具的审批档位：每次确认 / 标准信任 / 完全访问，缺省按标准信任。 */

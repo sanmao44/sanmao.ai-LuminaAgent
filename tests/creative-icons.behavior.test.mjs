@@ -204,9 +204,16 @@ test("navigation keeps its active mode, accessible names and callbacks independe
   assert.deepEqual(iconNames(buttonWithLabel(nav, "切换浅色主题")), ["sun"]);
   assert.deepEqual(iconNames(findAll(nav, item => item.props.href === "/canvas")[0]), ["canvas"]);
   buttonWithLabel(nav, "视频工作台").props.onClick();
-  const rail = expand(React.createElement(Sidebar, { Icon, section: "settings", sidebarOpen: false, onSection: id => events.push(id) }));
+  const rail = expand(React.createElement(Sidebar, {
+    Icon, section: "settings", sidebarOpen: false, managementNavOpen: false,
+    historyNotice: false, logErrorNotice: false,
+    onSection: id => events.push(id), onRecordClick: () => events.push("history"),
+    onToggleManagement: () => events.push("management"),
+  }));
   assert.equal(findAll(rail, item => item.props["aria-label"] === "设置")[0].props["aria-current"], "page");
   assert.deepEqual(iconNames(buttonWithLabel(rail, "接口服务商")), ["plug"]);
+  assert.deepEqual(iconNames(buttonWithLabel(rail, "创作记录")), ["history"]);
+  assert.deepEqual(iconNames(buttonWithLabel(rail, "智能体定时任务")), ["calendar"]);
   buttonWithLabel(rail, "接口服务商").props.onClick();
   assert.deepEqual(events, ["video", "providers"]);
 });

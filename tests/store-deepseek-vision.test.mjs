@@ -52,9 +52,27 @@ test('official DeepSeek Pro is text-only while Flash aliases retain vision', () 
     assert.equal(inferred.capabilities.includes('vision'), false, rawId);
   }
   for (const rawId of ['deepseek-flash', 'deepseek-v4-flash', 'provider/deepseek-v4.1-flash']) {
-    assert.ok(store.inferModel(rawId, 'deepseek').capabilities.includes('vision'), rawId);
+    const inferred = store.inferModel(rawId, 'deepseek');
+    assert.ok(inferred.capabilities.includes('vision'), rawId);
+    assert.ok(inferred.capabilities.includes('web-search'), rawId);
+    assert.equal(inferred.nativeSearchProtocol, 'deepseek-tools', rawId);
   }
   assert.ok(store.inferModel('deepseek-v4-pro', 'custom').capabilities.includes('vision'));
+  assert.equal(store.inferModel('deepseek-v4.1-flash', 'custom').capabilities.includes('web-search'), false);
+});
+
+test('65535 DeepSeek V4 Flash models expose native search through a custom provider host', async () => {
+  await seedState([model('65535-flash', 'deepseek-v4.1-flash', 'discovered', 'custom')]);
+  persistedState.providers = persistedState.providers.map((provider) => provider.id === 'custom'
+    ? { ...provider, name: '65535-deepseek', baseUrl: 'https://api2.65535.space/v1' }
+    : provider);
+
+  const state = await store.getPublicState();
+  const flash = state.models.find((candidate) => candidate.id === '65535-flash');
+  assert.ok(flash.capabilities.includes('web-search'));
+  assert.equal(flash.nativeSearchProtocol, 'deepseek-tools');
+  assert.equal(flash.nativeSearchDetection, 'provider');
+  assert.ok(persistedState.models.find((candidate) => candidate.id === '65535-flash').capabilities.includes('web-search'));
 });
 
 test('public state repairs persisted Pro vision flags for discovered and manual models only on the official provider', async () => {

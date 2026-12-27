@@ -57,6 +57,7 @@ test('detects native protocols from metadata and model ids', async () => {
   });
   assert.equal(nativeSearch.inferNativeSearch('sonar-pro', 'custom').protocol, 'native-chat');
   assert.equal(nativeSearch.inferNativeSearch('deepseek-v4-pro', 'deepseek').protocol, 'deepseek-tools');
+  assert.equal(nativeSearch.inferNativeSearch('deepseek-v4.1-flash', '65535').protocol, 'deepseek-tools');
 });
 
 test('uses native search only when the normalized model exposes the capability', () => {
@@ -175,8 +176,8 @@ test('uses DeepSeek Search then fetches at most three pages', async () => {
     return { title: `页面 ${url.split('/').pop()}`, content: `正文 ${url}` };
   };
   const result = await nativeSearch.runNativeWebSearch(
-    { ...provider, platform: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' },
-    { ...model, rawId: 'deepseek-v4-pro' },
+    { ...provider, platform: 'custom', baseUrl: 'https://api2.65535.space/v1' },
+    { ...model, rawId: 'deepseek-v4.1-flash', nativeSearchProtocol: 'deepseek-tools' },
     messages,
     'DeepSeek V4 最新发布',
   );

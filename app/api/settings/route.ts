@@ -27,7 +27,7 @@ export async function PATCH(request: Request) {
       if (!['anysearch', 'baidu-qianfan'].includes(provider)) throw new Error('不支持的联网搜索服务商');
       if (provider === 'baidu-qianfan' && apiKey && !isLikelyBaiduQianfanApiKey(apiKey)) throw new Error('百度千帆 API Key 格式不正确，请粘贴控制台生成的完整 Key（通常以 bce-v3/ 开头）');
       if (apiKey) await setWebSearchApiConfig(provider, apiKey);
-      else if (body.webSearchApi.clear === true) await clearWebSearchApiConfig();
+      else if (body.webSearchApi.clear === true) await clearWebSearchApiConfig(provider);
     }
     return Response.json({ ok: true, state: await getPublicState() });
   } catch (error) {

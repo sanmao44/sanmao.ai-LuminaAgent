@@ -7,7 +7,7 @@ const readSource = (name) => readFile(new URL(name, import.meta.url), 'utf8');
 const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const informationModule = { exports: {} };
 new Function('require', 'module', 'exports', compile(await readSource('../packages/agent-core/information-routing.ts')))(
-  (id) => { if (id === '../contracts/planning') return {}; throw new Error(id); }, informationModule, informationModule.exports,
+  (id) => { if (id === '../contracts/planning') return {}; if (id === './web-intent') return { declinesExternalLookup: () => false }; throw new Error(id); }, informationModule, informationModule.exports,
 );
 const snapshotModule = { exports: {} };
 new Function('require', 'module', 'exports', compile(await readSource('../packages/agent-core/capability-snapshot.ts')))(

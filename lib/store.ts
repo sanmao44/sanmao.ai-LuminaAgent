@@ -37,6 +37,8 @@ export type StoreData = {
   providers: StoredProvider[];
   models: RegistryModel[];
   settings: AppSettings;
+  webSearchConfigs?: Partial<Record<WebSearchApiProvider, { encryptedApiKey: string }>>;
+  /** Legacy single-provider search configuration, migrated on read. */
   webSearch?: { provider: WebSearchApiProvider; encryptedApiKey: string };
   upscaleConnections: StoredUpscaleConnection[];
 };
@@ -57,7 +59,7 @@ type StoredUpscaleConnection = {
 
 const dataDir = resolveProviderConfigDir();
 const keyPath = path.join(dataDir, 'master.key');
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 const emptyState: StoreData = { schemaVersion: CURRENT_SCHEMA_VERSION, providers: [], models: [], settings: { agentModelId: null, intentClassifierModelId: null, defaultImageModelId: null, defaultVideoModelId: null, defaultProviderId: null, imageStoragePath: '', videoStoragePath: '' }, upscaleConnections: [] };
 
 let stateMutationChain: Promise<unknown> = Promise.resolve();
@@ -157,15 +159,32 @@ async function readState(): Promise<StoreData> {
         : provider,
     );
     const providersChanged = providers.some((provider, index) => provider.creativeTaskProtocol !== parsedProviders[index]?.creativeTaskProtocol);
+    const webSearchConfigs: NonNullable<StoreData['webSearchConfigs']> = {};
+    const parsedWebSearchConfigs = parsed.webSearchConfigs && typeof parsed.webSearchConfigs === 'object'
+      ? parsed.webSearchConfigs as Record<string, unknown>
+      : {};
+    for (const provider of ['anysearch', 'baidu-qianfan'] as const) {
+      const config = parsedWebSearchConfigs[provider];
+      if (config && typeof config === 'object' && typeof (config as { encryptedApiKey?: unknown }).encryptedApiKey === 'string' && (config as { encryptedApiKey: string }).encryptedApiKey) {
+        webSearchConfigs[provider] = { encryptedApiKey: (config as { encryptedApiKey: string }).encryptedApiKey };
+      }
+    }
+    const legacyWebSearch = parsed.webSearch && typeof parsed.webSearch === 'object'
+      ? parsed.webSearch as { provider?: unknown; encryptedApiKey?: unknown }
+      : null;
+    if ((legacyWebSearch?.provider === 'anysearch' || legacyWebSearch?.provider === 'baidu-qianfan')
+      && typeof legacyWebSearch.encryptedApiKey === 'string' && legacyWebSearch.encryptedApiKey
+      && !webSearchConfigs[legacyWebSearch.provider]) {
+      webSearchConfigs[legacyWebSearch.provider] = { encryptedApiKey: legacyWebSearch.encryptedApiKey };
+    }
+    const hasWebSearchConfigs = Object.keys(webSearchConfigs).length > 0;
     const nextState: StoreData = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       providers,
       models,
       settings,
       upscaleConnections: Array.isArray(parsed.upscaleConnections) ? parsed.upscaleConnections.filter((item): item is StoredUpscaleConnection => Boolean(item && typeof item === 'object' && (item as StoredUpscaleConnection).provider && ['tencent-ci', 'aliyun-viapi'].includes((item as StoredUpscaleConnection).provider))) : [],
-      webSearch: parsed.webSearch && typeof parsed.webSearch === 'object' && parsed.webSearch.encryptedApiKey && parsed.webSearch.provider === 'baidu-qianfan'
-        ? { provider: 'baidu-qianfan', encryptedApiKey: parsed.webSearch.encryptedApiKey }
-        : undefined,
+      ...(hasWebSearchConfigs ? { webSearchConfigs } : {}),
     };
     if (parsed.schemaVersion !== CURRENT_SCHEMA_VERSION || !Array.isArray(parsed.upscaleConnections) || models.length !== parsedModels.length || settingsChanged || providersChanged) {
       await writeStateDirect(nextState);
@@ -304,8 +323,13 @@ function normalizeModel(model: RegistryModel, platform?: ProviderPlatform, cangy
   return { ...model, kind: normalizedKind, capabilities, ...(classification ? { classification } : {}), ...(nativeSearchProtocol ? { nativeSearchProtocol } : {}), ...(nativeSearchDetection ? { nativeSearchDetection } : {}) };
 }
 
+function modelPlatformForProvider(provider?: StoredProvider): ProviderPlatform | undefined {
+  if (!provider) return undefined;
+  return is65535Provider(provider) ? '65535' : provider.platform;
+}
+
 function normalizeModelForProvider(model: RegistryModel, provider?: StoredProvider) {
-  return normalizeModel(model, provider?.platform, isCangyuanProvider(provider));
+  return normalizeModel(model, modelPlatformForProvider(provider), isCangyuanProvider(provider));
 }
 
 function normalizeModelForState(model: RegistryModel, providers: readonly StoredProvider[]) {
@@ -412,10 +436,17 @@ export async function getPublicState(): Promise<PublicState> {
       videoApiKeyMasked: p.encryptedVideoApiKey && key ? '已配置独立视频 Key' : key ? '复用主 Key' : '••••••••',
     };
   }));
-  let webSearchKey = '';
-  try { webSearchKey = state.webSearch?.encryptedApiKey ? await decryptSecret(state.webSearch.encryptedApiKey) : ''; } catch {}
-  const anySearchConfigured = Boolean(process.env.ANYSEARCH_API_KEY?.trim());
-  const qianfanEnvConfigured = Boolean(process.env.QIANFAN_API_KEY?.trim());
+  const readSearchKey = async (provider: WebSearchApiProvider) => {
+    const encryptedApiKey = state.webSearchConfigs?.[provider]?.encryptedApiKey;
+    if (!encryptedApiKey) return '';
+    try { return await decryptSecret(encryptedApiKey); } catch { return ''; }
+  };
+  const [anySearchStoredKey, qianfanStoredKey] = await Promise.all([
+    readSearchKey('anysearch'),
+    readSearchKey('baidu-qianfan'),
+  ]);
+  const anySearchConfigured = Boolean(process.env.ANYSEARCH_API_KEY?.trim() || anySearchStoredKey);
+  const qianfanConfigured = Boolean(process.env.QIANFAN_API_KEY?.trim() || qianfanStoredKey);
   const upscaleConnections: UpscaleConnection[] = await Promise.all(state.upscaleConnections.map(async (connection) => {
     const encryptedCredential = connection.provider === 'tencent-ci' ? connection.encryptedSecretId : connection.encryptedAccessKeyId;
     let credential = '';
@@ -456,12 +487,14 @@ export async function getPublicState(): Promise<PublicState> {
         audioStoragePath: mediaPaths.audio,
       } : {}),
       mediaStorageUsesLegacyPaths: usesLegacyMediaStoragePaths(state.settings),
-      webSearchProvider: state.webSearch?.provider || 'anysearch',
-      webSearchConfigured: Boolean(anySearchConfigured || qianfanEnvConfigured || webSearchKey),
-      webSearchKeyMasked: webSearchKey ? maskKey(webSearchKey) : anySearchConfigured || qianfanEnvConfigured ? '环境变量已配置' : '',
-      webSearchAnySearchConfigured: Boolean(anySearchConfigured || (webSearchKey && state.webSearch?.provider === 'anysearch')),
-      webSearchQianfanConfigured: Boolean(qianfanEnvConfigured || (webSearchKey && state.webSearch?.provider === 'baidu-qianfan')),
-      webSearchStoredConfigured: Boolean(webSearchKey),
+      webSearchProvider: anySearchConfigured ? 'anysearch' : qianfanConfigured ? 'baidu-qianfan' : 'anysearch',
+      webSearchConfigured: anySearchConfigured || qianfanConfigured,
+      webSearchKeyMasked: anySearchStoredKey ? maskKey(anySearchStoredKey) : qianfanStoredKey ? maskKey(qianfanStoredKey) : '',
+      webSearchAnySearchConfigured: anySearchConfigured,
+      webSearchQianfanConfigured: qianfanConfigured,
+      webSearchStoredConfigured: Boolean(anySearchStoredKey || qianfanStoredKey),
+      webSearchAnySearchStoredConfigured: Boolean(anySearchStoredKey),
+      webSearchQianfanStoredConfigured: Boolean(qianfanStoredKey),
     },
   };
 }
@@ -472,11 +505,12 @@ export async function getStoredStateForBackup(): Promise<StoreData> {
   return readState();
 }
 
-export async function getWebSearchApiConfig() {
+export async function getWebSearchApiConfig(provider: WebSearchApiProvider) {
   const state = await readState();
-  if (!state.webSearch?.encryptedApiKey) return null;
+  const encryptedApiKey = state.webSearchConfigs?.[provider]?.encryptedApiKey;
+  if (!encryptedApiKey) return null;
   try {
-    return { provider: state.webSearch.provider, apiKey: await decryptSecret(state.webSearch.encryptedApiKey) };
+    return { provider, apiKey: await decryptSecret(encryptedApiKey) };
   } catch {
     return null;
   }
@@ -484,12 +518,19 @@ export async function getWebSearchApiConfig() {
 
 export async function setWebSearchApiConfig(provider: WebSearchApiProvider, apiKey: string) {
   await mutateState(async (state) => {
-    state.webSearch = { provider, encryptedApiKey: await encryptSecret(apiKey.trim()) };
+    state.webSearchConfigs = {
+      ...state.webSearchConfigs,
+      [provider]: { encryptedApiKey: await encryptSecret(apiKey.trim()) },
+    };
   });
 }
 
-export async function clearWebSearchApiConfig() {
-  await mutateState((state) => { delete state.webSearch; });
+export async function clearWebSearchApiConfig(provider: WebSearchApiProvider) {
+  await mutateState((state) => {
+    if (!state.webSearchConfigs) return;
+    delete state.webSearchConfigs[provider];
+    if (!Object.keys(state.webSearchConfigs).length) delete state.webSearchConfigs;
+  });
 }
 
 export type UpscaleConnectionCredentials = {
@@ -800,7 +841,7 @@ export async function mergeProviderTransferConfiguration(bundle: Pick<ProviderTr
         ...(model.nativeSearchOverride ? { nativeSearchOverride: model.nativeSearchOverride as NativeSearchOverride } : {}),
         ...(model.nativeSearchDetection ? { nativeSearchDetection: model.nativeSearchDetection as NativeSearchDetection } : {}),
       };
-      return normalizeModel(next, provider.platform as ProviderPlatform, isCangyuanProvider(provider));
+      return normalizeModel(next, modelPlatformForProvider(provider), isCangyuanProvider(provider));
     });
 
     state.providers = [...state.providers.filter((provider) => !providerById.has(provider.id)), ...providerById.values()];
@@ -847,7 +888,7 @@ export async function setProviderModelLibraryEnabled(id: string, enabled: boolea
 export async function replaceProviderModels(providerId: string, providerName: string, rawModels: Array<{ id: string; name?: string; capabilities?: ReadonlyArray<ModelCapability>; classification?: AudioModelClassification; nativeSearchProtocol?: NativeSearchProtocol; nativeSearchDetection?: NativeSearchDetection; billing?: ModelBilling; enabledByDefault?: boolean; contextWindow?: number; maxInputTokens?: number; maxOutputTokens?: number }>) {
   return mutateState((state) => {
     const provider = state.providers.find((candidate) => candidate.id === providerId);
-    const platform = provider?.platform;
+    const platform = modelPlatformForProvider(provider);
     const isCangyuan = isCangyuanProvider(provider);
     const providerModels = state.models.filter((model) => model.providerId === providerId
       && !(isCangyuan && isCangyuanDeprecatedPublicModel(model.rawId)));
@@ -899,7 +940,8 @@ export async function addManualProviderModel(providerId: string, input: ManualPr
     const selectedKind = input.kind === undefined || input.kind === 'auto' ? undefined : input.kind;
     if (selectedKind && !['chat', 'image', 'video', 'audio', '3d'].includes(selectedKind)) throw new Error('模型类型无效');
     if (input.audioTask && !['speech', 'music-generate', 'sound-effect', 'transcription', 'audio-conversation'].includes(input.audioTask)) throw new Error('音频用途无效');
-    const inferred = inferModel(rawId, provider.platform, undefined, { displayName });
+    const platform = modelPlatformForProvider(provider);
+    const inferred = inferModel(rawId, platform, undefined, { displayName });
     const selectedAudioCapabilities: ModelCapability[] = input.audioTask
       ? input.audioTask === 'sound-effect'
         ? ['sound-effect']
@@ -935,7 +977,7 @@ export async function addManualProviderModel(providerId: string, input: ManualPr
       displayName,
       kind: selectedKind || inferred.kind,
       inferred: selectedInference,
-    }), provider.platform, isCangyuanProvider(provider));
+    }), platform, isCangyuanProvider(provider));
     state.models.push(model);
     return model;
   });

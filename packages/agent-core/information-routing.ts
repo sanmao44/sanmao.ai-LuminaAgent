@@ -1,4 +1,5 @@
 import type { AgentExternalRouteDecision, AgentInformationDecision, AgentRequestDecision, AgentWebDecision, AgentWebMode } from '../contracts/planning';
+import { declinesExternalLookup } from './web-intent';
 
 export type AgentInformationRoutingSignals = {
   capabilityQuestion: boolean;
@@ -80,12 +81,51 @@ export function authorizedWebSearch(plan: AgentRequestDecision, mode: AgentWebMo
   return { shouldSearch: false, query: '', reason: mode === 'off' ? 'off' : 'ordinary-chat' };
 }
 
+function promoteConfirmedWebRoute(plan: AgentRequestDecision, decision: AgentExternalRouteDecision | null,
+  mode: AgentWebMode, excluded: boolean, requestedQuery: string): AgentRequestDecision | null {
+  const query = String(requestedQuery || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+  if (decision?.route !== 'web' || mode === 'off' || excluded || !query
+    || declinesExternalLookup(query)
+    || (plan.route !== 'chat' && plan.route !== 'text')
+    || plan.needsTools || plan.web.shouldSearch || plan.browserAutomation || plan.filesystem
+    || plan.tools.useMcp || plan.tools.useBrowserMcp || plan.tools.useFilesystemMcp
+    || plan.tools.useSkills || plan.tools.useNativeWeb || plan.tools.useNativeArtifact
+    || plan.intent.deliverable === 'IMAGE' || plan.intent.deliverable === 'BOTH'
+    || ['internal-capability', 'external-service', 'browser', 'local-workspace', 'local-device'].includes(plan.information.source)) return null;
+  const reason = '决策模型确认本轮需要核验公开网页信息。';
+  return {
+    ...plan,
+    route: 'web',
+    needsTools: true,
+    policy: { lane: 'search', web: 'require', discoverMcp: false, allowMcp: false },
+    information: { source: 'external-web', needsExternalWeb: true, reason },
+    web: { shouldSearch: true, reason: 'semantic-route', query },
+    tools: {
+      ...plan.tools,
+      useMcp: false,
+      useBrowserMcp: false,
+      useFilesystemMcp: false,
+      useSkills: false,
+      useNativeWeb: true,
+      useNativeArtifact: false,
+      reason,
+      operation: 'search',
+      primaryTool: 'native-web',
+      orderedTools: ['native-web'],
+      requiredCapabilities: ['web-search'],
+      sideEffect: false,
+    },
+    candidates: [{ route: 'web', score: 120, signals: [reason] }],
+  };
+}
+
 /** Produce one plan for execution, progress, intent preview and the model's tool list. */
 export function finalizeExternalRoute(plan: AgentRequestDecision, decision: AgentExternalRouteDecision | null,
-  mode: AgentWebMode, excluded: boolean): AgentRequestDecision {
+  mode: AgentWebMode, excluded: boolean, requestedQuery = ''): AgentRequestDecision {
   // A dedicated task may already have replaced the original candidate with its own tool.
   const { review, ...current } = plan;
-  const resolved = !review ? plan : excluded ? current : resolveExternalReview(plan, decision);
+  const semanticallyPromoted = !review ? promoteConfirmedWebRoute(plan, decision, mode, excluded, requestedQuery) : null;
+  const resolved = semanticallyPromoted || (!review ? plan : excluded ? current : resolveExternalReview(plan, decision));
   const web = authorizedWebSearch(resolved, mode, excluded);
   if (web.shouldSearch || (!resolved.tools.useNativeWeb && !resolved.web.shouldSearch && resolved.route !== 'web')) return resolved;
   const searchOnly = resolved.route === 'web' && resolved.policy.lane === 'search';

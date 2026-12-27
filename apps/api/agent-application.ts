@@ -88,6 +88,7 @@ import { agentInstructionText, classifyAgentDeliverable, imageTurnEvidence, isIm
 import type { CreativeRoute } from '@/packages/contracts/creative';
 import { artifactRouteIsGenerated, canUseCompactPlainTurn, classifyAgentRequest, extractExplicitControlledProjectCommand, isCommandExecutionToolName, isExplicitControlledCommandExecutionRequest, selectLocalProjectCommand, parseAgentExternalRouteDecision, resolveAgentToolPlan, routeNeedsSemanticReview, routeToolSummary, selectAgentContextMessages } from '@/lib/agent-routing';
 import { finalizeExternalRoute } from '@/packages/agent-core/information-routing';
+import { declinesExternalLookup } from '@/packages/agent-core/web-intent';
 import { contextualImagePrompt, conversationImage, isBareImageExecution, isImageAspectRatioCorrection } from '@/lib/agent-context';
 import { normalizeCreativeReferences, type CreativeReference } from '@/lib/creative-references';
 import { agentTaskOutcomesFromMessages, createAgentTaskState, memoryContextMessage, observeAgentTaskOutcomes, syncAgentTaskStateMessage } from '@/lib/agent-memory';
@@ -2066,6 +2067,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
             { role: 'system', content: [
               '只判断当前用户的请求模式、交付物和操作目标。Return JSON with mode execute|ask|discuss|follow_up|unknown, deliverable IMAGE|TEXT|BOTH|CLARIFY|OTHER, operation answer|inspect|search|generate|edit|execute|export|clarify|none, toolExecutionRequired boolean, requiredCapabilities array, requestedScope { target conversation|creative-project|canvas|local-workspace|external-service, projectId?, chatId?, canvasId? }, constraints array, acceptanceCriteria array, budgetProfile minimal|balanced|quality, ambiguities array, confidence high|low and a short reason. Never execute or call tools.',
               'Questions, discussions, files, browser, MCP, public-video downloads and existing-image metadata use deliverable OTHER; explicit native tool requests such as downloading a supplied public video still use mode execute or follow_up.',
+              'Current public news, events, weather, prices and schedules require operation search, toolExecutionRequired true and requiredCapabilities containing web-search. Stable explanations remain direct answers; connected account or service data uses mcp. The application invokes native model search first and the configured external search adapter as fallback.',
               'Use execute with IMAGE, TEXT or BOTH only for clear creative/text deliverables. Use CLARIFY when the deliverable is missing and unknown otherwise.',
               'Decide what the user wants to receive in this turn, regardless of media mentioned. Writing, rewriting, or extracting a prompt is TEXT; using a prompt as input to create an actual image is IMAGE. If the user also wants the prompt returned separately this turn, choose BOTH. Drafting or discussing before a later approval does not request generation now.',
               'For image operations, choose generate for a new image (including a new composition that uses reference images) and edit only when the user asks to change an existing supplied or selected image. A reference image alone does not mean edit. Prompt writing, prompt optimization, and reverse prompting are TEXT with toolExecutionRequired false; actual generation or editing uses IMAGE or BOTH and the matching image-generation or image-edit capability.',
@@ -2734,8 +2736,18 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
       || identityQuestion || browserAutomationRequest || filesystemRequest || publicFileDownloadRequest || assetDiscoveryRequest
       || imageGenerationRequest || videoDownloadRequest;
     const proposal = requestRoute.review;
+    const classifierProposal = proposal || (effectiveWebMode === 'auto'
+      && !requestRoute.web.shouldSearch
+      && !declinesExternalLookup(latestInstruction)
+      && (requestRoute.route === 'chat' || requestRoute.route === 'text')
+      && !requestRoute.needsTools && !requestRoute.browserAutomation && !requestRoute.filesystem
+      && !requestRoute.tools.useMcp && !requestRoute.tools.useBrowserMcp && !requestRoute.tools.useFilesystemMcp
+      && !requestRoute.tools.useSkills && !requestRoute.tools.useNativeArtifact
+      && requestRoute.information.source !== 'internal-capability'
+      && requestRoute.information.source !== 'model-knowledge'
+      ? 'web' as const : undefined);
     let decision: ReturnType<typeof parseAgentExternalRouteDecision> = null;
-    if (proposal && !planMode && !semanticIntentAttempted && !searchExcludedTask && !videoDownloadCandidate) {
+    if (classifierProposal && !planMode && !semanticIntentAttempted && !searchExcludedTask && !videoDownloadCandidate) {
       const classifierStartedAt = Date.now();
       const routeDecisionDeadlineAt = classifierStartedAt + 1_600;
       try {
@@ -2751,8 +2763,8 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
                   role: message.role,
                   content: message.content.slice(0, 1200),
                 })),
-                proposedRoute: proposal,
-                proposedQuery: proposal === 'web' ? requestRoute.web.query : undefined,
+                proposedRoute: classifierProposal,
+                proposedQuery: classifierProposal === 'web' ? (requestRoute.web.query || latestInstruction.slice(0, 320)) : undefined,
                 webMode,
                 localDecision: {
                   route: requestRoute.route,
@@ -2778,7 +2790,7 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
           const result = await withAgentOperationDeadline(requestController.signal, inferenceBudget, 'external route classification', (classifierSignal) => composition.invokeExternalRouteClassifier(classifierRuntime, boundChatPayload(payload, classifierRuntime.model), classifierSignal));
           recordLlmUsage(result);
           decision = parseAgentExternalRouteDecision(result?.choices?.[0]?.message?.content);
-          intentClassifierStatus = decision && (decision.route === 'none' || decision.route === proposal) ? 'used' : 'fallback';
+          intentClassifierStatus = decision && (decision.route === 'none' || decision.route === classifierProposal) ? 'used' : 'fallback';
         } else {
           // Without a classifier, preserve positive public evidence. Ambiguous actions stay closed.
           if (proposal === 'web') decision = { route: 'web', reason: requestRoute.information.reason };
@@ -2791,7 +2803,12 @@ export async function runAgentApplication(input: AgentApplicationInput, infrastr
         intentClassifierMs = Date.now() - classifierStartedAt;
       }
     }
-    const reviewed = finalizeExternalRoute(requestRoute, decision, effectiveWebMode, searchExcludedTask);
+    const semanticWebDecision = semanticDecision?.structured?.toolExecutionRequired === true
+      && semanticDecision.structured.operation === 'search'
+      && semanticDecision.structured.requiredCapabilities.includes('web-search')
+      ? { route: 'web' as const, reason: '决策模型识别到需要检索的公开事实。' }
+      : null;
+    const reviewed = finalizeExternalRoute(requestRoute, semanticWebDecision || decision, effectiveWebMode, searchExcludedTask, latestInstruction);
     if (proposal || reviewed !== requestRoute) {
       requestRoute = reviewed;
       const externalRouteDecision = reviewed.tools.useNativeWeb ? 'web' : reviewed.tools.useMcp ? 'mcp' : 'none';
