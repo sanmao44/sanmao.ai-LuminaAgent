@@ -2273,3 +2273,43 @@ test('approved reads can recover only a transient error on the same verified job
     assert.doesNotMatch(JSON.stringify(reply), /serverConfigDigest|verifiedJobRead/);
   }
 });
+
+test('managed AgentRun persists provider-reported usage and leaves unreported cost incomplete', async () => {
+  const runId = 'managed-provider-usage';
+  await startAgentAssistantRun({ body: {}, signal: new AbortController().signal }, runId, owner, async (_input, execution) => {
+    assert.equal(typeof execution.recordProviderAttempt, 'function');
+    const first = `${runId}:scope-a-provider-1`;
+    await execution.recordProviderAttempt({ attemptId: first, phase: 'started', modelId: 'model-a' });
+    await execution.recordProviderAttempt({
+      attemptId: first,
+      phase: 'completed',
+      modelId: 'model-a',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, providerReportedCostUsd: 0.003 },
+    });
+    const second = `${runId}:scope-a-provider-2`;
+    await execution.recordProviderAttempt({ attemptId: second, phase: 'started', modelId: 'model-b' });
+    await execution.recordProviderAttempt({ attemptId: second, phase: 'failed', modelId: 'model-b' });
+    return applicationJson({ ok: true, message: 'Done' });
+  });
+
+  const settled = await waitForRun(runId, 'succeeded');
+  assert.deepEqual(settled.run.modelUsage, {
+    providerAttempts: 2,
+    pendingProviderAttempts: 0,
+    inputTokens: 10,
+    inputTokenReports: 1,
+    outputTokens: 5,
+    outputTokenReports: 1,
+    totalTokens: 15,
+    totalTokenReports: 1,
+    providerReportedCostUsd: 0.003,
+    reportedCostAttempts: 1,
+  });
+  const restarted = await createRestartedRunStore({ expireLease: false, runIds: [runId] });
+  try {
+    const recovered = await restarted.isolated.readAgentAssistantRun(owner, runId);
+    assert.deepEqual(recovered.run.modelUsage, settled.run.modelUsage);
+  } finally {
+    await restarted.cleanup();
+  }
+});

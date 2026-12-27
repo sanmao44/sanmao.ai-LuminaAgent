@@ -69,7 +69,8 @@ export function commandStepPreview(step: AgentCommandStep, project = false): Age
   return {
     id: step.id, label: step.label, ...(step.kind ? { kind: step.kind } : {}),
     ...(step.agentRunId ? { agentRunId: step.agentRunId } : {}), ...(step.started !== undefined ? { started: step.started } : {}), executable: step.executable, args: step.args, directory: step.directory,
-    state: step.state, exitCode: step.exitCode, durationMs: step.durationMs, error: step.error,
+    state: step.state, exitCode: step.exitCode, durationMs: step.durationMs,
+    ...(step.errorCode ? { errorCode: step.errorCode } : {}), error: step.error,
     ...output,
   };
 }

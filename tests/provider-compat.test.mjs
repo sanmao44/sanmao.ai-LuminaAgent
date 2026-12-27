@@ -527,6 +527,10 @@ test('DeepSeek Responses maps native web-tool options and enforces incompatible 
     await providers.responsesCompletion(provider, 'deepseek-flash', '联网查询', {
       tools: [{ type: 'web_search' }],
     });
+    await providers.responsesCompletion(provider, 'deepseek-flash', '检查项目', {
+      tools: [{ type: 'function', name: 'project_terminal', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }],
+      tool_choice: 'required',
+    });
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -542,6 +546,43 @@ test('DeepSeek Responses maps native web-tool options and enforces incompatible 
     { type: 'function', name: 'lookup', parameters: { type: 'object' } },
   ]);
   assert.equal(calls[2].tools, undefined);
+  assert.equal(calls[3].tool_choice, 'required');
+});
+
+test('required tool choice reaches compatible providers and only recognizes explicit required-choice rejection', async () => {
+  const provider = {
+    id: 'tool-choice-provider', name: 'Tool Choice Provider', type: 'openai-compatible', platform: 'openai',
+    baseUrl: 'https://models.example.test/v1', apiKey: 'test-key',
+  };
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await providers.chatCompletion(provider, 'tool-capable-model', {
+      messages: [{ role: 'user', content: 'run the requested project command' }],
+      tools: [{ type: 'function', function: { name: 'project_terminal', description: 'Run a project command', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } }],
+      tool_choice: 'required',
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(requests[0].tool_choice, 'required');
+
+  const unsupported = (status, message, extra = {}) => Object.assign(new Error(message), {
+    providerFailureKind: 'http', providerResponse: true, providerStatus: status, status, ...extra,
+  });
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(400, "Invalid value for tool_choice: 'required' is not supported.")), true);
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(422, 'tool choice required is unsupported')), true);
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(400, 'tool_choice is unsupported')), true);
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(400, 'invalid command arguments')), false);
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(500, 'tool_choice required is not supported')), false);
+  assert.equal(providers.isUnsupportedRequiredToolChoice(unsupported(400, 'tool_choice required is not supported', { providerFailureKind: 'transport' })), false);
 });
 
 test('DeepSeek Responses converts custom tool calls into the existing tool callback contract', async () => {

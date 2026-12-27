@@ -20,6 +20,8 @@ test('operational runtime sink persists bounded structured events without sensit
     identity: 'mcp:filesystem:list',
     status: 'completed',
     retry: 1,
+    modelId: 'model-1',
+    usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14, providerReportedCostUsd: 0.002, raw: 'private' },
     // RuntimeEvent intentionally has no content field; this verifies unknown
     // fields do not cross the sink boundary when a caller provides one.
     content: 'private prompt with token=super-secret-value',
@@ -36,6 +38,8 @@ test('operational runtime sink persists bounded structured events without sensit
     identity: 'mcp:filesystem:list',
     status: 'completed',
     retry: 1,
+    modelId: 'model-1',
+    usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14, providerReportedCostUsd: 0.002 },
   });
   const files = await (await import('node:fs/promises')).readdir(directory);
   const raw = await readFile(path.join(directory, files[0]), 'utf8');

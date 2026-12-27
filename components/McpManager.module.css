@@ -14,27 +14,6 @@
   cursor: pointer;
   font-size: 12px;
 }
-.trigger::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  left: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 1;
-  width: max-content;
-  padding: 7px 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1.4;
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  transition: visibility .15s ease;
-}
-.trigger:hover::after, .trigger:focus-visible::after { visibility: visible; opacity: 1; }
 .trigger:hover, .trigger:focus-visible { color: var(--accent-text); border-color: var(--accent); }
 .trigger:disabled { opacity: .5; cursor: not-allowed; }
 .activeBadge {

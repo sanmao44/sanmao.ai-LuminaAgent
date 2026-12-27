@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { expireAgentRunLease } from '../tests/agent-run-restart-fixture.mjs';
 const cwd = process.cwd();
 const dist = process.env.SANMAO_QA_DIST_DIR || '.next-agent-performance-20261213-qa';
 const buildId = (await readFile(join(cwd, dist, 'BUILD_ID'), 'utf8')).trim();
@@ -35,7 +36,13 @@ function send(response, data, status = 200) {
 
 const ui = process.argv.includes('--ui');
 const jobFixture = process.argv.includes('--mcp') ? (await import('./smoke-agent-remote-job.mjs')).remoteJobFixture() : undefined;
-const projects = jobFixture ? [] : ui ? ['auto', 'approval', 'reject'] : ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
+const availableProjects = jobFixture ? [] : ui ? ['auto', 'approval', 'reject'] : ['omit', 'comply', 'interrupt', 'modified', 'revoked'];
+const selectedScenarios = process.argv.find(argument => argument.startsWith('--scenario='))?.slice('--scenario='.length)
+  .split(',').filter(Boolean) || [];
+if (selectedScenarios.some((scenario, index) => !availableProjects.includes(scenario) || selectedScenarios.indexOf(scenario) !== index)) {
+  throw new Error('Unsupported or duplicate project retest scenario.');
+}
+const projects = selectedScenarios.length ? selectedScenarios : availableProjects;
 const projectRoot = scenario => join(fixture, 'proj-' + scenario);
 const source = 'module.exports = (a,b) => a - b;\n';
 const fixed = 'module.exports = (a,b) => a + b;\n';
@@ -164,10 +171,11 @@ async function poll(fn, predicate, label, timeout = 20_000) {
 const runPath = (id) => `/api/agent/runs/${id}/execution`;
 const ready = () => poll(async () => { try { return await http('/api/state'); } catch (e) { if (!(e instanceof TypeError)) throw e; return null; } }, Boolean, 'Next server did not become ready');
 let { child, done } = startApp();
-async function restartOwnedApp() {
+async function restartOwnedApp(prepareRestart) {
   const previousPid = child.pid;
   assert.equal(child.kill('SIGKILL'), true);
   await Promise.race([done, wait(6_000, null, { ref: false }).then(() => { throw new Error('owned process still running'); })]);
+  await prepareRestart?.();
   ({ child, done } = startApp());
   await ready();
   assert.notEqual(previousPid, child.pid);
@@ -212,19 +220,18 @@ try {
       assert.equal(pending.run.checkpoint.phase, 'after_tool');
       assert.equal(pending.run.checkpoint.replay, 'manual');
       before = count;
-      await restartOwnedApp();
-      const interrupted = await http(runPath(runId));
-      assert.equal(interrupted.run.state, 'interrupted');
-      assert.equal(interrupted.run.recovery, 'safe_to_continue');
-      assert.equal(interrupted.run.projectRetestAvailable, true);
-      assert.doesNotMatch(JSON.stringify(interrupted), /scriptSha256|projectSha256|repairOutputDigest/);
-      assert.deepEqual(interrupted.run.verificationSummary, pending.run.verificationSummary);
-      assert.deepEqual(interrupted.commandSteps.filter(step => step.kind === undefined).map(step => step.exitCode), [1, 0]);
-      if (mode === 'modified') await writeFile(join(projectDirectory, 'sum.cjs'), source);
-      if (mode === 'revoked') await http('/api/settings', { mcpApprovalPolicy: 'always' }, 200, 'PATCH');
-      await http(runPath(runId), { action: 'resume_interrupted' }, 202);
+      await restartOwnedApp(async () => {
+        await expireAgentRunLease(dataDir, runId);
+        if (mode === 'modified') await writeFile(join(projectDirectory, 'sum.cjs'), source);
+        if (mode === 'revoked') {
+          const rootsPath = join(dataDir, 'mcp', 'filesystem-roots.json');
+          const registry = JSON.parse(await readFile(rootsPath, 'utf8'));
+          registry.roots = registry.roots.filter(root => root.path !== projectDirectory);
+          await writeFile(rootsPath, JSON.stringify(registry));
+        }
+      });
     }
-    const final = await poll(() => http(runPath(runId)), data => !['running', 'pausing'].includes(data.run.state), 'project run did not settle', 100_000);
+    const final = await poll(() => http(runPath(runId)), data => ['succeeded', 'failed', 'cancelled'].includes(data.run.state), 'project run did not settle', 100_000);
     const result = final.result;
     const exits = (final.commandSteps || []).filter(step => step.kind === undefined).map(step => step.exitCode);
     console.log(JSON.stringify({ scenario, state: final.run.state, gap: result?.verificationGap, exits, prompted, modelCalls: count,

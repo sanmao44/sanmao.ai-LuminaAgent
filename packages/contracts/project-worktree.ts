@@ -20,11 +20,26 @@ export type AgentProjectWorktreeListResult = {
   message?: string;
 };
 
+export type AgentProjectWorktreeDiffResult = {
+  ok: boolean;
+  worktreeKey: string;
+  changedCount: number;
+  untrackedCount: number;
+  diff: string;
+  truncated: boolean;
+  errorCode?: string;
+  message?: string;
+};
 export type AgentProjectWorktreeManagementPort = {
   list(input: {
     directory: string;
     signal?: AbortSignal;
   }): Promise<AgentProjectWorktreeListResult>;
+  readDiff(input: {
+    directory: string;
+    worktreeKey: string;
+    signal?: AbortSignal;
+  }): Promise<AgentProjectWorktreeDiffResult>;
 };
 
 export type AgentProjectWorktreeResult = {

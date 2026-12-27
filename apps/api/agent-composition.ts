@@ -79,6 +79,9 @@ import type { AgentAssetDiscoveryPort } from '@/packages/contracts/asset-discove
 import { FileRuntimeObserver } from '@/packages/observability/index';
 import { createProviderCoordinator, type ProviderRuntime } from '@/packages/model-runtime/provider-coordinator';
 import { createAgentModelInvoker } from '@/packages/model-runtime/agent-invoker';
+import { randomUUID } from 'node:crypto';
+import type { ModelProviderAttemptEvent } from '@/packages/contracts/model';
+import { readProviderUsage } from '@/packages/model-runtime/usage';
 import {
   buildAgentSkillContext,
   buildSkillToolContent,
@@ -516,6 +519,7 @@ export type AgentApplicationCompositionOptions<TRuntime extends AgentComposition
   onModelHealthFailure: (runtime: TRuntime, error: unknown, durationMs: number) => void;
   onCurrent?: (runtime: TRuntime) => void;
   onUsage?: (response: ChatResponse) => void;
+  onProviderAttempt?: (event: ModelProviderAttemptEvent) => void | Promise<void>;
   invokeProvider?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
   /** Separate observed provider call for optional, model-generated history summaries. */
   invokeContextSummary?: (runtime: TRuntime, payload: ChatPayload, signal: AbortSignal) => Promise<ChatResponse>;
@@ -558,12 +562,15 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
 ): AgentApplicationComposition<TRuntime> {
   const infrastructure = options.infrastructure || createAgentApplicationInfrastructure();
   const observer = createAgentRuntimeObserver();
+  const attemptScopeId = randomUUID();
   const coordinator = createProviderCoordinator({
     requestedModelId: options.requestedModelId,
     candidates: options.candidates,
     signal: options.signal,
-    operationIdPrefix: options.operationIdPrefix,
+    operationIdPrefix: `${options.operationIdPrefix}-${attemptScopeId}`,
     observer,
+    readUsage: readProviderUsage,
+    onAttempt: options.onProviderAttempt,
     nextAttempt: options.nextAttempt,
     allowManualFailover: options.allowManualFailover,
     forceFailoverOnError: options.forceFailoverOnError,
@@ -619,22 +626,28 @@ export function createAgentApplicationComposition<TRuntime extends AgentComposit
       },
       signal,
     ),
-    invokeIntentClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
-      runtime,
-      payload,
-      (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
-        ? (infrastructure.provider.intentClassificationCompletion || intentClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
-        : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
-      signal,
-    ),
-    invokeExternalRouteClassifier: (runtime, payload, signal) => invoker.invokeSpecificWith(
-      runtime,
-      payload,
-      (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
-        ? (infrastructure.provider.externalRouteClassificationCompletion || externalRouteClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal)
-        : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
-      signal,
-    ),
+    invokeIntentClassifier: (runtime, payload, signal) => {
+      const classifierPayload = { ...payload, tool_choice: payload.tool_choice === 'none' ? 'none' as const : 'auto' as const };
+      return invoker.invokeSpecificWith(
+        runtime,
+        payload,
+        (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
+          ? (infrastructure.provider.intentClassificationCompletion || intentClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, classifierPayload, invokeSignal)
+          : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
+        signal,
+      );
+    },
+    invokeExternalRouteClassifier: (runtime, payload, signal) => {
+      const classifierPayload = { ...payload, tool_choice: payload.tool_choice === 'none' ? 'none' as const : 'auto' as const };
+      return invoker.invokeSpecificWith(
+        runtime,
+        payload,
+        (selectedRuntime, invokeSignal) => isIntentClassifierModel(selectedRuntime.model)
+          ? (infrastructure.provider.externalRouteClassificationCompletion || externalRouteClassificationCompletion)(selectedRuntime.provider, selectedRuntime.model.rawId, classifierPayload, invokeSignal)
+          : chatCompletion(selectedRuntime.provider, selectedRuntime.model.rawId, payload, invokeSignal),
+        signal,
+      );
+    },
     invokeCandidateChatModels: (candidates, payload, signal, timeoutMs) => invoker.invokeCandidates(candidates, payload, signal, timeoutMs),
   };
 }

@@ -959,7 +959,7 @@ export default function McpManager({ disabled, icon }: { disabled: boolean; icon
     });
   }  return (
     <>
-      <button type="button" className={styles.trigger} data-tooltip={enabledCount ? `MCP · ${enabledCount} 个服务已启用` : 'MCP 服务'} aria-label={enabledCount ? `MCP 服务（${enabledCount} 个已启用）` : 'MCP 服务'} aria-haspopup="dialog" disabled={disabled} onClick={() => { setError(''); setNotice(''); setConfirming(''); setHelpOpen(false); setOpen(true); }}>{icon}{enabledCount > 0 && <span className={styles.activeBadge} aria-hidden="true">{enabledCount > 9 ? '9+' : enabledCount}</span>}</button>
+      <button type="button" className={styles.trigger} title={enabledCount ? `MCP · ${enabledCount} 个服务已启用` : 'MCP 服务'} aria-label={enabledCount ? `MCP 服务（${enabledCount} 个已启用）` : 'MCP 服务'} aria-haspopup="dialog" disabled={disabled} onClick={() => { setError(''); setNotice(''); setConfirming(''); setHelpOpen(false); setOpen(true); }}>{icon}{enabledCount > 0 && <span className={styles.activeBadge} aria-hidden="true">{enabledCount > 9 ? '9+' : enabledCount}</span>}</button>
       {open && <dialog ref={dialog} className={styles.dialog} aria-labelledby="mcp-manager-title" onClose={() => setOpen(false)} onCancel={(event) => { if (helpOpen) { event.preventDefault(); setHelpOpen(false); } }}>
         <header className={styles.header}>
           <div className={styles.titleBlock}>

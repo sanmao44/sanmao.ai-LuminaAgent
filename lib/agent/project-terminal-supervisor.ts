@@ -11,9 +11,10 @@ import type {
   AgentProjectTerminalSupervisorState,
 } from '@/packages/contracts/project-terminal';
 import { ProjectTerminalOutputRing } from './project-terminal-output-ring.ts';
+import { projectTerminalReadonlyPaths } from './project-terminal-sandbox-policy.ts';
 
 type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
-type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn'>;
+type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 type MxcProcess = Awaited<ReturnType<MxcSdk['spawn']>>;
 
 const MAX_RPC_BYTES = 8 * 1024 * 1024;
@@ -122,6 +123,23 @@ function safeId(value: unknown): value is string {
 function sanitizedPreflight(value: Awaited<ReturnType<MxcRuntime['probe']>>): Omit<Preflight, 'expiresAt'> {
   const warningCount = Array.isArray(value.warnings) ? value.warnings.length : 0;
   return { ready: Boolean(value.tier) && !value.error && warningCount === 0, warningCount, error: Boolean(value.error) };
+}
+
+function withDiscoveredToolPaths(runtime: MxcRuntime, request: AgentProjectTerminalSupervisorSpawnRequest) {
+  const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
+    request.environment,
+    process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
+  );
+  return {
+    ...request,
+    filesystem: {
+      ...request.filesystem,
+      readonlyPaths: projectTerminalReadonlyPaths(
+        [...request.filesystem.readonlyPaths, ...discovered.readonlyPaths],
+        request.filesystem.readwritePaths,
+      ),
+    },
+  };
 }
 
 function snapshot(job: SupervisorJob, outputOffset = 0): AgentProjectTerminalSupervisorSnapshot {
@@ -240,7 +258,7 @@ export function createProjectTerminalSupervisorService(input: {
       }
       return;
     }
-    const sandboxRequest = request.request;
+    const sandboxRequest = withDiscoveredToolPaths(input.runtime, request.request);
     try {
       const preflight = await getPreflight(sandboxRequest);
       if (!preflight.ready) {
@@ -310,7 +328,7 @@ export function createProjectTerminalSupervisorService(input: {
     if (request.action === 'probe') {
       if (!validSandboxRequest(request.request)) return responseError('INVALID_SANDBOX_REQUEST', '沙箱启动参数无效。');
       try {
-        const result = await getPreflight(request.request);
+        const result = await getPreflight(withDiscoveredToolPaths(input.runtime, request.request));
         return { ok: true, probe: { ready: result.ready, warningCount: result.warningCount, error: result.error } };
       } catch {
         return { ok: true, probe: { ready: false, warningCount: 0, error: true } };

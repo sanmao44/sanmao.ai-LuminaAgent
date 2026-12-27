@@ -596,6 +596,22 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
 .composer-main-model > .model-dropdown.compact { width: 100%; min-width: 0; }
 .composer-utility-group { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 0 0 auto; }
 .composer-project-context { position: relative; z-index: 50; min-width: 0; flex: 0 0 auto; }
+.composer-worktree-context { position: relative; z-index: 50; min-width: 0; flex: 0 0 auto; }
+.agent-project-worktree-context-trigger {
+  display: inline-flex; align-items: center; gap: 6px; max-width: min(150px, calc(100vw - 190px)); min-height: 34px;
+  padding: 0 9px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-2);
+  font: inherit; font-size: 11px; cursor: pointer; list-style: none;
+}
+.agent-project-worktree-context-trigger::-webkit-details-marker { display: none; }
+.agent-project-worktree-context-trigger:hover { background: var(--modern-panel-2); color: var(--text); }
+.agent-project-worktree-context-trigger:focus-visible { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
+.composer-worktree-context[open] > .agent-project-worktree-context-trigger .agent-project-context-caret { transform: rotate(180deg); }
+.agent-project-worktree-context-panel {
+  position: absolute; z-index: 190; left: 0; bottom: calc(100% + 8px); display: grid; gap: 5px;
+  width: max-content; min-width: 230px; max-width: min(340px, calc(100vw - 24px)); padding: 8px;
+  border: 1px solid var(--modern-line-strong); border-radius: 12px; background: var(--modern-panel);
+  box-shadow: var(--modern-shadow-soft); backdrop-filter: blur(14px);
+}
 .agent-project-context-trigger {
   display: inline-flex; align-items: center; gap: 6px; max-width: min(210px, calc(100vw - 190px)); min-height: 34px;
   padding: 0 9px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-2);
@@ -689,9 +705,12 @@ html[data-theme] .sidebar.expanded.agent-context .chat-history-item.active { box
   }
   .agent-project-context-trigger { width: 38px; min-width: 38px; min-height: 44px; justify-content: center; padding: 0; }
   .agent-project-context-name, .agent-project-context-trigger small, .agent-project-context-caret { display: none; }
+  .agent-project-worktree-context-trigger { width: 38px; min-width: 38px; min-height: 44px; justify-content: center; padding: 0; }
+  .agent-project-worktree-context-trigger > span, .agent-project-worktree-context-trigger .agent-project-context-caret { display: none; }
   .composer-utility-group > .icon-upload { box-sizing: border-box; width: 38px; min-width: 38px; height: 44px; min-height: 44px; padding: 0; justify-content: center; }
   .composer-utility-group > .icon-upload span { display: inline; position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-project-context-panel { min-width: min(250px, calc(100vw - 24px)); }
+  .agent-project-worktree-context-panel { min-width: min(250px, calc(100vw - 24px)); }
   .composer-reasoning { grid-column: 2; grid-row: 3; justify-self: stretch; }
   .composer-reasoning .select-menu-trigger { min-height: 44px; }
   .agent-turn-queue button { min-height: 36px; }

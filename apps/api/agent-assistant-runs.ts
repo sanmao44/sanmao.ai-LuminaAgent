@@ -7,6 +7,9 @@ import { readAgentExecutionPlanSummary, readAgentPlanProposal, readAgentVerifica
 import { verificationReasons } from '@/packages/agent-core/delivery-verification';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentAssistantRunAction, AgentAssistantRunCheckpoint, AgentAssistantRunInputRequest, AgentAssistantRunInputSnapshot, AgentAssistantRunRecovery, AgentAssistantRunRecoveryContext, AgentAssistantRunReply, AgentAssistantRunResumeCapability } from '@/packages/contracts/agent';
+import { readAgentRunModelUsage } from '@/packages/contracts/agent';
+import type { ModelProviderAttemptEvent } from '@/packages/contracts/model';
+import { applyAgentRunModelUsage, type AgentRunModelUsageAggregate } from '@/packages/agent-core/model-usage';
 import type { AgentExecutionContext } from '@/packages/contracts/agent-execution-context';
 import { isAgentContextCompactionSnapshot, type AgentContextCompactionSnapshot } from '@/packages/contracts/agent-context-compaction';
 import { isAgentImageToolCheckpoint, SAVED_IMAGE_UNVERIFIABLE, type AgentSavedImageDelivery, type AgentAssistantRunImageDeliveryStatus } from '@/packages/contracts/agent-image-delivery';
@@ -35,6 +38,7 @@ type ManagedRunCheckpointOptions = NonNullable<Parameters<AgentAssistantExecutio
 
 export type AgentManagedExecutionControl = Omit<AgentAssistantExecutionControl, 'checkpoint'> & {
   readonly runId?: string;
+  recordProviderAttempt?: (event: ModelProviderAttemptEvent) => Promise<void>;
   /** The original user message and answers to server-issued clarification questions. */
   readClarifiedInstruction?: () => string | undefined;
   /** Pin a preflight selection across replies. This does not authorize a tool. */
@@ -55,6 +59,8 @@ export type AgentAssistantRunInvoker = (
 export type AgentAssistantRunGuidanceKind = 'answer' | 'confirm_plan';
 
 export type AgentAssistantRunJobReader = (proof: McpJobReadback, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
+
+export type AgentAssistantRunProjectRetester = (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>;
 
 export type AgentAssistantRunExecutionRecord = {
   id: string;
@@ -94,6 +100,8 @@ export type AgentAssistantRunExecutionRecord = {
   projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
   projectRecoveryHistorySafe?: boolean;
   updatedAt: string;
+  modelUsage?: AgentRunModelUsageAggregate;
+  pendingProviderAttemptIds?: string[];
   checkpoint?: AgentAssistantRunCheckpoint;
   verificationSummary?: AgentAssistantRunReply['run']['verificationSummary'];
   projectRetest?: ProjectRetestReceipt;
@@ -224,6 +232,7 @@ function hasLiveExecutionLease(record: AgentAssistantRunExecutionRecord, now = D
 function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 'commandSteps' | 'partialText'>): AgentAssistantRunReply & { run: AgentAssistantRunImageDeliveryStatus } {
   const verification = readAgentVerificationSummary(record.verificationSummary);
   const executionPlan = readAgentExecutionPlanSummary(record.executionContext?.plan);
+  const modelUsage = readAgentRunModelUsage(record.modelUsage, record.pendingProviderAttemptIds?.length || 0);
   const sequence = record.verificationSummary?.checkpointSequence;
   const currentSequence = record.checkpoint?.sequence ?? 0;
   // A crash mid-batch may leave only an earlier observation. Only show it as history on interruption.
@@ -245,6 +254,7 @@ function replyOf(record: AgentAssistantRunExecutionRecord, live?: Pick<LiveRun, 
       state: record.state,
       completedToolCalls: record.completedToolCalls,
       updatedAt: record.updatedAt,
+      ...(modelUsage ? { modelUsage } : {}),
       ...(executionPlan ? { executionPlan } : {}),
       ...(record.state === 'failed' && typeof record.result?.verificationGap === 'string' && Object.hasOwn(verificationReasons, record.result.verificationGap)
         ? { verificationGap: record.result.verificationGap as keyof typeof verificationReasons } : {}),
@@ -316,7 +326,7 @@ function replayBarrier(current: AgentAssistantRunExecutionRecord, patch: Partial
 
 async function writeRun(
   run: LiveRun,
-  patch: Partial<AgentAssistantRunExecutionRecord>,
+  patch: Partial<AgentAssistantRunExecutionRecord> | ((current: AgentAssistantRunExecutionRecord) => Partial<AgentAssistantRunExecutionRecord>),
   shouldWrite?: () => boolean,
   jobRead?: ManagedRunCheckpointOptions['jobRead'],
 ) {
@@ -332,14 +342,15 @@ async function writeRun(
         if (liveRuns.get(run.storageId) === run) liveRuns.delete(run.storageId);
         return null;
       }
-      if (patch.mcpJobAutoResumeUsed) {
+      const resolvedPatch = typeof patch === 'function' ? patch(current) : patch;
+      if (resolvedPatch.mcpJobAutoResumeUsed) {
         const job = liveJobForReadback(current);
         if (!job || current.checkpoint?.sequence !== run.record.checkpoint?.sequence
           || !sameMcpJob(job, liveJobForReadback(run.record))) return null;
       }
       const saved = current.savedMcpJob;
       // Carry the private proof across the exact read and its matching receipt only.
-      const probe = patch.checkpoint;
+      const probe = resolvedPatch.checkpoint;
       const carry = probe && saved && mcpJobAtCheckpoint(current) && probe.toolName === saved.reader
         && probe.inputDigest === saved.inputDigest && (probe.phase === 'before_tool' && probe.outcome === 'unknown'
           || probe.phase === 'after_tool' && current.checkpoint?.phase === 'before_tool'
@@ -347,15 +358,15 @@ async function writeRun(
               : probe.outcome === 'completed' && jobRead?.kind === saved.kind && jobRead.id === saved.id && jobRead.state !== 'failed'));
       const next = {
         ...current,
-        ...(patch.checkpoint && current.continuationRecovery?.checkpointSequence !== patch.checkpoint.sequence
+        ...(resolvedPatch.checkpoint && current.continuationRecovery?.checkpointSequence !== resolvedPatch.checkpoint.sequence
           ? { continuationRecovery: undefined } : {}),
-        ...(probe || (patch.state && !isActive(patch.state) && patch.state !== 'interrupted')
+        ...(probe || (resolvedPatch.state && !isActive(resolvedPatch.state) && resolvedPatch.state !== 'interrupted')
           ? { savedMcpJob: carry ? { ...saved, sequence: probe.sequence, retryableRead: jobRead === 'retryable' } : undefined } : {}),
-        ...(patch.checkpoint || (patch.state && !isActive(patch.state)) ? { projectRetest: undefined } : {}),
-        ...patch,
+        ...(resolvedPatch.checkpoint || (resolvedPatch.state && !isActive(resolvedPatch.state)) ? { projectRetest: undefined } : {}),
+        ...resolvedPatch,
         ...(run.commandSteps.size ? { commandSteps: readCommandSteps([...run.commandSteps.values()], true) } : {}),
-        ...replayBarrier(current, patch),
-        leaseExpiresAt: canOwnRunLease(patch.state ?? current.state)
+        ...replayBarrier(current, resolvedPatch),
+        leaseExpiresAt: canOwnRunLease(resolvedPatch.state ?? current.state)
           ? new Date(Date.now() + RUN_LEASE_TTL_MS).toISOString()
           : undefined,
         executionGeneration: run.executionGeneration,
@@ -1019,6 +1030,17 @@ function launchLiveRun(
       if (controller.signal.aborted || live.record.state !== 'running') return [];
       return [...live.steering.values()].map((entry) => entry.text);
     },
+    async recordProviderAttempt(event) {
+      if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
+      const persisted = await writeRun(live, (current) => {
+        const next = applyAgentRunModelUsage({
+          usage: current.modelUsage,
+          pendingAttemptIds: current.pendingProviderAttemptIds || [],
+        }, event);
+        return { modelUsage: next.usage, pendingProviderAttemptIds: next.pendingAttemptIds };
+      }, () => liveRuns.get(record.id) === live && !controller.signal.aborted);
+      if (event.phase === 'started' && !persisted) throw controller.signal.reason || new Error('AGENT_RUN_CHECKPOINT_UNAVAILABLE');
+    },
     async checkpoint(options = {}) {
       if (controller.signal.aborted) throw controller.signal.reason || new Error('AGENT_CANCELLED');
       const executionContext = options.executionContext && typeof options.executionContext === 'object' && !Array.isArray(options.executionContext)
@@ -1560,7 +1582,7 @@ export async function resumeInterruptedAgentAssistantRun(
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
   retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
   readJob?: AgentAssistantRunJobReader,
-  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' = 'manual',
+  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' | 'auto_project_retest' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const runId = normalizedRunId(runIdValue);
   if (!runId || !owner.trim()) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -1574,7 +1596,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
   deliverImage?: (receipt: AgentSavedImageDelivery, signal: AbortSignal) => Promise<AgentApplicationOutput>,
   retestProject?: (proof: ProjectRetest, execution: AgentManagedExecutionControl) => Promise<AgentApplicationOutput>,
   readJob?: AgentAssistantRunJobReader,
-  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' = 'manual',
+  mode: 'manual' | 'auto_job_only' | 'auto_safe_request' | 'auto_project_retest' = 'manual',
 ): Promise<AgentAssistantRunResumeOutcome> {
   const found = await findOwnedRecordByHash(digest, runId);
   if (!found) return { ok: false, status: 404, error: '找不到这个任务。' };
@@ -1611,6 +1633,9 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
     if (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(record)) {
       return { ok: false, status: 409, error: '当前检查点不满足自动续跑条件。' };
     }
+    if (mode === 'auto_project_retest' && !hasAutomaticProjectRetestBudget(record)) {
+      return { ok: false, status: 409, error: '当前检查点不满足自动只读复测条件。' };
+    }
     if (record.savedMcpJob ? !job || !readJob || imageCheckpoint || record.projectRetest
       : imageCheckpoint ? !imageReceipt || !deliverImage : record.projectRetest ? !retest || !retestProject
       : (!canReplayRequest(record) && !canContinueProjectRecovery(record)) || record.resumeCapability !== 'text_only' || !inputSnapshot) {
@@ -1624,6 +1649,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         || current.instanceId !== record.instanceId || current.ownerHash !== record.ownerHash || current.runId !== record.runId
         || current.recovery !== 'safe_to_continue' || current.checkpoint?.sequence !== record.checkpoint?.sequence
         || (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(current))
+        || (mode === 'auto_project_retest' && !hasAutomaticProjectRetestBudget(current))
         || (mode === 'auto_job_only' && current.mcpJobAutoResumeUsed)
         || (mode === 'auto_safe_request' && !canAutomaticallyResumeSafeRequest(current))
         || !sameMcpJob(mcpJobAtCheckpoint(current), job)
@@ -1643,7 +1669,7 @@ async function resumeInterruptedAgentAssistantRunByOwnerHash(
         projectRetest: undefined, // Consume the proof in the same atomic claim.
         // A manual read also supersedes any automatic attempt from another tab.
         ...(job ? { mcpJobAutoResumeUsed: true as const } : {}),
-        ...(mode === 'auto_safe_request' ? {
+        ...(mode === 'auto_safe_request' || mode === 'auto_project_retest' ? {
           automaticResumeCheckpointSequence: record.checkpoint?.sequence ?? 0,
           automaticResumeAttempts: incrementAutomaticResumeAttempts(record, record.checkpoint?.sequence ?? 0),
           continuationRecovery: undefined,
@@ -1756,8 +1782,9 @@ function hasSafeAutomaticContinuation(record: AgentAssistantRunExecutionRecord) 
 
 /** Durable pending state shared by the client stop control and server reconciler. */
 function hasAutomaticRecoveryBudget(record: AgentAssistantRunExecutionRecord) {
-  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue'
-    || !hasSafeAutomaticResumeBoundary(record)) return false;
+  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue') return false;
+  if (projectRetestAtCheckpoint(record)) return hasAutomaticProjectRetestBudget(record);
+  if (!hasSafeAutomaticResumeBoundary(record)) return false;
   const checkpointSequence = record.checkpoint?.sequence ?? 0;
   const attempts = record.automaticResumeCheckpointSequence === checkpointSequence
     ? record.automaticResumeAttempts ?? 1
@@ -1770,12 +1797,23 @@ function hasAutomaticRecoveryBudget(record: AgentAssistantRunExecutionRecord) {
     : record.automaticResumeCheckpointSequence !== 0);
 }
 
+/** A narrowly proven, user-requested read-only project check may run once after restart. */
+function hasAutomaticProjectRetestBudget(record: AgentAssistantRunExecutionRecord) {
+  if (record.backgroundResumeEligible !== true || record.recovery !== 'safe_to_continue'
+    || !projectRetestAtCheckpoint(record)) return false;
+  const checkpointSequence = record.checkpoint?.sequence ?? 0;
+  const attempts = record.automaticResumeCheckpointSequence === checkpointSequence
+    ? record.automaticResumeAttempts ?? 1
+    : 0;
+  return attempts < 1;
+}
+
 /**
  * Resume a normal safe crash once per checkpoint. A confirmed transient
  * continuation failure retries with persisted backoff until success, a quota or credit error, or explicit cancellation. Completed tool receipts are reused, so their effects never replay.
  */
 function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRecord) {
-  if (!hasAutomaticRecoveryBudget(record)) return false;
+  if (projectRetestAtCheckpoint(record) || !hasAutomaticRecoveryBudget(record)) return false;
   if (hasSafeAutomaticContinuation(record)) {
     const nextAttemptAt = Date.parse(record.continuationRecovery!.nextAttemptAt);
     return nextAttemptAt <= Date.now();
@@ -1787,12 +1825,13 @@ function canAutomaticallyResumeSafeRequest(record: AgentAssistantRunExecutionRec
  * Recover stale managed runs after a host restart. This may mark stale runs
  * interrupted for accurate status, but it automatically resumes only a
  * previously running task whose durable checkpoint proves either a single
- * read-only lookup of its original external job or a text-only continuation
- * after successful replay-safe reads.
+ * read-only lookup of its original external job, a user-requested read-only
+ * project retest, or a text-only continuation after successful replay-safe reads.
  */
 export async function reconcileInterruptedAgentAssistantRuns(
   readJob?: AgentAssistantRunJobReader,
   resumeSafeRequest?: AgentAssistantRunInvoker,
+  retestProject?: AgentAssistantRunProjectRetester,
 ): Promise<AgentAssistantRunReconciliationResult> {
   const now = Date.now();
   const { tasks } = await store.page({
@@ -1821,6 +1860,7 @@ export async function reconcileInterruptedAgentAssistantRuns(
         || record.checkpoint?.phase === 'waiting'
         || readAgentExecutionPlanSummary(record.executionContext?.plan)?.status === 'ready';
       const job = mcpJobAtCheckpoint(record);
+      const projectRetest = projectRetestAtCheckpoint(record);
       if (record.state !== 'interrupted' || record.backgroundResumeEligible !== true
         || record.recovery !== 'safe_to_continue' || waitingForUser) {
         result.skipped += 1;
@@ -1829,7 +1869,9 @@ export async function reconcileInterruptedAgentAssistantRuns(
 
       const autoMode = job && readJob && !record.mcpJobAutoResumeUsed
         ? 'auto_job_only' as const
-        : !job && resumeSafeRequest && canAutomaticallyResumeSafeRequest(record)
+        : !job && projectRetest && retestProject && hasAutomaticProjectRetestBudget(record)
+          ? 'auto_project_retest' as const
+          : !job && !projectRetest && resumeSafeRequest && canAutomaticallyResumeSafeRequest(record)
           ? 'auto_safe_request' as const
           : undefined;
       if (!autoMode) {
@@ -1842,7 +1884,7 @@ export async function reconcileInterruptedAgentAssistantRuns(
         record.runId,
         autoMode === 'auto_safe_request' ? resumeSafeRequest! : async () => applicationJson({ error: '后台外部任务恢复不能重新调用模型。' }, { status: 409 }),
         undefined,
-        undefined,
+        retestProject,
         readJob,
         autoMode,
       );

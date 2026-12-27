@@ -5,6 +5,7 @@ import {
   type AgentAssistantRunJobReader,
   type AgentAssistantRunInvoker,
   type AgentAssistantRunReconciliationResult,
+  type AgentAssistantRunProjectRetester,
 } from './agent-assistant-runs';
 
 const RECONCILE_INTERVAL_MS = 15_000;
@@ -85,10 +86,15 @@ const readOriginalMcpJob: AgentAssistantRunJobReader = async (proof, execution) 
 const resumeSafeRequest: AgentAssistantRunInvoker = (input, execution) =>
   runComposedAgentApplication({ ...input, signal: execution.signal, execution });
 
+const retestProject: AgentAssistantRunProjectRetester = async (proof, execution) => {
+  const { runComposedProjectRetest } = await import('./agent-composition');
+  return runComposedProjectRetest(proof, execution);
+};
+
 export function startAgentAssistantRunReconciler() {
   if (processState.__SANMAO_AGENT_ASSISTANT_RUN_RECONCILER__) return;
   const reconciler = createAgentAssistantRunReconciler({
-    reconcile: () => reconcileInterruptedAgentAssistantRuns(readOriginalMcpJob, resumeSafeRequest),
+    reconcile: () => reconcileInterruptedAgentAssistantRuns(readOriginalMcpJob, resumeSafeRequest, retestProject),
   });
   processState.__SANMAO_AGENT_ASSISTANT_RUN_RECONCILER__ = reconciler;
   reconciler.start();

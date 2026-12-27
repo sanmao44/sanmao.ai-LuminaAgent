@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { buildToolLoopModule } from './tools-build.mjs';
 import { createTsRequire } from './ts-require.mjs';
 
@@ -77,13 +79,26 @@ test("installed skills can be searched and edited from the panel", () => {
 
 test("the skill button shows a badge when the assistant installed something to confirm", () => {
   assert.match(manager, /const pendingCount = pending\.length;/);
-  assert.match(manager, /data-tooltip=\{pendingCount \? `技能 · \$\{pendingCount\} 个待确认` : '技能'\}/);
+  assert.match(manager, /title=\{pendingCount \? `技能 · \$\{pendingCount\} 个待确认` : '技能'\}/);
   assert.match(manager, /className=\{styles\.pendingBadge\}/);
   assert.match(managerStyles, /\.pendingBadge \{/);
   /* 面板没打开时也在助手忙完后刷新，否则角标不会出现。 */
   assert.match(manager, /if \(disabled \|\| open\) return;/);
 });
 
+test("the skill launcher exposes its hover label through the shared title channel", () => {
+  const styles = new Proxy({}, { get: (_target, key) => String(key) });
+  const SkillManager = createTsRequire(process.cwd(), {
+    './SkillManager.module.css': styles,
+  })('./components/SkillManager').default;
+  const markup = renderToStaticMarkup(createElement(SkillManager, {
+    disabled: false,
+    icon: createElement('svg', { 'aria-hidden': 'true' }),
+  }));
+
+  assert.match(markup, /<button[^>]*title="技能"[^>]*aria-label="技能"/u);
+  assert.doesNotMatch(markup, /data-tooltip=/u);
+});
 test("the installed list sorts by enable state and recent use, and shows recent activity", () => {
   assert.match(manager, /skillMatchesTerms\(row\.skill, terms\)/);
   assert.match(manager, /Number\(b\.skill\.enabled\) - Number\(a\.skill\.enabled\)/);

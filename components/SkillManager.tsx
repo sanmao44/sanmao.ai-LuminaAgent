@@ -561,7 +561,7 @@ export default function SkillManager({ disabled, icon }: { disabled: boolean; ic
   );
 
   return <>
-    <button type="button" className={styles.trigger} data-tooltip={pendingCount ? `技能 · ${pendingCount} 个待确认` : '技能'} aria-label={pendingCount ? `技能（${pendingCount} 个待确认）` : '技能'} aria-haspopup="dialog" disabled={disabled} onClick={() => { setError(''); setNotice(''); setConflict(''); setRetryAvailable(false); retryImport.current = null; setPreview(null); setConfirming(''); setDiscarding(''); setFileLabel(''); setDragActive(false); setChoices(null); choiceSource.current = null; setHelpOpen(false); setOpen(true); }}>{icon}{pendingCount > 0 && <span className={styles.pendingBadge} aria-hidden="true">{pendingCount > 9 ? '9+' : pendingCount}</span>}</button>
+    <button type="button" className={styles.trigger} title={pendingCount ? `技能 · ${pendingCount} 个待确认` : '技能'} aria-label={pendingCount ? `技能（${pendingCount} 个待确认）` : '技能'} aria-haspopup="dialog" disabled={disabled} onClick={() => { setError(''); setNotice(''); setConflict(''); setRetryAvailable(false); retryImport.current = null; setPreview(null); setConfirming(''); setDiscarding(''); setFileLabel(''); setDragActive(false); setChoices(null); choiceSource.current = null; setHelpOpen(false); setOpen(true); }}>{icon}{pendingCount > 0 && <span className={styles.pendingBadge} aria-hidden="true">{pendingCount > 9 ? '9+' : pendingCount}</span>}</button>
     {open && <dialog ref={dialog} className={styles.dialog} aria-labelledby="skill-manager-title" onClose={() => setOpen(false)} onCancel={(event) => { if (helpOpen) { event.preventDefault(); setHelpOpen(false); } }}>
       <header className={styles.header}>
         <div className={styles.titleBlock}>

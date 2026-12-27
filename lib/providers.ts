@@ -302,6 +302,18 @@ export function describeProviderFailure(error: unknown) {
   return failure?.message || '模型服务请求失败，请稍后重试或切换其他对话模型。';
 }
 
+/** True only when an upstream explicitly rejects the required tool-choice value. */
+export function isUnsupportedRequiredToolChoice(error: unknown) {
+  const failure = error as ProviderFailure | null;
+  const status = Number(failure?.providerStatus || failure?.status || 0);
+  const message = String(failure?.message || '').toLowerCase();
+  return failure?.providerFailureKind === 'http'
+    && failure.providerResponse === true
+    && (status === 400 || status === 422)
+    && /tool[_ -]?choice/.test(message)
+    && /unsupported|not supported|not support|invalid|unrecognized|unknown|only accepts?|must be|must equal|not allowed|does not allow|can only/.test(message);
+}
+
 function attachProviderResponseMeta(value: any, meta: ProviderResponseMeta) {
   if (!value || (typeof value !== 'object' && typeof value !== 'function')) return value;
   try { Object.defineProperty(value, providerResponseMeta, { value: meta, enumerable: false }); } catch { /* best effort */ }
@@ -2898,6 +2910,8 @@ export type IntentClassificationPayload = {
   tool_choice?: 'auto' | 'none';
 };
 
+type AgentToolChoice = 'auto' | 'none' | 'required';
+
 type IntentChoiceAnswer = {
   choice?: unknown;
   confidence?: unknown;
@@ -4224,15 +4238,16 @@ async function prepareAgnesChatMessages(messages: ChatMessage[], options: AgnesC
   }, { prepareDataUrls: true });
 }
 
-async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort }, options: AgnesChatRequestOptions = {}) {
+async function agnesChatRequest(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: AgentToolChoice; reasoningEffort?: ChatCompletionReasoningEffort }, options: AgnesChatRequestOptions = {}) {
   const protocol = agnesTextProtocol(provider);
   // Prefer public media URLs, but preserve an inline image data URL when relay recovery fails.
   const messages = await prepareAgnesChatMessages(payload.messages, options);
+  const toolChoice = payload.tool_choice || 'auto';
   const body: Record<string, unknown> = protocol === 'responses'
-      ? { model: rawModelId, input: messages, max_output_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
+      ? { model: rawModelId, input: messages, max_output_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools, tool_choice: toolChoice } : {}), ...(options.stream ? { stream: true } : {}) }
       : protocol === 'messages'
-      ? { model: rawModelId, ...serializeAgnesMessages(messages, protocol), max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools } : {}), ...(options.stream ? { stream: true } : {}) }
-      : { model: rawModelId, messages, max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.tool_choice || 'auto' } : {}), ...(options.stream ? { stream: true } : {}) };
+      ? { model: rawModelId, ...serializeAgnesMessages(messages, protocol), max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools, ...(toolChoice === 'required' ? { tool_choice: { type: 'any' } } : {}) } : {}), ...(options.stream ? { stream: true } : {}) }
+      : { model: rawModelId, messages, max_tokens: 65536, ...(payload.tools?.length ? { tools: payload.tools, tool_choice: toolChoice } : {}), ...(options.stream ? { stream: true } : {}) };
   if (payload.reasoningEffort === 'enabled' && supportsChatReasoningEffort(provider, rawModelId, messages, 'enabled')) {
     if (protocol === 'messages') body.thinking = { type: 'enabled', budget_tokens: 2048 };
     if (protocol === 'chat-completions') body.chat_template_kwargs = { enable_thinking: true };
@@ -4266,7 +4281,7 @@ function markAgnesImageInputRejection(error: unknown) {
 async function requestAgnesChatWithImageFallback<T>(
   provider: RuntimeProvider,
   rawModelId: string,
-  payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort },
+  payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: AgentToolChoice; reasoningEffort?: ChatCompletionReasoningEffort },
   options: AgnesChatRequestOptions,
   send: (request: Awaited<ReturnType<typeof agnesChatRequest>>) => Promise<T>,
 ) {
@@ -4380,7 +4395,7 @@ function chatOutputTokenOption(provider: Pick<RuntimeProvider, 'platform'>, rawM
     : { max_tokens: maxOutputTokens };
 }
 
-export async function chatCompletion(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+export async function chatCompletion(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: AgentToolChoice; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
   const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
     const { invokeClaudeCodeProvider } = await import('./claude-code-provider');
@@ -4538,7 +4553,7 @@ async function fetchStreamingResponse(url: string, init: RequestInit, timeout: n
 
 export { fetchStreamingResponse };
 
-export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: 'auto' | 'none'; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
+export async function chatCompletionStream(provider: RuntimeProvider, rawModelId: string, payload: { messages: ChatMessage[]; tools?: any[]; tool_choice?: AgentToolChoice; reasoningEffort?: ChatCompletionReasoningEffort; maxOutputTokens?: number; temperature?: number; topP?: number; topLogprobs?: number; text?: Record<string, unknown>; safetyCheck?: DeepSeekSafetyCheck; title?: DeepSeekResponseTitle; user?: string }, signal?: AbortSignal, options: { timeoutMs?: number } = {}) {
   const requestTimeoutMs = Math.max(1_000, Math.min(600_000, Math.trunc(options.timeoutMs || 180_000)));
   if (is65535ClaudeModelProvider(provider, rawModelId)) {
     const data = await chatCompletion(provider, rawModelId, payload, signal, { timeoutMs: requestTimeoutMs });

@@ -174,14 +174,19 @@ test('full access makes the selected authorized project writable without a secon
   assert.match(renderToStaticMarkup(tree), /本轮自动可写/u);
 });
 
-test('worktree manager opens for the selected project and prepares only the confirmed target action', () => {
+test('worktree actions live in a separate composer menu and prepare only the confirmed target action', () => {
   hookValues = [];
   filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
   const prepared = [];
   const componentProps = props({ onPrepareWorktreeAction: (...args) => prepared.push(args) });
   const firstTree = renderTree(componentProps);
-  const [toggle] = findElements(firstTree, (element) => element.props?.className === 'agent-project-worktree-manager-trigger');
+  const [projectContext] = findElements(firstTree, (element) => element.type === 'details' && String(element.props?.className || '').startsWith('composer-project-context'));
+  const [worktreeContext] = findElements(firstTree, (element) => element.type === 'details' && element.props?.className === 'composer-worktree-context');
+  const [toggle] = findElements(worktreeContext, (element) => element.props?.className === 'agent-project-worktree-manager-trigger');
 
+  assert.ok(projectContext);
+  assert.ok(worktreeContext);
+  assert.equal(findElements(projectContext, (element) => String(element.props?.className || '').includes('worktree')).length, 0);
   assert.ok(toggle);
   assert.equal(toggle.props['aria-expanded'], false);
   toggle.props.onClick();
@@ -190,14 +195,16 @@ test('worktree manager opens for the selected project and prepares only the conf
   assert.equal(manager.props.directory, directory);
   assert.equal(manager.props.open, true);
 
-  const [context] = findElements(openTree, (element) => element.type === 'details');
-  context.props.ref.current = { open: true };
+  const [openProjectContext] = findElements(openTree, (element) => element.type === 'details' && String(element.props?.className || '').startsWith('composer-project-context'));
+  const [openWorktreeContext] = findElements(openTree, (element) => element.type === 'details' && element.props?.className === 'composer-worktree-context');
+  openProjectContext.props.ref.current = { open: true };
+  openWorktreeContext.props.ref.current = { open: true };
   manager.props.onPrepareAction('cleanup', 'a'.repeat(24));
 
   assert.deepEqual(prepared, [['cleanup', 'a'.repeat(24)]]);
-  assert.equal(context.props.ref.current.open, false);
+  assert.equal(openProjectContext.props.ref.current.open, false);
+  assert.equal(openWorktreeContext.props.ref.current.open, false);
 });
-
 test('fixed-check permission is grouped with project controls and disabled when no project is selected', async () => {
   hookValues = [];
   filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };

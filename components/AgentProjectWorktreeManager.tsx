@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { AgentProjectWorktreeListResult } from '@/packages/contracts/project-worktree';
+import type { AgentProjectWorktreeDiffResult, AgentProjectWorktreeListResult } from '@/packages/contracts/project-worktree';
 import styles from './AgentProjectWorktreeManager.module.css';
 
 type WorktreeAction = 'inspect' | 'cleanup';
@@ -23,6 +23,10 @@ export default function AgentProjectWorktreeManager({
   const [pendingCleanup, setPendingCleanup] = useState('');
   const [truncated, setTruncated] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [selectedDiffKey, setSelectedDiffKey] = useState('');
+  const [diffResult, setDiffResult] = useState<AgentProjectWorktreeDiffResult | null>(null);
+  const [diffLoadingKey, setDiffLoadingKey] = useState('');
+  const [diffError, setDiffError] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +59,33 @@ export default function AgentProjectWorktreeManager({
     return () => controller.abort();
   }, [directory, open, refreshVersion]);
 
+  useEffect(() => {
+    if (!open || !selectedDiffKey) return;
+    const controller = new AbortController();
+    setDiffResult(null);
+    setDiffError('');
+    setDiffLoadingKey(selectedDiffKey);
+    void fetch(`/api/agent/worktrees?directory=${encodeURIComponent(directory)}&worktreeKey=${encodeURIComponent(selectedDiffKey)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    }).then(async (response) => {
+      const body = await response.json().catch(() => null) as AgentProjectWorktreeDiffResult | { message?: string; error?: string } | null;
+      if (!response.ok || !body || !('worktreeKey' in body) || body.ok !== true
+        || body.worktreeKey !== selectedDiffKey || typeof body.diff !== 'string'
+        || !Number.isInteger(body.changedCount) || body.changedCount < 0
+        || !Number.isInteger(body.untrackedCount) || body.untrackedCount < 0 || typeof body.truncated !== 'boolean') {
+        const message = body && 'message' in body ? body.message : body && 'error' in body ? body.error : undefined;
+        throw new Error(message || '隔离 worktree 差异读取失败。');
+      }
+      if (!controller.signal.aborted) setDiffResult(body);
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setDiffError(cause instanceof Error ? cause.message : '隔离 worktree 差异读取失败。');
+    }).finally(() => {
+      if (!controller.signal.aborted) setDiffLoadingKey('');
+    });
+    return () => controller.abort();
+  }, [directory, open, selectedDiffKey, refreshVersion]);
+
   if (!open) return null;
 
   return <section id="agent-project-worktree-manager" className={styles.manager} aria-label="隔离 worktree 管理" aria-busy={loading}>
@@ -78,11 +109,28 @@ export default function AgentProjectWorktreeManager({
           <small>{worktree.clean ? '干净，可安全回收' : `有 ${worktree.changedCount || '未核实'} 项未提交变更，已保留`}</small>
         </div>
         <div className={styles.actions}>
+          <button type="button" className={styles.secondary} aria-expanded={selectedDiffKey === worktree.key}
+            aria-controls={`agent-worktree-diff-${worktree.key}`}
+            onClick={() => setSelectedDiffKey((current) => current === worktree.key ? '' : worktree.key)}>
+            {selectedDiffKey === worktree.key ? '收起差异' : '查看差异'}
+          </button>
           {!worktree.clean && canRequestActions && onPrepareAction && <button type="button" className={styles.secondary}
             onClick={() => onPrepareAction('inspect', worktree.key)}>让 Agent 检查</button>}
           {worktree.clean && canRequestActions && onPrepareAction && <button type="button" className={styles.danger}
             onClick={() => setPendingCleanup(worktree.key)}>清理…</button>}
         </div>
+        {selectedDiffKey === worktree.key && <div id={`agent-worktree-diff-${worktree.key}`} className={styles.diffPanel}>
+          {diffLoadingKey === worktree.key && <p className={styles.muted} role="status">正在读取差异…</p>}
+          {diffError && diffLoadingKey !== worktree.key && <p className={styles.error} role="status">{diffError}</p>}
+          {diffResult?.worktreeKey === worktree.key && <>
+            <p className={styles.note}>{diffResult.truncated ? '至少读取到' : '共检查'} {diffResult.changedCount} 项变更。</p>
+            {diffResult.diff
+              ? <pre className={styles.diffPreview}>{diffResult.diff}</pre>
+              : <p className={styles.muted}>当前没有已跟踪文件差异。</p>}
+            {diffResult.untrackedCount > 0 && <p className={styles.note}>另有 {diffResult.untrackedCount} 个未跟踪文件；文件内容未载入预览。</p>}
+            {diffResult.truncated && <p className={styles.note}>预览结果可能已截断，完整内容仍保留在隔离区。</p>}
+          </>}
+        </div>}
         {pendingCleanup === worktree.key && <div className={styles.confirm}>
           <p>只回收这个干净的隔离目录，分支会保留。确认后会先生成输入草稿，发送后再按当前 AgentRun 权限执行。</p>
           <div className={styles.actions}>

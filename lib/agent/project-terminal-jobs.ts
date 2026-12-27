@@ -477,6 +477,7 @@ export function createProjectTerminalJobsPort(dependencies: {
   const acknowledgeSupervisorJob = dependencies.acknowledgeSupervisorJob || acknowledgeProjectTerminalSupervisorJob;
   const cancelSupervisorJob = dependencies.cancelSupervisorJob || cancelProjectTerminalSupervisorJob;
   const jobs = new Map<string, LiveProjectJob>();
+  const startingJobs = new Map<string, Promise<AgentProjectTerminalJobSnapshot>>();
   let readyPromise: Promise<void> | undefined;
 
   function ensureReady() {
@@ -743,7 +744,7 @@ export function createProjectTerminalJobsPort(dependencies: {
 
     const run = async () => {
       try {
-        const result = await input.terminal.run(
+        const execute = (receiptId: string) => input.terminal.run(
           { command: record.command, directory: record.directory },
           {
             signal: record.controller.signal,
@@ -759,7 +760,7 @@ export function createProjectTerminalJobsPort(dependencies: {
             ...(input.readOnly ? { readOnly: true } : {}),
             onOutput: (channel, text) => captureOutput(record, channel, text, publish),
             receipt: {
-              id: record.id,
+                id: receiptId,
               onStep: (step) => {
                 record.step = step;
                 if (step.state === 'running') setState(record, 'running');
@@ -769,6 +770,12 @@ export function createProjectTerminalJobsPort(dependencies: {
             },
           },
         );
+        let result = await execute(record.id);
+        if (result.sandboxProcessNotStarted === true && result.started === false
+          && result.exitCode === null && !result.timedOut && !result.cancelled
+          && result.error && !record.controller.signal.aborted) {
+          result = await execute(`${record.id}:sandbox-not-started-retry`);
+        }
         flushOutput(record, publish);
         record.result = result;
         setState(record, stateFromResult(result));
@@ -850,50 +857,87 @@ export function createProjectTerminalJobsPort(dependencies: {
       if (!input.owner || input.owner.length > 256 || !isValidAgentProjectTerminalCommand(input.command)) {
         throw new Error('终端后台任务参数无效。');
       }
+      if (input.executionKey !== undefined
+        && (input.executionKey.length === 0 || input.executionKey.length > 256 || /[\u0000-\u001f]/u.test(input.executionKey))) {
+        throw new Error('终端任务执行标识无效。');
+      }
       const authorizedRoots = input.terminal.listAuthorizedRoots();
       const selected = input.terminal.validateDirectory(input.directory, authorizedRoots);
       if (!selected.ok || selected.directory !== input.directory) throw new Error('当前项目授权已失效；任务没有启动。');
 
       const ownerHash = ownerDigest(input.owner);
-      const active = [...jobs.values()].filter((job) => job.state === 'starting' || job.state === 'running' || job.state === 'cancelling');
-      if (active.length >= MAX_ACTIVE_JOBS
-        || active.filter((job) => job.ownerHash === ownerHash).length >= MAX_ACTIVE_JOBS_PER_OWNER) {
-        throw new Error('后台终端任务数量已达上限，请先查看或停止已有任务。');
+      const id = input.executionKey
+        ? createHash('sha256').update('project-terminal-job:v1\0').update(ownerHash).update('\0').update(input.executionKey).digest('hex')
+        : randomUUID();
+      const pending = startingJobs.get(id);
+      if (pending) {
+        const job = await pending;
+        if (job.command !== input.command || job.directory !== input.directory) {
+          throw new Error('终端任务执行标识已绑定到其他命令；为避免重复执行，任务没有启动。');
+        }
+        return job;
       }
+      const existing = jobs.get(id);
+      if (existing) {
+        if (existing.ownerHash !== ownerHash || existing.command !== input.command || existing.directory !== input.directory) {
+          throw new Error('终端任务执行标识已绑定到其他命令；为避免重复执行，任务没有启动。');
+        }
+        return snapshot(existing);
+      }
+      const create = async () => {
+        const active = [...jobs.values()].filter((job) => job.state === 'starting' || job.state === 'running' || job.state === 'cancelling');
+        if (active.length >= MAX_ACTIVE_JOBS
+          || active.filter((job) => job.ownerHash === ownerHash).length >= MAX_ACTIVE_JOBS_PER_OWNER) {
+          throw new Error('后台终端任务数量已达上限，请先查看或停止已有任务。');
+        }
 
-      const createdAt = now();
-      const record: LiveProjectJob = {
-        ownerHash,
-        id: randomUUID(),
-        command: input.command,
-        directory: input.directory,
-        state: 'starting',
-        version: 0,
-        createdAt,
-        updatedAt: createdAt,
-        durable: false,
-        detached: false,
-        controller: new AbortController(),
-        stopSignal: input.stopSignal,
-        waiters: new Set(),
-        output: new ProjectTerminalOutputRing(),
-        outputStreams: {
-          stdout: { pending: '', discardUntilNewline: false },
-          stderr: { pending: '', discardUntilNewline: false },
-        },
-        persistChain: Promise.resolve(),
+        const createdAt = now();
+        const record: LiveProjectJob = {
+          ownerHash,
+          id,
+          command: input.command,
+          directory: input.directory,
+          state: 'starting',
+          version: 0,
+          createdAt,
+          updatedAt: createdAt,
+          durable: false,
+          detached: false,
+          controller: new AbortController(),
+          stopSignal: input.stopSignal,
+          waiters: new Set(),
+          output: new ProjectTerminalOutputRing(),
+          outputStreams: {
+            stdout: { pending: '', discardUntilNewline: false },
+            stderr: { pending: '', discardUntilNewline: false },
+          },
+          persistChain: Promise.resolve(),
+        };
+        const inserted = await repository.insert(storedJob(record));
+        if (!inserted.created) {
+          const concurrent = jobs.get(id);
+          if (concurrent && concurrent.ownerHash === ownerHash && concurrent.command === input.command && concurrent.directory === input.directory) {
+            return snapshot(concurrent);
+          }
+          throw new Error('后台终端任务 ID 冲突；任务没有启动。');
+        }
+        record.durable = true;
+        jobs.set(record.id, record);
+        launchTerminalRun(record, {
+          terminal: input.terminal,
+          ...(input.readOnly ? { readOnly: true } : {}),
+          ...(input.stopSignal ? { stopSignal: input.stopSignal } : {}),
+          ...(input.onStep ? { onStep: input.onStep } : {}),
+        });
+        return snapshot(record);
       };
-      const inserted = await repository.insert(storedJob(record));
-      if (!inserted.created) throw new Error('后台终端任务 ID 冲突；任务没有启动。');
-      record.durable = true;
-      jobs.set(record.id, record);
-      launchTerminalRun(record, {
-        terminal: input.terminal,
-        ...(input.readOnly ? { readOnly: true } : {}),
-        ...(input.stopSignal ? { stopSignal: input.stopSignal } : {}),
-        ...(input.onStep ? { onStep: input.onStep } : {}),
-      });
-      return snapshot(record);
+      const creation = Promise.resolve().then(create);
+      if (input.executionKey) startingJobs.set(id, creation);
+      try {
+        return await creation;
+      } finally {
+        if (startingJobs.get(id) === creation) startingJobs.delete(id);
+      }
     },
     async list(input) {
       await ensureReady();

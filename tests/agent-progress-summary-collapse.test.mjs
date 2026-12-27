@@ -309,4 +309,6 @@ test('terminal receipts show uncertain and unstarted outcomes without a fabricat
     assert.match(markup, /<code>node check.cjs<\/code>/);
     assert.doesNotMatch(markup, /退出码 0/);
   }
+  const coded = render({ commandSteps: [{ ...command, state: 'failed', started: false, exitCode: null, errorCode: 'SUPERVISOR_REJECTED' }] });
+  assert.match(coded, /<dt>错误代码<\/dt><dd><code>SUPERVISOR_REJECTED<\/code><\/dd>/u);
 });

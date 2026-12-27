@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { resolve as resolveTsModule } from './project-terminal-ts-loader.mjs';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -101,7 +101,7 @@ try {
   });
   await service.listening;
   const pidDescriptor = openSync(pidPath, 'wx', 0o600);
-  try { writeFileSync(pidDescriptor, JSON.stringify({ pid: process.pid, address, startedAt: Date.now() }), 'utf8'); }
+  try { writeFileSync(pidDescriptor, JSON.stringify({ pid: process.pid, address, startedAt: Date.now(), instanceId: randomUUID() }), 'utf8'); }
   finally { closeSync(pidDescriptor); }
   service.server.once('close', () => {
     try {

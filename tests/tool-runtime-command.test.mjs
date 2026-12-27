@@ -154,6 +154,123 @@ test('project terminal sends only redacted diagnostics and classifies only a con
   assert.doesNotMatch(timeout.message.content, /fixture-private-token/u);
 });
 
+test('project terminal retries once only when the sandbox confirms the command never started', async () => {
+  const call = { id: 'terminal-preflight', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'node --version' }) } };
+  const attempts = [];
+  let calls = 0;
+  const port = {
+    listAuthorizedRoots: () => ['C:\\authorized'],
+    validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'denied' },
+    run: async (request, options) => {
+      calls += 1;
+      attempts.push(options.receipt?.id);
+      return calls === 1
+        ? { ...request, started: false, sandboxProcessNotStarted: true, exitCode: null, stdout: '', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false, error: 'sandbox confirmed no process started' }
+        : { ...request, started: true, exitCode: 0, stdout: 'v26.0.0', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+    },
+  };
+  const result = await executeProjectTerminalCapability({
+    call, args: { command: 'node --version' }, signal: new AbortController().signal,
+    port, directory: 'C:\\authorized', receipt: { id: call.id, onStep: () => {} },
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(attempts, ['terminal-preflight', 'terminal-preflight:sandbox-not-started-retry']);
+  assert.equal(JSON.parse(result.message.content).ok, true);
+  assert.equal(JSON.parse(result.message.content).safeStartRetries, 1);
+
+  calls = 0;
+  const unknown = await executeProjectTerminalCapability({
+    call: { ...call, id: 'terminal-unknown' }, args: { command: 'node --version' }, signal: new AbortController().signal,
+    port: { ...port, run: async request => { calls += 1; return { ...request, started: false, exitCode: null, stdout: '', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false, error: 'process result unknown' }; } },
+    directory: 'C:\\authorized',
+  });
+  assert.equal(calls, 1);
+  assert.equal(JSON.parse(unknown.message.content).errorCode, 'PROJECT_TERMINAL_EXECUTION_UNCONFIRMED');
+
+  calls = 0;
+  const repeatedStartFailure = await executeProjectTerminalCapability({
+    call: { ...call, id: 'terminal-repeated-start-failure' }, args: { command: 'node --version' }, signal: new AbortController().signal,
+    port: { ...port, run: async request => {
+      calls += 1;
+      return { ...request, started: false, sandboxProcessNotStarted: true, exitCode: null, stdout: '', stderr: '', durationMs: 1,
+        timedOut: false, cancelled: false, outputTruncated: false, errorCode: 'SUPERVISOR_REJECTED', error: 'sandbox unavailable' };
+    } },
+    directory: 'C:\\authorized', receipt: { id: 'terminal-repeated-start-failure', onStep: () => {} },
+  });
+  assert.equal(calls, 2);
+  assert.equal(JSON.parse(repeatedStartFailure.message.content).errorCode, 'SUPERVISOR_REJECTED');
+  assert.equal(JSON.parse(repeatedStartFailure.message.content).safeStartRetries, 1);
+});
+
+test('ordinary project terminal commands use a durable job and return its confirmed exit result', async () => {
+  const call = { id: 'durable-terminal-call', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'node --version' }) } };
+  const terminal = {
+    listAuthorizedRoots: () => ['C:\\authorized'],
+    validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'denied' },
+    run: async () => { throw new Error('ordinary call must use the durable job runner'); },
+  };
+  let startInput;
+  let waited = false;
+  const jobs = {
+    async start(input) {
+      startInput = input;
+      return { id: 'durable-job-1', command: input.command, directory: input.directory, state: 'starting', version: 1,
+        createdAt: 1, updatedAt: 1, durable: true };
+    },
+    async wait(input) {
+      waited = true;
+      assert.equal(input.jobId, 'durable-job-1');
+      return { id: 'durable-job-1', command: 'node --version', directory: 'C:\\authorized', state: 'succeeded', version: 2,
+        createdAt: 1, updatedAt: 2, durable: true,
+        result: { command: 'node --version', directory: 'C:\\authorized', exitCode: 0, stdout: 'v26.0.0', stderr: '', durationMs: 2,
+          timedOut: false, cancelled: false, outputTruncated: false } };
+    },
+  };
+  const result = await executeProjectTerminalCapability({
+    call,
+    args: { command: 'node --version' },
+    signal: new AbortController().signal,
+    port: terminal,
+    directory: 'C:\\authorized',
+    owner: 'run-durable',
+    jobs,
+  });
+  const payload = JSON.parse(result.message.content);
+  assert.equal(startInput.executionKey, call.id);
+  assert.equal(waited, true);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.jobId, 'durable-job-1');
+  assert.equal(payload.durable, true);
+  assert.equal(payload.exitCode, 0);
+});
+
+test('terminal job status errors preserve the durable job id and never claim the command did not start', async () => {
+  const call = { id: 'durable-terminal-status-call', function: { name: 'project_terminal', arguments: JSON.stringify({ command: 'node --version' }) } };
+  const terminal = {
+    listAuthorizedRoots: () => ['C:\\authorized'],
+    validateDirectory: (directory, roots) => roots.includes(directory) ? { ok: true, directory } : { ok: false, reason: 'denied' },
+  };
+  const jobs = {
+    async start(input) { return { id: 'durable-job-2', command: input.command, directory: input.directory, state: 'running', version: 1,
+      createdAt: 1, updatedAt: 1, durable: true }; },
+    async wait() { throw new Error('temporary status outage'); },
+  };
+  const result = await executeProjectTerminalCapability({
+    call,
+    args: { command: 'node --version' },
+    signal: new AbortController().signal,
+    port: terminal,
+    directory: 'C:\\authorized',
+    owner: 'run-durable',
+    jobs,
+  });
+  const payload = JSON.parse(result.message.content);
+  assert.equal(payload.errorCode, 'PROJECT_JOB_STATUS_UNAVAILABLE');
+  assert.equal(payload.jobId, 'durable-job-2');
+  assert.equal(payload.background, true);
+  assert.doesNotMatch(payload.error, /命令没有启动/u);
+});
+
 test('Tool Runtime adapter routes background project terminals into durable jobs', async () => {
   const { createToolExecutionAdapter } = load('./packages/tool-runtime/adapter');
   const directory = 'C:\\authorized';
@@ -203,5 +320,6 @@ test('Tool Runtime adapter routes background project terminals into durable jobs
   assert.equal(foreground, false);
   assert.equal(started?.owner, 'run-background-test');
   assert.equal(started?.command, 'node --version');
+  assert.equal(started?.executionKey, 'background-call');
   assert.equal(JSON.parse(output.results[0].content).background, true);
 });

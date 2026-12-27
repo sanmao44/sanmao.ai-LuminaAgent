@@ -5,6 +5,7 @@ import type { AgentCommandStep } from '@/packages/contracts/local-command';
 import type { AgentProjectTerminalPort, AgentProjectTerminalResult } from '@/packages/contracts/project-terminal';
 import type {
   AgentProjectWorktreeAction,
+  AgentProjectWorktreeDiffResult,
   AgentProjectWorktreeListResult,
   AgentProjectWorktreeManagementPort,
   AgentProjectWorktreePort,
@@ -158,6 +159,10 @@ function managementFailure(errorCode: string, message: string): AgentProjectWork
   return { ok: false, worktrees: [], truncated: false, errorCode, message };
 }
 
+function managementDiffFailure(worktreeKey: string, errorCode: string, message: string): AgentProjectWorktreeDiffResult {
+  return { ok: false, worktreeKey, changedCount: 0, untrackedCount: 0, diff: '', truncated: false, errorCode, message };
+}
+
 export function createProjectWorktreeManagementPort(input: {
   terminal: AgentProjectTerminalPort;
   platform?: NodeJS.Platform;
@@ -247,6 +252,73 @@ export function createProjectWorktreeManagementPort(input: {
         });
       }
       return { ok: true, worktrees: worktrees.slice(0, limit), truncated: candidates.length > limit || (!exhausted && scanned >= scanLimit) };
+    },
+
+    async readDiff(request): Promise<AgentProjectWorktreeDiffResult> {
+      const key = request.worktreeKey.trim().toLowerCase();
+      if (!/^[a-f\d]{24}$/u.test(key)) {
+        return managementDiffFailure('', 'INVALID_WORKTREE_KEY', 'worktree 标识无效；没有读取项目差异。');
+      }
+      const selected = input.terminal.validateDirectory(request.directory, input.terminal.listAuthorizedRoots());
+      if (!selected.ok || selected.directory !== request.directory) {
+        return managementDiffFailure(key, 'PROJECT_PATH_REJECTED', '当前项目目录没有有效授权；项目差异未读取。');
+      }
+      const directory = selected.directory;
+      const run = (command: string) => input.terminal.run({ command, directory }, { signal: request.signal });
+      const gitRoot = await run('git rev-parse --show-toplevel');
+      if (!runSucceeded(gitRoot) || normalizedPath(gitRoot.stdout.trim(), platform) !== normalizedPath(directory, platform)) {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_ROOT_MISMATCH', '选中的项目目录不是可核验的 Git 根目录；项目差异未读取。');
+      }
+      if (!ensureGitMetadataDirectory(directory)) {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_GIT_LAYOUT_UNSUPPORTED', '当前 Git 元数据不是受支持的主工作树目录；项目差异未读取。');
+      }
+
+      const worktreePath = path.join(WORKTREE_RELATIVE_ROOT, 'run-' + key);
+      const absoluteWorktree = path.resolve(directory, worktreePath);
+      const worktreeRoot = path.resolve(directory, WORKTREE_RELATIVE_ROOT);
+      if (!existingWorktreePathIsSafe(directory, worktreePath)) {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录包含符号链接或越出项目根目录；项目差异未读取。');
+      }
+      try {
+        const rootMetadata = lstatSync(worktreeRoot);
+        const worktreeMetadata = lstatSync(absoluteWorktree);
+        const canonicalRoot = realpathSync.native(worktreeRoot);
+        const canonicalWorktree = realpathSync.native(absoluteWorktree);
+        if (!rootMetadata.isDirectory() || rootMetadata.isSymbolicLink()
+          || !worktreeMetadata.isDirectory() || worktreeMetadata.isSymbolicLink()
+          || !pathInside(directory, canonicalRoot) || !pathInside(canonicalRoot, canonicalWorktree)) {
+          return managementDiffFailure(key, 'PROJECT_WORKTREE_PATH_UNSAFE', '隔离目录无法安全核验；项目差异未读取。');
+        }
+      } catch {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_NOT_FOUND', '没有找到这个可核验的 Agent worktree。');
+      }
+
+      const quotedWorktree = quoteShell(worktreePath, platform);
+      const gitAtWorktree = (command: string) => 'git -C ' + quotedWorktree + ' ' + command;
+      const root = await run(gitAtWorktree('rev-parse --show-toplevel'));
+      const branch = await run(gitAtWorktree('branch --show-current'));
+      if (!runSucceeded(root) || !runSucceeded(branch)
+        || normalizedPath(root.stdout.trim(), platform) !== normalizedPath(absoluteWorktree, platform)
+        || branch.stdout.trim() !== 'sanmao/agent-run-' + key) {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_OWNER_MISMATCH', '隔离目录归属无法确认；项目差异未读取。');
+      }
+
+      const status = await run(gitAtWorktree('status --porcelain=v1 --untracked-files=all --ignored=matching'));
+      const diff = await run(gitAtWorktree('diff --no-ext-diff --no-color --no-renames --no-textconv --unified=3 HEAD'));
+      const untracked = await run(gitAtWorktree('ls-files --others --exclude-standard -z'));
+      if (!runSucceeded(status) || !runSucceeded(diff) || !runSucceeded(untracked)) {
+        return managementDiffFailure(key, 'PROJECT_WORKTREE_GIT_FAILED', '读取隔离 worktree 差异失败；没有修改项目文件。');
+      }
+      const changedCount = status.stdout.split(/\r?\n/u).filter(Boolean).length;
+      const untrackedCount = untracked.stdout.split('\0').filter(Boolean).length;
+      return {
+        ok: true,
+        worktreeKey: key,
+        changedCount: status.outputTruncated ? Math.max(1, changedCount) : changedCount,
+        untrackedCount,
+        diff: shortened(diff.stdout, 24_000),
+        truncated: status.outputTruncated || diff.outputTruncated || untracked.outputTruncated || diff.stdout.length > 24_000,
+      };
     },
   };
 }

@@ -202,6 +202,10 @@ test('supports Agnes Chat Completions, Responses and Messages protocols', async 
   const chat = await providers.chatCompletion(agnesProvider({ textProtocol: 'chat-completions' }), 'agnes-2.5-flash', { messages });
   const responses = await providers.chatCompletion(agnesProvider({ textProtocol: 'responses' }), 'agnes-2.5-flash', { messages });
   const anthropic = await providers.chatCompletion(agnesProvider({ textProtocol: 'messages' }), 'agnes-2.5-flash', { messages });
+  const functionTools = [{ type: 'function', function: { name: 'project_terminal', description: 'Run a project command', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } }];
+  await providers.chatCompletion(agnesProvider({ textProtocol: 'chat-completions' }), 'agnes-2.5-flash', { messages, tools: functionTools, tool_choice: 'required' });
+  await providers.chatCompletion(agnesProvider({ textProtocol: 'responses' }), 'agnes-2.5-flash', { messages, tools: functionTools, tool_choice: 'required' });
+  await providers.chatCompletion(agnesProvider({ textProtocol: 'messages' }), 'agnes-2.5-flash', { messages, tools: functionTools, tool_choice: 'required' });
 
   assert.equal(requests[0].url, 'https://apihub.agnes-ai.com/v1/chat/completions');
   assert.equal(requests[0].body.max_tokens, 65536);
@@ -219,6 +223,9 @@ test('supports Agnes Chat Completions, Responses and Messages protocols', async 
   assert.equal(requests[2].init.headers['x-api-key'], 'server-only-key');
   assert.equal(requests[2].init.headers['anthropic-version'], '2023-06-01');
   assert.equal(requests[2].init.headers.Authorization, undefined);
+  assert.equal(requests[3].body.tool_choice, 'required');
+  assert.equal(requests[4].body.tool_choice, 'required');
+  assert.deepEqual(requests[5].body.tool_choice, { type: 'any' });
 });
 
 test('uses inline image data for Agnes when the public media relay is unavailable', async () => {

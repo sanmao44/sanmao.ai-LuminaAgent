@@ -68,14 +68,19 @@ function ensureToken(tokenPath: string) {
   return token;
 }
 
-function pidMarker(pidPath: string): { pid: number } | null {
+function pidMarker(pidPath: string): { pid: number; instanceId?: string } | null {
   try {
     const metadata = lstatSync(pidPath);
     if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 1_024) return null;
     const parsed: unknown = JSON.parse(readFileSync(pidPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const pid = (parsed as { pid?: unknown }).pid;
-    return Number.isSafeInteger(pid) && (pid as number) > 0 ? { pid: pid as number } : null;
+    const marker = parsed as { pid?: unknown; instanceId?: unknown };
+    if (!Number.isSafeInteger(marker.pid) || (marker.pid as number) <= 0) return null;
+    return {
+      pid: marker.pid as number,
+      ...(typeof marker.instanceId === 'string' && /^[a-f0-9-]{36}$/u.test(marker.instanceId)
+        ? { instanceId: marker.instanceId } : {}),
+    };
   } catch { return null; }
 }
 
@@ -126,7 +131,10 @@ function exchange(address: string, request: AgentProjectTerminalSupervisorRpcReq
       else if (response) resolve(response);
       else reject(new Error('终端进程服务没有返回有效结果。'));
     };
-    const timer = setTimeout(() => finish(new Error('终端进程服务响应超时。')), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(Object.assign(new Error('终端进程服务响应超时。'), { code: 'TERMINAL_RPC_TIMEOUT' })), REQUEST_TIMEOUT_MS);
+    socket.once('close', () => {
+      if (!settled) finish(Object.assign(new Error('终端进程服务在返回回执前关闭了连接。'), { code: 'TERMINAL_RPC_CLOSED' }));
+    });
     socket.once('connect', () => socket.write(`${JSON.stringify(request)}\n`));
     socket.on('data', (chunk) => {
       body += chunk.toString('utf8');
@@ -217,9 +225,76 @@ async function rpc(
 
 function requireJob(response: AgentProjectTerminalSupervisorRpcResponse | null) {
   if (!response) return null;
-  if (!response.ok) throw new Error(response.error);
-  if (!response.job) throw new Error('终端监督进程没有返回任务状态。');
+  if (!response.ok) {
+    const failure = new Error(response.error) as Error & { code: string };
+    failure.name = 'ProjectTerminalSupervisorResponseError';
+    failure.code = response.errorCode;
+    throw failure;
+  }
+  if (!response.job) {
+    const failure = new Error('终端监督进程没有返回任务状态。') as Error & { code: string };
+    failure.name = 'ProjectTerminalSupervisorResponseError';
+    failure.code = 'INVALID_RESPONSE';
+    throw failure;
+  }
   return response.job;
+}
+
+function sameSupervisorInstance(paths: SupervisorPaths, expected: ReturnType<typeof pidMarker>) {
+  if (!expected?.instanceId || !isProcessAlive(expected.pid)) return false;
+  const current = pidMarker(paths.pidPath);
+  return current?.pid === expected.pid && current.instanceId === expected.instanceId && isProcessAlive(current.pid);
+}
+
+async function startSupervisorJob(input: {
+  id: string;
+  request: AgentProjectTerminalSupervisorJobRequest;
+  retainUntilAck: boolean;
+}, service: { paths: SupervisorPaths; token: string }) {
+  const marker = pidMarker(service.paths.pidPath);
+  const startRequest = {
+    action: 'start',
+    id: input.id,
+    request: input.request,
+    retainUntilAck: input.retainUntilAck,
+  } as const;
+  const send = (request: SupervisorRpcInput) => exchange(service.paths.address, {
+    ...request,
+    version: 1,
+    token: service.token,
+  } as AgentProjectTerminalSupervisorRpcRequest);
+  const snapshot = async () => {
+    try { return await send({ action: 'snapshot', id: input.id, outputOffset: 0 }); } catch { return null; }
+  };
+  const jobFromSnapshot = (response: AgentProjectTerminalSupervisorRpcResponse | null) => {
+    if (!response) return null;
+    if (response.ok) return response.job || null;
+    if (response.errorCode === 'JOB_NOT_FOUND') return null;
+    return requireJob(response);
+  };
+
+  let response: AgentProjectTerminalSupervisorRpcResponse;
+  try {
+    response = await send(startRequest);
+  } catch (startError) {
+    if (!sameSupervisorInstance(service.paths, marker)) throw startError;
+    const existing = jobFromSnapshot(await snapshot());
+    if (existing) return existing;
+    if (!sameSupervisorInstance(service.paths, marker)) throw startError;
+    try {
+      // The supervisor de-duplicates start requests by ID and request fingerprint.
+      // Reusing the same ID recovers a lost acknowledgement without replaying the command.
+      response = await send(startRequest);
+    } catch (retryError) {
+      if (!sameSupervisorInstance(service.paths, marker)) throw retryError;
+      const recovered = jobFromSnapshot(await snapshot());
+      if (recovered) return recovered;
+      throw retryError;
+    }
+  }
+  const job = requireJob(response);
+  if (!job) throw new Error('终端监督进程没有返回任务状态。');
+  return job;
 }
 
 export async function readProjectTerminalSupervisorSnapshot(input: {
@@ -283,9 +358,9 @@ export async function spawnProjectTerminalSupervisorProcess(input: {
   root?: string;
 }): Promise<ProjectTerminalSupervisorProcess> {
   if (!PROCESS_ID_PATTERN.test(input.id)) throw new Error('终端监督进程任务 ID 无效。');
-  const response = await rpc({ action: 'start', id: input.id, request: input.request, retainUntilAck: input.retainUntilAck }, input);
-  const initial = requireJob(response);
-  if (!initial) throw new Error('终端监督进程不可用。');
+  const service = await endpoint({ ...input, allowStart: true });
+  if (!service) throw new Error('终端监督进程不可用。');
+  const initial = await startSupervisorJob(input, service);
   return new RemoteSupervisorProcess({ ...input, initial });
 }
 

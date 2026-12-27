@@ -98,6 +98,10 @@ export type AgentProjectTerminalRequest = { command: string; directory: string }
 export type AgentProjectTerminalResult = {
   command: string;
   directory: string;
+  /** True only after the OS sandbox acknowledged a process. */
+  started?: boolean;
+  /** Set only when the adapter can prove this attempt did not start a child process. */
+  sandboxProcessNotStarted?: true;
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -105,6 +109,7 @@ export type AgentProjectTerminalResult = {
   timedOut: boolean;
   cancelled: boolean;
   outputTruncated: boolean;
+  errorCode?: string;
   error?: string;
 };
 
@@ -155,6 +160,8 @@ export interface AgentProjectTerminalJobsPort {
     command: string;
     directory: string;
     terminal: AgentProjectTerminalPort;
+    /** Stable per-tool-call key; a retried AgentRun returns the existing job instead of rerunning it. */
+    executionKey?: string;
     readOnly?: boolean;
     stopSignal?: AbortSignal;
     onStep?: AgentCommandStepListener;

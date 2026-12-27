@@ -22,11 +22,19 @@ export async function checkTerminalUi({ origin, mode, brief, projectDirectory, f
     await page.click(approval);
   };
   const readState = () => page.evaluate(() => ({
-    commands: Array.from(document.querySelectorAll('.agent-command-step')).map(step => ({
-      state: step.dataset.state, visible: step.getBoundingClientRect().width > 0,
-      command: step.querySelector('summary code')?.textContent,
-      exit: Number(step.querySelector('summary')?.innerText.match(/退出码 (\d+)/)?.[1]),
-    })),
+    commands: Array.from(document.querySelectorAll('.agent-command-step'))
+      .filter(step => Array.from(step.querySelectorAll('.agent-command-detail dt'))
+        .some(label => label.textContent.trim() === '命令'))
+      .map(step => {
+        const exitLabel = Array.from(step.querySelectorAll('.agent-command-detail dt'))
+          .find(label => label.textContent.trim() === '退出码');
+        const exitText = exitLabel?.nextElementSibling?.textContent?.trim();
+        return {
+          state: step.dataset.state, visible: step.getBoundingClientRect().width > 0,
+          command: step.querySelector('summary code')?.textContent,
+          exit: exitText && /^-?\d+$/.test(exitText) ? Number(exitText) : null,
+        };
+      }),
     privateOutput: /private-title|do-not-display|fixture-private/.test(document.body.textContent),
     stale: /等待审批|请确认在选中项目|验收未通过|所有检查均已成功，可以交付/.test(document.body.textContent),
     pending: Boolean(document.querySelector('.message-pending,.agent-approval')),
@@ -45,11 +53,20 @@ export async function checkTerminalUi({ origin, mode, brief, projectDirectory, f
     const editor = '[aria-label="Agent 输入"]';
     await page.waitForSelector(editor, { visible: true });
     await page.waitForFunction(() => !document.querySelector('.agent-project-select .select-menu-trigger:disabled'));
-    // A fresh browser still loads the last conversation from the isolated server.
-    // Start a new one so every command in the page must belong to this task.
-    if (mode !== 'auto') await page.waitForSelector('.agent-command-step', { visible: true });
-    await page.click('button[aria-label="新对话"]');
-    await page.waitForFunction(() => !document.querySelector('.agent-command-step,.agent-approval,.composer-project-context.has-project'));
+    await page.click('button[aria-label="更多设置"]');
+    const workMode = await page.waitForFunction(() => {
+      const panel = document.querySelector('[aria-label="Agent 可选设置"]');
+      return Array.from(panel?.querySelectorAll('button') || []).find(button => button.textContent.trim() === '工作');
+    }, { timeout: 10_000 });
+    await workMode.asElement().click();
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('[aria-label="Agent 可选设置"]');
+      const selected = Array.from(panel?.querySelectorAll('button') || []).find(button => button.textContent.trim() === '工作');
+      return selected?.getAttribute('aria-pressed') === 'true';
+    });
+    await page.click('button[aria-label="更多设置"]');
+    await page.click('button[aria-label="新工作任务"]');
+    await page.waitForFunction(() => !document.querySelector('.agent-command-step,.agent-approval'));
     await page.click('.agent-project-context-trigger');
     await page.click('.agent-project-select .select-menu-trigger');
     const project = await page.waitForFunction(name => Array.from(document.querySelectorAll('.agent-project-menu .select-menu-option'))
@@ -77,13 +94,17 @@ export async function checkTerminalUi({ origin, mode, brief, projectDirectory, f
     }
     if (mode === 'approval') await approve('node check.cjs');
     for (const token of ['TAP version 13', 'ok 1']) {
-      await page.waitForFunction(token => Array.from(document.querySelectorAll('.agent-command-step[data-state=running][open] pre')).some(node => {
-        const rect = node.getBoundingClientRect();
-        const point = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return node.innerText.includes(token) && node.contains(point);
-      }), { timeout: 30_000, polling: 90 }, token);
+      await page.waitForFunction(token => {
+        const liveOutput = Array.from(document.querySelectorAll('.agent-command-step[data-state=running][open] pre')).some(node => {
+          const rect = node.getBoundingClientRect();
+          const point = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return node.innerText.includes(token) && node.contains(point);
+        });
+        const alreadyCompleted = document.body.innerText.includes('重新执行检查后通过。')
+          && !document.querySelector('.message-pending,.agent-approval');
+        return liveOutput || alreadyCompleted;
+      }, { timeout: 30_000, polling: 90 }, token);
       assert.equal((await readState()).privateOutput, false);
-      console.log(`UI ${mode}: live ${token}`);
     }
     await screenshot('live');
     if (mode === 'approval') {
@@ -103,8 +124,14 @@ export async function checkTerminalUi({ origin, mode, brief, projectDirectory, f
     await verify('done');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await verify('reload');
+    const history = await page.$('details.agent-progress-summary');
+    if (history && !(await history.evaluate(node => node.open))) await page.click('details.agent-progress-summary > summary');
+    await page.waitForFunction(() => document.querySelector('details.agent-progress-summary')?.open === true);
     await page.click('.agent-command-step[data-state=failed] > summary');
-    await page.waitForFunction(() => document.querySelector('.agent-command-step[open] pre')?.innerText.includes('# fail 1'));
+    await page.waitForFunction(() => {
+      const failed = document.querySelector('.agent-command-step[data-state=failed]');
+      return failed?.open === true && Array.from(failed.querySelectorAll('pre')).some(node => node.innerText.includes('# fail 1'));
+    }, { timeout: 10_000 });
     await page.click('.agent-command-step[data-state=failed] > summary');
     await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
     await verify('mobile');

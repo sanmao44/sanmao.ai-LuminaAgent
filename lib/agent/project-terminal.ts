@@ -1064,9 +1064,11 @@ export function createProjectTerminalPort(dependencies: TerminalDependencies = {
               : undefined);
       if (runOptions.receipt) report({ ...step, error });
       return {
-        command, directory: checked.directory, exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
+        command, directory: checked.directory, started: step.started, sandboxProcessNotStarted: step.sandboxProcessNotStarted,
+        exitCode: step.exitCode, stdout: step.stdout, stderr: step.stderr,
         durationMs: step.durationMs, timedOut: step.state === 'timed_out', cancelled: step.state === 'cancelled',
         outputTruncated: step.outputTruncated, ...(error ? { error } : {}),
+        ...(step.errorCode ? { errorCode: step.errorCode } : {}),
       };
     },
   };

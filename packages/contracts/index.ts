@@ -1,4 +1,5 @@
 export * from './agent';
+export * from './agent-schedule';
 export * from './storage';
 export * from './task';
 export * from './observability';

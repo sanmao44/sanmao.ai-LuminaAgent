@@ -384,6 +384,15 @@ function harness(options = {}) {
     },
     '@/lib/providers': {
       is65535ClaudeModelProvider: () => false,
+      isUnsupportedRequiredToolChoice: (error) => {
+        const status = Number(error?.providerStatus || error?.status || 0);
+        return error?.providerFailureKind === 'http'
+          && error.providerResponse === true
+          && (status === 400 || status === 422)
+          && /tool[_ -]?choice/i.test(String(error.message || ''))
+          && /required|\bany\b/i.test(String(error.message || ''))
+          && /unsupported|not supported|not support|invalid|unrecognized|unknown|only accepts?|must be|must equal|not allowed|does not allow|can only/i.test(String(error.message || ''));
+      },
       chatCompletion: async (_provider, _model, payload, signal) => {
         calls.push(payload);
         modelCalls.push({ model: _model, payload });
@@ -2324,9 +2333,51 @@ test('MCP 只读传输故障恢复后即使达到调用上限也能交付', asyn
   assert.equal(attempts, 2);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
   assert.deepEqual(agent.mcpCalls.map((call) => call.args), [{ query: 'status' }, { query: 'status' }]);
-  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'required' && call.payload.tools?.length === 1);
   assert.ok(recoveryCall, 'recovery model call must expose only the failed tool');
   assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
+  assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
+});
+
+test('required tool-choice rejection falls back once and still executes the authorized MCP tool', async () => {
+  const server = recoveryMcpServer();
+  const tool = recoveryMcpTool(server, 'read_status');
+  let initialTextReturned = false;
+  let explicitRequiredRejection = false;
+  let toolExecutions = 0;
+  const agent = harness({
+    mcpServers: [server],
+    mcpTools: [tool],
+    callMcpTool: async () => {
+      toolExecutions += 1;
+      return { isError: false, text: 'status: ready' };
+    },
+    reply: (payload, count) => {
+      if (payload.tool_choice === 'required' && !explicitRequiredRejection) {
+        explicitRequiredRejection = true;
+        throw Object.assign(new Error("Invalid value for tool_choice: 'required' is not supported."), {
+          providerFailureKind: 'http', providerResponse: true, providerStatus: 400, status: 400,
+        });
+      }
+      if (payload.messages.some((message) => message.role === 'tool' && message.content.includes('status: ready'))) {
+        return { content: '已核验：状态为 ready。' };
+      }
+      if (!initialTextReturned && payload.tools?.some((candidate) => candidate.function.name === tool.name)) {
+        initialTextReturned = true;
+        return { content: '我会查询当前状态。' };
+      }
+      return { content: null, tool_calls: [recoveryMcpCall(tool, `required-retry-${count}`, { query: 'status' })] };
+    },
+  });
+
+  const data = await agent.post([{ role: 'user', content: '请查询 GitHub 仓库当前状态，并说明结果。' }]);
+  assert.equal(data.message, '已核验：状态为 ready。');
+  assert.equal(explicitRequiredRejection, true);
+  assert.equal(toolExecutions, 1);
+  const recoveryCalls = agent.modelCalls.filter((call) => call.payload.tools?.length === 1
+    && call.payload.tools[0].function.name === tool.name);
+  assert.ok(recoveryCalls.some((call) => call.payload.tool_choice === 'required'));
+  assert.ok(recoveryCalls.some((call) => call.payload.tool_choice === 'auto'));
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
 });
 
@@ -2351,7 +2402,8 @@ test('MCP 只读传输故障第二次仍失败时停止，不再继续试探', a
   assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
   assert.equal(attempts, 2);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_status']);
-  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 0);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'required').length, 2);
   assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
@@ -2376,8 +2428,9 @@ test('MCP 初始参数非法时只允许同一只读工具修参一次', async (
   assert.equal(data.message, '已核验：参数修正后状态为 ready。');
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status']);
   assert.deepEqual(agent.mcpCalls[0].args, { query: 'status' });
-  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 3);
-  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'auto' && call.payload.tools?.length === 1);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'required').length, 2);
+  const recoveryCall = agent.modelCalls.find((call) => call.payload.tool_choice === 'required' && call.payload.tools?.length === 1);
   assert.ok(recoveryCall);
   assert.equal(recoveryCall.payload.tools[0].function.name, tool.name);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'success');
@@ -2425,7 +2478,8 @@ test('MCP 写工具和策略拦截都不会因失败进入自动重放', async (
     assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成|已停止/);
     assert.equal(attempts, blocked ? 0 : 1);
     assert.equal(agent.mcpCalls.length, blocked ? 0 : 1);
-    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 1);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 0);
+    assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'required').length, 1);
     assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
     assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
   }
@@ -2486,7 +2540,7 @@ test('MCP transport recovery binds the failed call, including arguments and a ne
           recoveryMcpCall(tool, 'first-read', priorArgs),
           recoveryMcpCall(tool, 'failed-read', failedArgs),
         );
-        if (count === 2 && payload.tool_choice === 'auto') return deliveryReply(recoveryMcpCall(tool, retryId, retryArgs));
+        if (count === 2 && payload.tool_choice === 'required') return deliveryReply(recoveryMcpCall(tool, retryId, retryArgs));
         if (payload.messages.some((message) => message.tool_call_id === retryId && message.content.includes('verified unread'))) {
           return { content: '仓库状态已核验。' };
         }
@@ -2580,7 +2634,8 @@ test('MCP 首轮多个失败不会被误判为单工具成功', async () => {
   assert.match(data.message, /任务尚未全部完成|任务未完成|尚未完成/);
   assert.equal(attempts, 2);
   assert.deepEqual(agent.mcpCalls.map((call) => call.toolName), ['read_status', 'read_profile']);
-  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 2);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'auto').length, 0);
+  assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'required').length, 2);
   assert.equal(agent.modelCalls.filter((call) => call.payload.tool_choice === 'none').length, 1);
   assert.equal(agent.generationLogFinishes.at(-1).status, 'error');
 });
@@ -8769,6 +8824,7 @@ test('ordinary chat in a selected project does not receive the project terminal 
     await agent.post([{ role: 'user', content: '请比较 Rust 和 Go 的并发模型，各给出一个简短示例。' }], { projectDirectory: root });
     assert.ok(agent.modelCalls.length);
     assert.ok(agent.modelCalls.every(({ payload }) => !(payload.tools || []).some((tool) => tool.function.name === 'project_terminal')));
+    assert.ok(agent.modelCalls.every(({ payload }) => payload.tool_choice !== 'required'), 'ordinary chat must not be forced into tool execution');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -10469,6 +10525,7 @@ test('automatic mode executes a natural bug-fix request inside the sole authoriz
   const result = await agent.post([{ role: 'user', content: '修一下这个 bug，并跑测试。' }], { interactionMode: 'auto' });
 
   assert.equal(result.message, '已在授权项目中修复 bug，并根据真实测试退出码确认通过。');
+  assert.equal(agent.modelCalls[0]?.payload.tool_choice, 'required', 'an explicit code repair must enter the tool runtime on its first model call');
   assert.equal(readFileSync(target, 'utf8'), 'export const value = 2;\n');
   assert.deepEqual(commands, [PROJECT_OBSERVATION_COMMAND, 'npm test']);
 });

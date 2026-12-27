@@ -37,9 +37,9 @@ test('both editors keep their title badge and mark the main action as primary', 
   assert.equal(primaryActions(persona), 1, 'persona dialog marks save as primary');
 });
 
-test('trigger tooltips stay opaque instead of fading through the button behind them', () => {
-  for (const css of [moduleCss, skillCss]) {
-    assert.match(css, /\.trigger::after \{[\s\S]*?transition: visibility \.15s ease;/);
-    assert.doesNotMatch(css, /\.trigger::after \{[\s\S]*?transition: opacity/);
-  }
+test("agent memory tooltip stays opaque and the skill launcher avoids a clipped pseudo-element", () => {
+  assert.match(moduleCss, /\.trigger::after \{[\s\S]*?transition: visibility \.15s ease;/);
+  assert.doesNotMatch(moduleCss, /\.trigger::after \{[\s\S]*?transition: opacity/);
+  assert.doesNotMatch(skillCss, /\.trigger::after\s*\{/);
+  assert.doesNotMatch(skillCss, /data-tooltip:/);
 });

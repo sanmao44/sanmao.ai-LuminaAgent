@@ -102,6 +102,68 @@ test('background terminal jobs can be awaited and are isolated by AgentRun owner
   assert.equal(completed?.result?.exitCode, 0);
 });
 
+test('a repeated AgentRun tool call resumes the same durable command job without rerunning it', async () => {
+  const records = new Map();
+  const repository = memoryRepository(records);
+  const jobs = createProjectTerminalJobsPort({ repository });
+  let commandRuns = 0;
+  const terminal = fakeTerminal(() => {
+    commandRuns += 1;
+    return new Promise(() => {});
+  });
+  const input = { owner: 'run-idempotent', command: 'npm test', directory, terminal, executionKey: 'tool-call-1' };
+
+  const [started, replayed] = await Promise.all([jobs.start(input), jobs.start(input)]);
+  assert.equal(replayed.id, started.id);
+  assert.equal(commandRuns, 1);
+
+  const restored = createProjectTerminalJobsPort({ repository: memoryRepository(records) });
+  const afterRestart = await restored.start(input);
+  assert.equal(afterRestart.id, started.id);
+  assert.equal(afterRestart.state, 'unknown');
+  assert.equal(commandRuns, 1);
+});
+
+test('durable terminal jobs retry once only when the sandbox proves no process started', async () => {
+  const jobs = createProjectTerminalJobsPort({ repository: memoryRepository() });
+  const attempts = [];
+  const terminal = fakeTerminal(async (_request, options) => {
+    attempts.push(options.receipt.id);
+    if (attempts.length === 1) return terminalResult({
+      started: false,
+      sandboxProcessNotStarted: true,
+      exitCode: null,
+      error: 'sandbox confirmed no process started',
+    });
+    return terminalResult({ started: true, stdout: 'PASS' });
+  });
+  const started = await jobs.start({ owner: 'run-retry', command: 'npm test', directory, terminal });
+  let completed = started;
+  for (let attempt = 0; attempt < 20 && completed.state !== 'succeeded'; attempt += 1) {
+    completed = await jobs.wait({ owner: 'run-retry', jobId: started.id, directory, afterVersion: completed.version, timeoutMs: 250 }) || completed;
+  }
+  assert.equal(completed.state, 'succeeded');
+  assert.equal(completed.result?.stdout, 'PASS');
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[0], attempts[1]);
+});
+
+test('durable terminal jobs do not replay a command when its start state is unknown', async () => {
+  const jobs = createProjectTerminalJobsPort({ repository: memoryRepository() });
+  let commandRuns = 0;
+  const terminal = fakeTerminal(async () => {
+    commandRuns += 1;
+    return terminalResult({ started: false, exitCode: null, error: 'sandbox start state unknown' });
+  });
+  const started = await jobs.start({ owner: 'run-unknown', command: 'npm test', directory, terminal, executionKey: 'call-unknown' });
+  let completed = started;
+  for (let attempt = 0; attempt < 20 && completed.state !== 'unknown'; attempt += 1) {
+    completed = await jobs.wait({ owner: 'run-unknown', jobId: started.id, directory, afterVersion: completed.version, timeoutMs: 250 }) || completed;
+  }
+  assert.equal(completed.state, 'unknown');
+  assert.equal(commandRuns, 1);
+});
+
 test('cancel reports success only after the sandbox confirms the process stopped', async () => {
   const jobs = createProjectTerminalJobsPort({ repository: memoryRepository() });
   const terminal = fakeTerminal((_input, options) => new Promise((resolve) => {

@@ -1,6 +1,4 @@
 .trigger { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 34px; height: 34px; padding: 0; color: var(--text-2); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
-.trigger::after { content: attr(data-tooltip); position: absolute; left: calc(100% + 8px); top: 50%; z-index: 2; transform: translateY(-50%); padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity .15s ease, visibility .15s ease; }
-.trigger:hover::after, .trigger:focus-visible::after { visibility: visible; opacity: 1; }
 .trigger:hover, .trigger:focus-visible { color: var(--accent-text); border-color: var(--accent); }
 .trigger:disabled { opacity: .5; cursor: not-allowed; }
 .dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(1240px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 20px; background: var(--panel); color: var(--text); box-shadow: 0 26px 80px #00000028; }

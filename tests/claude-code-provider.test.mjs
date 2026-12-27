@@ -110,7 +110,7 @@ test('Claude Code tool_use is handed to SANMAO before any SDK tool handler runs'
         type: 'function',
         function: { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
       }],
-      tool_choice: 'auto',
+      tool_choice: 'required',
     });
 
     assert.equal(response.model, 'claude-sonnet-5-5');
@@ -142,6 +142,7 @@ test('Claude Code tool_use is handed to SANMAO before any SDK tool handler runs'
     assert.deepEqual(capturedOptions.settingSources, []);
     assert.deepEqual(capturedOptions.allowedTools, ['mcp__sanmao__tool_0']);
     assert.equal(capturedOptions.permissionMode, 'dontAsk');
+    assert.match(capturedOptions.systemPrompt.prompt, /must call at least one of the supplied SANMAO tools/);
     assert.equal(capturedOptions.title, 'SANMAO.AI');
     assert.equal(capturedOptions.abortController.signal.aborted, true);
     assert.equal(await import('node:fs/promises').then(({ stat }) => stat(capturedOptions.cwd).then(() => true, () => false)), false);

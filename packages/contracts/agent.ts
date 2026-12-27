@@ -5,7 +5,7 @@
  * provider SDKs, MCP and persistence adapters stay outside this package.
  */
 
-import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+import type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelProviderAttemptEvent, ModelRequest, ModelResponse, ModelRuntime } from './model';
 import type { AgentExecutionPlanSummary, AgentPlanProposal, AgentVerificationGap, AgentVerificationSummary } from './agent-plan';
 import type { AgentExecutionContext } from './agent-execution-context';
 import type { AgentProjectCommandRequest, AgentProjectContext } from './project-command';
@@ -14,7 +14,7 @@ import type { AgentExecutionStep } from './agent-execution-step';
 import type { AgentAssistantProjectMutationFingerprint, AgentAssistantProjectReadbackTarget, AgentAssistantToolRecoveryReceipt } from './agent-recovery';
 import type { AgentInteractionMode, AgentInteractionModeProvenance } from './planning';
 
-export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelRequest, ModelResponse, ModelRuntime } from './model';
+export type { ModelCapabilities, ModelDescriptor, ModelMessage, ModelProvider, ModelProviderAttemptEvent, ModelRequest, ModelResponse, ModelRuntime } from './model';
 
 export type AgentRunId = string;
 
@@ -115,12 +115,51 @@ export type AgentAssistantRunRecoveryContext = {
   projectReadbackTarget?: AgentAssistantProjectReadbackTarget;
 };
 
+export type AgentRunModelUsage = {
+  providerAttempts: number;
+  pendingProviderAttempts: number;
+  inputTokens: number;
+  inputTokenReports: number;
+  outputTokens: number;
+  outputTokenReports: number;
+  totalTokens: number;
+  totalTokenReports: number;
+  providerReportedCostUsd: number;
+  reportedCostAttempts: number;
+};
+
+export function readAgentRunModelUsage(value: unknown, pendingAttemptCount = 0): AgentRunModelUsage | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const count = (key: string) => {
+    const item = source[key];
+    return typeof item === 'number' && Number.isSafeInteger(item) && item >= 0 ? item : 0;
+  };
+  const providerAttempts = count('providerAttempts');
+  if (providerAttempts === 0 && source.providerAttempts !== 0) return null;
+  const cost = source.providerReportedCostUsd;
+  return {
+    providerAttempts,
+    pendingProviderAttempts: typeof pendingAttemptCount === 'number' && Number.isSafeInteger(pendingAttemptCount) && pendingAttemptCount >= 0
+      ? pendingAttemptCount : 0,
+    inputTokens: count('inputTokens'),
+    inputTokenReports: count('inputTokenReports'),
+    outputTokens: count('outputTokens'),
+    outputTokenReports: count('outputTokenReports'),
+    totalTokens: count('totalTokens'),
+    totalTokenReports: count('totalTokenReports'),
+    providerReportedCostUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : 0,
+    reportedCostAttempts: count('reportedCostAttempts'),
+  };
+}
 /** Lifecycle of a user-facing assistant task, separate from tool approval. */
 export type AgentAssistantRunStatus = {
   runId: AgentRunId;
   state: 'running' | 'pausing' | 'paused' | 'waiting_for_input' | 'waiting_for_approval' | 'executing_approval' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   completedToolCalls: number;
   updatedAt: string;
+  /** Observed model usage; provider cost is partial unless every attempt reported it. */
+  modelUsage?: AgentRunModelUsage;
   checkpoint?: AgentAssistantRunCheckpoint;
   /** Bounded presentation projection of the durable plan; never grants a capability. */
   executionPlan?: AgentExecutionPlanSummary;

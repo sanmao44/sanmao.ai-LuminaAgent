@@ -70,9 +70,25 @@ export type ModelRequest = {
   signal?: AbortSignal;
 };
 
+export type ModelUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  /** Monetary amount explicitly reported by the provider; never a local estimate. */
+  providerReportedCostUsd?: number;
+};
+
+export type ModelProviderAttemptEvent = {
+  attemptId: string;
+  phase: 'started' | 'completed' | 'failed';
+  modelId?: string;
+  usage?: ModelUsage;
+};
+
 export type ModelResponse = {
   content: string;
   modelId?: string;
+  usage?: ModelUsage;
 };
 
 export interface ModelProvider {

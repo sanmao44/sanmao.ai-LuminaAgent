@@ -102,7 +102,7 @@ function assistantBlocks(message: SDKMessage) {
 export async function invokeClaudeCodeProvider(
   provider: RuntimeProvider,
   rawModelId: string,
-  payload: { messages: ChatMessage[]; tools?: Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }>; tool_choice?: 'auto' | 'none' },
+  payload: { messages: ChatMessage[]; tools?: Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }>; tool_choice?: 'auto' | 'none' | 'required' },
   signal?: AbortSignal,
 ): Promise<ClaudeResponse> {
   const controller = new AbortController();
@@ -145,6 +145,9 @@ export async function invokeClaudeCodeProvider(
   };
 
   const { system, prompt } = promptFor(payload.messages);
+  const requiredToolInstruction = payload.tool_choice === 'required' && sdkTools.length
+    ? 'For this turn, you must call at least one of the supplied SANMAO tools before giving a user-facing answer. Return a structured tool call with arguments grounded in the request. Do not claim that an operation was completed without handing off a tool call.'
+    : '';
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'sanmao-claude-'));
   const configDirectory = path.join(temporaryRoot, 'config');
   try {
@@ -157,7 +160,7 @@ export async function invokeClaudeCodeProvider(
         env: childEnvironment(provider, configDirectory),
         model: rawModelId,
         title: 'SANMAO.AI',
-        systemPrompt: { type: 'custom', prompt: system || 'You are SANMAO.AI, a helpful assistant.' },
+        systemPrompt: { type: 'custom', prompt: [system || 'You are SANMAO.AI, a helpful assistant.', requiredToolInstruction].filter(Boolean).join('\n\n') },
         settingSources: [],
         persistSession: false,
         maxTurns: MAX_CLAUDE_AGENT_TURNS,

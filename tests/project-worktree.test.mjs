@@ -139,8 +139,14 @@ test('worktree manager lists only verified SANMAO worktrees and reports status w
   const dirty = await runRequest(port, 'create', 'manager-dirty', project);
   assert.equal(clean.ok && dirty.ok, true);
   writeFileSync(path.join(project, dirty.worktreePath, 'src', 'shared.txt'), 'pending change\n', 'utf8');
+  writeFileSync(path.join(project, dirty.worktreePath, 'src', 'new.txt'), 'new file contents stay out of the preview\n', 'utf8');
 
   const manager = createProjectWorktreeManagementPort({ terminal });
+  const diff = await manager.readDiff({ directory: project, worktreeKey: dirty.worktreeKey, signal: new AbortController().signal });
+  assert.equal(diff.ok, true, diff.message);
+  assert.match(diff.diff, /pending change/u);
+  assert.equal(diff.untrackedCount, 1);
+  assert.doesNotMatch(diff.diff, /new file contents|new\.txt/u);
   const result = await manager.list({ directory: project, signal: new AbortController().signal });
 
   assert.equal(result.ok, true, result.message);
@@ -149,7 +155,7 @@ test('worktree manager lists only verified SANMAO worktrees and reports status w
   assert.equal(result.worktrees.find((item) => item.key === clean.worktreeKey)?.clean, true);
   assert.equal(result.worktrees.find((item) => item.key === clean.worktreeKey)?.changedCount, 0);
   assert.equal(result.worktrees.find((item) => item.key === dirty.worktreeKey)?.clean, false);
-  assert.equal(result.worktrees.find((item) => item.key === dirty.worktreeKey)?.changedCount, 1);
+  assert.equal(result.worktrees.find((item) => item.key === dirty.worktreeKey)?.changedCount, 2);
   assert.doesNotMatch(JSON.stringify(result), /shared\.txt|pending change/u);
 });
 

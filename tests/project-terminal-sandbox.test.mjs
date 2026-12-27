@@ -689,8 +689,74 @@ test('sandbox preflight warnings fail closed before spawning anything', async (t
   assert.equal(result.state, 'failed');
   assert.equal(result.started, false);
   assert.equal(result.exitCode, null);
+  assert.equal(result.errorCode, 'POLICY_WARNING');
   assert.match(result.error, /不会退回普通 Shell/u);
   assert.equal(spawnCount, 0);
+});
+
+test('sandbox marks an MXC error as safely not started only when no native operation was in flight', async (t) => {
+  const { project } = testDirectories(t);
+  const noOperation = Object.assign(new Error('synthetic pre-dispatch failure'), {
+    name: 'MxcError', code: 'backend_unavailable',
+  });
+  const runtime = {
+    policy: { filesystem: { getAvailableToolsPolicy: () => ({ readonlyPaths: [], readwritePaths: [] }) } },
+    probe: async () => ({ tier: 'base-container', warnings: [] }),
+    spawn: async () => { throw noOperation; },
+  };
+  const runner = createProjectTerminalSandboxRunner({ loadRuntime: async () => runtime, getEnvironment: () => ({}) });
+  const safe = await runner({ directory: project, command: 'node --version' }, { id: 'mxc-before-start', label: 'mxc before start' });
+  assert.equal(safe.started, false);
+  assert.equal(safe.sandboxProcessNotStarted, true);
+  assert.equal(safe.errorCode, 'BACKEND_UNAVAILABLE');
+
+  runtime.spawn = async () => { throw Object.assign(new Error('synthetic in-flight failure'), {
+    name: 'MxcError', code: 'backend_error', operation: 'spawn',
+  }); };
+  const unknown = await runner({ directory: project, command: 'node --version' }, { id: 'mxc-in-flight', label: 'mxc in flight' });
+  assert.equal(unknown.started, false);
+  assert.equal(unknown.sandboxProcessNotStarted, undefined);
+
+  runtime.spawn = async () => { throw Object.assign(new Error('synthetic native failure'), {
+    name: 'MxcError', code: 'backend_error', nativeCode: 'NATIVE_STATUS',
+  }); };
+  const nativeUnknown = await runner({ directory: project, command: 'node --version' }, { id: 'mxc-native-unknown', label: 'mxc native unknown' });
+  assert.equal(nativeUnknown.sandboxProcessNotStarted, undefined);
+});
+
+test('background sandbox keeps MXC runtime ownership in the persistent supervisor', async (t) => {
+  const { root, project } = testDirectories(t);
+  const dataDirectory = path.join(root, 'sanmao-data');
+  mkdirSync(dataDirectory);
+  let runtimeLoads = 0;
+  let supervisedRequest;
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => { runtimeLoads += 1; throw new Error('requesting process must not load MXC'); },
+    spawnSupervised: async (input) => { supervisedRequest = input.request; return sandboxProcess({ stdout: 'v26.15.0\\n' }); },
+    getEnvironment: () => ({ PATH: 'safe-path' }),
+    getDataDirectory: () => dataDirectory,
+  });
+
+  const result = await runner({ directory: project, command: 'node --version' }, {
+    id: 'background-runtime-owner', label: 'background runtime owner', backgroundJobId: 'background-runtime-owner',
+  });
+
+  assert.equal(result.state, 'succeeded');
+  assert.equal(result.started, true);
+  assert.equal(runtimeLoads, 0);
+  assert.equal(supervisedRequest.request.workingDirectory, project);
+  assert.ok(supervisedRequest.request.filesystem.readwritePaths.includes(project));
+});
+
+test('sandbox marks failures before entering spawn as safely not started', async (t) => {
+  const { project } = testDirectories(t);
+  const runner = createProjectTerminalSandboxRunner({
+    loadRuntime: async () => ({ policy: { filesystem: { getAvailableToolsPolicy: () => { throw new Error('pre-spawn policy error'); } } } }),
+    getEnvironment: () => ({}),
+  });
+  const result = await runner({ directory: project, command: 'node --version' }, { id: 'pre-spawn-error', label: 'pre-spawn error' });
+  assert.equal(result.started, false);
+  assert.equal(result.sandboxProcessNotStarted, true);
 });
 
 test('sandbox cancellation kills the contained process and waits for settlement', async (t) => {

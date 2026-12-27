@@ -31,6 +31,7 @@ export type AgentCommandStep = {
   stdout: string;
   stderr: string;
   outputTruncated: boolean;
+  errorCode?: string;
   error?: string;
 };
 

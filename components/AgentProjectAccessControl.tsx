@@ -29,6 +29,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
   onPrepareWorktreeAction?: (action: 'inspect' | 'cleanup', worktreeKey: string) => void;
 }) {
   const panelRef = useRef<HTMLDetailsElement>(null);
+  const worktreePanelRef = useRef<HTMLDetailsElement>(null);
   const [notice, setNotice] = useState('');
   const [working, setWorking] = useState(false);
   const [worktreeManagerOpen, setWorktreeManagerOpen] = useState(false);
@@ -48,6 +49,16 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
       const picker = panel.querySelector('.agent-project-select [aria-expanded="true"][aria-controls]');
       const listbox = picker && document.getElementById(picker.getAttribute('aria-controls') || '');
       if (!listbox?.contains(event.target)) panel.open = false;
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+  }, []);
+  useEffect(() => {
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const panel = worktreePanelRef.current;
+      if (!panel?.open || !(event.target instanceof Node) || panel.contains(event.target)) return;
+      panel.open = false;
+      setWorktreeManagerOpen(false);
     };
     document.addEventListener('pointerdown', closeOnOutsidePointer, true);
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
@@ -89,6 +100,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
       await action();
       setWorktreeManagerOpen(false);
       if (panelRef.current) panelRef.current.open = false;
+      if (worktreePanelRef.current) worktreePanelRef.current.open = false;
     }
     catch (error) {
       setNotice(error instanceof Error ? error.message : '项目操作失败，请重试。');
@@ -163,32 +175,6 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
           <span>{fullAccessWrite ? '本轮自动可写' : projectWriteEnabled ? '工具可写' : '工具只读'}</span>
         </button>
-        {projectAvailable && <button type="button" className="agent-project-worktree-trigger"
-          aria-label="在输入框加入隔离 worktree 指引"
-          aria-description={projectWriteEnabled
-            ? '加入本轮输入；发送后由 AgentRun 按当前审批策略创建、检查并应用隔离 worktree。'
-            : '先为当前项目开启写入权限'}
-          disabled={busy || working || !projectWriteEnabled || !onPrepareIsolatedWorktree}
-          onClick={onPrepareIsolatedWorktree}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M6 3v18M6 5h11l-2 4 2 4H6"/><path d="M19 14v6m-3-3h6"/></svg>
-          <span>隔离 worktree</span><small>加入指引</small>
-        </button>}
-        {projectAvailable && <button type="button" className="agent-project-worktree-manager-trigger"
-          aria-expanded={worktreeManagerOpen}
-          aria-controls="agent-project-worktree-manager"
-          disabled={busy || working}
-          onClick={() => setWorktreeManagerOpen((current) => !current)}>
-          <span>{worktreeManagerOpen ? '收起隔离 worktree' : '管理隔离 worktree'}</span>
-        </button>}
-        {projectAvailable && <AgentProjectWorktreeManager
-          directory={directory!}
-          open={worktreeManagerOpen}
-          canRequestActions={projectWriteEnabled && Boolean(onPrepareWorktreeAction)}
-          onPrepareAction={(action, worktreeKey) => {
-            setWorktreeManagerOpen(false);
-            if (panelRef.current) panelRef.current.open = false;
-            onPrepareWorktreeAction?.(action, worktreeKey);
-          }} />}
         {projectAvailable && <button type="button" className={`agent-project-filesystem-trigger${filesystem.ready ? ' is-ready' : ''}`}
           aria-label={`本地文件工具：${filesystemLabel}`} aria-description={filesystemHint}
           disabled={busy || working || filesystem.working || filesystem.loading || filesystem.ready || filesystem.status?.state === 'unavailable'}
@@ -202,5 +188,54 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
         {notice && <small className="agent-project-notice" role="status">{notice}</small>}
       </div>
     </details>
+    {projectAvailable && <details ref={worktreePanelRef} className="composer-worktree-context" onToggle={(event) => { if (!event.currentTarget.open) setWorktreeManagerOpen(false); }} onKeyDown={(event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setWorktreeManagerOpen(false);
+      if (worktreePanelRef.current) {
+        worktreePanelRef.current.open = false;
+        worktreePanelRef.current.querySelector('summary')?.focus();
+      }
+    }}>
+      <summary className="agent-project-worktree-context-trigger" aria-label={`隔离 worktree：${folderName(directory!)}`}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M6 3v18M6 5h11l-2 4 2 4H6"/><path d="M19 14v6m-3-3h6"/></svg>
+        <span>隔离区</span>
+        <svg className="agent-project-context-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+      </summary>
+      <div className="agent-project-worktree-context-panel" role="group" aria-label="隔离 worktree 操作">
+        <button type="button" className="agent-project-worktree-trigger"
+          aria-label="为本轮任务加入隔离 worktree 指引"
+          aria-description={projectWriteEnabled
+            ? '加入本轮输入；发送后由 AgentRun 按当前审批策略创建、检查并应用隔离 worktree。'
+            : '先为当前项目开启写入权限'}
+          disabled={busy || working || !projectWriteEnabled || !onPrepareIsolatedWorktree}
+          onClick={() => {
+            setWorktreeManagerOpen(false);
+            if (worktreePanelRef.current) worktreePanelRef.current.open = false;
+            onPrepareIsolatedWorktree?.();
+          }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M6 3v18M6 5h11l-2 4 2 4H6"/><path d="M19 14v6m-3-3h6"/></svg>
+          <span>本轮使用隔离 worktree</span><small>加入任务</small>
+        </button>
+        <button type="button" className="agent-project-worktree-manager-trigger"
+          aria-expanded={worktreeManagerOpen}
+          aria-controls="agent-project-worktree-manager"
+          disabled={busy || working}
+          onClick={() => setWorktreeManagerOpen((current) => !current)}>
+          <span>{worktreeManagerOpen ? '收起隔离 worktree' : '管理隔离 worktree'}</span>
+        </button>
+        <AgentProjectWorktreeManager
+          directory={directory!}
+          open={worktreeManagerOpen}
+          canRequestActions={projectWriteEnabled && Boolean(onPrepareWorktreeAction)}
+          onPrepareAction={(action, worktreeKey) => {
+            setWorktreeManagerOpen(false);
+            if (panelRef.current) panelRef.current.open = false;
+            if (worktreePanelRef.current) worktreePanelRef.current.open = false;
+            onPrepareWorktreeAction?.(action, worktreeKey);
+          }} />
+      </div>
+    </details>}
   </>);
 }

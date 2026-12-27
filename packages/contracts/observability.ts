@@ -1,3 +1,5 @@
+import type { ModelUsage } from './model';
+
 /** Provider and transport neutral runtime telemetry contract. */
 export type RuntimeOperationKind = 'agent' | 'tool' | 'mcp' | 'provider' | 'task' | 'database' | 'backup';
 
@@ -9,6 +11,8 @@ export type RuntimeEvent = {
   durationMs?: number;
   status?: string;
   identity?: string;
+  modelId?: string;
+  usage?: ModelUsage;
   errorClass?: string;
   retry?: number;
 };

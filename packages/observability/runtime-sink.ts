@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { RuntimeEvent, RuntimeObserver, RuntimeOperationKind } from '../contracts/observability';
+import type { ModelUsage } from '../contracts/model';
 import { BufferedRuntimeObserver } from '../contracts/observability';
 
 /**
@@ -41,6 +42,19 @@ function finiteInteger(value: unknown, fallback: number) {
   return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : fallback;
 }
 
+function sanitizeModelUsage(value: unknown): ModelUsage | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const usage: ModelUsage = {};
+  for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
+    const count = source[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) usage[key] = count;
+  }
+  const cost = source.providerReportedCostUsd;
+  if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) usage.providerReportedCostUsd = cost;
+  return Object.keys(usage).length ? usage : undefined;
+}
+
 /** Redact and normalize an event before it crosses the operational boundary. */
 export function sanitizeRuntimeEvent(event: RuntimeEvent, now = Date.now()): RuntimeEvent {
   const kind = OPERATION_KINDS.includes(event.kind) ? event.kind : 'agent';
@@ -54,6 +68,9 @@ export function sanitizeRuntimeEvent(event: RuntimeEvent, now = Date.now()): Run
   if (event.durationMs !== undefined) sanitized.durationMs = finiteInteger(event.durationMs, 0);
   if (event.status !== undefined) sanitized.status = boundedToken(event.status, 80);
   if (event.identity !== undefined) sanitized.identity = boundedToken(event.identity, 120);
+  if (event.modelId !== undefined) sanitized.modelId = boundedToken(event.modelId, 160);
+  const usage = sanitizeModelUsage(event.usage);
+  if (usage) sanitized.usage = usage;
   if (event.errorClass !== undefined) sanitized.errorClass = boundedToken(event.errorClass, 80);
   if (event.retry !== undefined) sanitized.retry = finiteInteger(event.retry, 0);
   return sanitized;

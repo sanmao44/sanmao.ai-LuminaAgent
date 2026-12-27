@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const { invokeProviderWithFailover, withProviderResponseDeadline } = createTsRequire(process.cwd())('./packages/model-runtime/invocation');
+const { readProviderUsage } = createTsRequire(process.cwd())('./packages/model-runtime/usage');
 
 const options = (signal, overrides = {}) => ({
   signal,
@@ -113,4 +114,55 @@ test('ambiguous image timeouts still stop when the application has not opted int
     nextAttempt: () => 1,
   }), (error) => error?.providerFailureKind === 'timeout');
   assert.equal(advanced, false);
+});
+
+test('provider usage normalization keeps reported token and USD fields without estimating cost', () => {
+  assert.deepEqual(readProviderUsage({ usage: {
+    prompt_tokens: 4,
+    completion_tokens: '3',
+    cost_usd: 0.0025,
+    arbitrary: 'not copied',
+  } }), {
+    inputTokens: 4,
+    outputTokens: 3,
+    totalTokens: 7,
+    providerReportedCostUsd: 0.0025,
+  });
+  assert.deepEqual(readProviderUsage({ usage: { input_tokens: 8, output_tokens: 2, cost: 999 } }), {
+    inputTokens: 8,
+    outputTokens: 2,
+    totalTokens: 10,
+  });
+  assert.equal(readProviderUsage({ usage: { input_tokens: true, output_tokens: -1, cost_usd: 'Infinity' } }), undefined);
+});
+
+test('provider attempt telemetry includes normalized usage on success and provider failures', async () => {
+  const events = [];
+  const observer = { emit: (event) => events.push(event) };
+  const runtime = { model: { id: 'model-a' }, provider: { name: 'Provider A' } };
+  const invoke = (operation) => invokeProviderWithFailover({
+    current: () => runtime,
+    canFailover: false,
+    advance: () => false,
+    signal: new AbortController().signal,
+    operation,
+    identity: (selected) => selected.provider.name,
+    modelId: (selected) => selected.model.id,
+    readUsage: readProviderUsage,
+    operationIdPrefix: 'usage-test',
+    observer,
+    nextAttempt: () => events.length + 1,
+  });
+
+  await invoke(async () => ({ usage: { input_tokens: 2, output_tokens: 3, cost_usd: 0.001 } }));
+  await assert.rejects(invoke(async () => {
+    throw Object.assign(new Error('provider failed'), { providerUsage: { usage: { prompt_tokens: 5, costUsd: 0.004 } } });
+  }), /provider failed/u);
+
+  const terminal = events.filter((event) => event.phase !== 'started');
+  assert.equal(terminal.length, 2);
+  assert.deepEqual(terminal.map(({ phase, modelId, usage }) => ({ phase, modelId, usage })), [
+    { phase: 'completed', modelId: 'model-a', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5, providerReportedCostUsd: 0.001 } },
+    { phase: 'failed', modelId: 'model-a', usage: { inputTokens: 5, providerReportedCostUsd: 0.004 } },
+  ]);
 });

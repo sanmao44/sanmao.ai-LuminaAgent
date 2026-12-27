@@ -485,7 +485,7 @@ export default function PluginMarketManager({ disabled, icon }: { disabled: bool
           setOpen(true);
         }}
         aria-label="插件市场"
-        data-tooltip="插件市场"
+        title="插件市场"
       >
         {icon}
       </button>

@@ -17,7 +17,7 @@ type MxcSdk = typeof import('@microsoft/mxc-sdk/v1');
 type MxcRuntime = Pick<MxcSdk, 'probe' | 'spawn' | 'policy'>;
 type MxcProcess = Awaited<ReturnType<MxcRuntime['spawn']>>;
 type SandboxProcessHandle = Pick<MxcProcess, 'standardOutput' | 'standardError' | 'warnings' | 'wait' | 'kill' | 'dispose'>;
-export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean };
+export type ProjectTerminalSandboxStep = AgentCommandStep & { started: boolean; sandboxProcessNotStarted?: true };
 export type ProjectTerminalSandboxRequest = AgentProjectTerminalRequest & {
   /** Set only by the infrastructure adapter after validating an ecosystem-specific locked restore. */
   networkProfile?: 'npm-registry' | 'pnpm-registry' | 'yarn-registry' | 'python-pypi' | 'go-proxy' | 'cargo-crates' | 'nuget-official';
@@ -191,10 +191,19 @@ function commandCapture() {
 function safeFailureCode(error: unknown): string {
   if (!error || typeof error !== 'object') return 'SANDBOX_START_FAILED';
   const code = 'code' in error ? error.code : undefined;
-  return typeof code === 'string' && /^[A-Z0-9_]{2,48}$/u.test(code) ? code : 'SANDBOX_START_FAILED';
+  const normalized = typeof code === 'string' ? code.toUpperCase().replace(/[^A-Z0-9_]/gu, '_').replace(/^_+|_+$/gu, '') : '';
+  return /^[A-Z0-9_]{2,48}$/u.test(normalized) ? normalized : 'SANDBOX_START_FAILED';
 }
 
-function terminalStep(base: AgentCommandStep, started: boolean, state: AgentCommandStep['state'], fields: Partial<AgentCommandStep> = {}): ProjectTerminalSandboxStep {
+function sandboxFailureProvesNoProcessStarted(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const failure = error as { name?: unknown; code?: unknown; operation?: unknown; nativeCode?: unknown };
+  // The MXC error contract says failures outside an underlying API call have neither field.
+  return failure.name === 'MxcError' && typeof failure.code === 'string'
+    && failure.operation === undefined && failure.nativeCode === undefined;
+}
+
+function terminalStep(base: AgentCommandStep, started: boolean, state: AgentCommandStep['state'], fields: Partial<AgentCommandStep> & { sandboxProcessNotStarted?: true } = {}): ProjectTerminalSandboxStep {
   return { ...base, ...fields, started, state };
 }
 
@@ -361,6 +370,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
     let tempDirectory: string | undefined;
     let processHandle: SandboxProcessHandle | undefined;
     let settled = false;
+    let processSpawnAttempted = false;
     let cancelled = false;
     let progressTimer: ReturnType<typeof setTimeout> | undefined;
     let previousOutput = '';
@@ -546,11 +556,13 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
       const writablePaths = options.readOnly
         ? [tempDirectory]
         : [input.directory, tempDirectory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : [])];
-      const runtime = await loadRuntime();
-      const discovered = runtime.policy.filesystem.getAvailableToolsPolicy(
-        environment,
-        process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
-      );
+      const runtime = options.backgroundJobId ? undefined : await loadRuntime();
+      const discovered = runtime
+        ? runtime.policy.filesystem.getAvailableToolsPolicy(
+          environment,
+          process.platform === 'win32' ? { containerType: 'processcontainer' } : undefined,
+        )
+        : { readonlyPaths: [] };
       const readonlyCandidates = options.readOnly
         ? [...discovered.readonlyPaths, ...mediaToolDirectories, input.directory, ...(goModuleCacheDirectory ? [goModuleCacheDirectory] : []), ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(cargoCacheDirectory ? [cargoCacheDirectory] : []), ...(dotnetPackageCacheDirectory ? [dotnetPackageCacheDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])]
         : [...discovered.readonlyPaths, ...mediaToolDirectories, ...(goToolchainRootDirectory ? [goToolchainRootDirectory] : []), ...(dotnetToolchainRootDirectory ? [dotnetToolchainRootDirectory] : []), ...(pythonToolchainRootDirectory ? [pythonToolchainRootDirectory] : []), ...(rustToolchainRootDirectory ? [rustToolchainRootDirectory] : []), ...(javaToolchainRootDirectory ? [javaToolchainRootDirectory] : [])];
@@ -581,17 +593,23 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         },
         ui: { disable: process.platform !== 'win32', clipboard: 'none', allowInputInjection: false },
       };
-      const preflight = options.backgroundJobId ? undefined : await runtime.probe(request);
+      const preflight = runtime ? await runtime.probe(request) : undefined;
       if (preflight && (!preflight.tier || preflight.error || (preflight.warnings?.length ?? 0) > 0)) {
         const reason = preflight.warnings?.length ? 'POLICY_WARNING' : 'SANDBOX_UNAVAILABLE';
         const error = '操作系统沙箱未能验证（' + reason + '）；命令没有启动，也不会退回普通 Shell。';
-        const result = terminalStep(base, false, 'failed', { error, durationMs: Math.round(performance.now() - createdAt) });
+        const result = terminalStep(base, false, 'failed', {
+          errorCode: reason,
+          error,
+          durationMs: Math.round(performance.now() - createdAt),
+          sandboxProcessNotStarted: true,
+        });
         return result;
       }
       if (options.signal?.aborted) return terminalStep(base, false, 'cancelled');
 
       options.signal?.addEventListener('abort', abort, { once: true });
       if (options.signal?.aborted) abort();
+      processSpawnAttempted = true;
       processHandle = options.backgroundJobId
         ? await spawnSupervised({
           id: options.backgroundJobId,
@@ -600,7 +618,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
           dataDirectory: getDataDirectory(),
           root: process.cwd(),
         })
-        : await runtime.spawn(request);
+        : await (runtime || await loadRuntime()).spawn(request);
       processHandle.standardOutput?.on('data', (chunk: Buffer | string) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         publishStreamOutput('stdout', stdoutDecoder.write(buffer));
@@ -621,6 +639,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         await processHandle.wait();
         settled = true;
         const result = terminalStep(base, true, 'failed', {
+          errorCode: 'SANDBOX_POLICY_WARNING',
           exitCode: null,
           durationMs: Math.round(performance.now() - createdAt),
           stdout: stdout.read().text,
@@ -660,7 +679,9 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
           settled = true;
         } catch { /* Preserve unknown state and the temporary files if cleanup is unconfirmed. */ }
       }
+      const noProcessStarted = !processHandle && (!processSpawnAttempted || sandboxFailureProvesNoProcessStarted(error));
       const result = terminalStep(base, Boolean(processHandle), processHandle && !settled ? 'unknown' : 'failed', {
+        errorCode: safeFailureCode(error),
         exitCode: null,
         durationMs: Math.round(performance.now() - createdAt),
         stdout: stdout.read().text,
@@ -669,6 +690,7 @@ export function createProjectTerminalSandboxRunner(dependencies: SandboxDependen
         error: processHandle && !settled
           ? '沙箱进程结束状态无法确认；没有退回普通 Shell，请核对后再运行。'
           : `安全沙箱启动或执行失败（${safeFailureCode(error)}）；没有退回普通 Shell。`,
+        ...(noProcessStarted ? { sandboxProcessNotStarted: true } : {}),
       });
       return result;
     } finally {

@@ -1,4 +1,5 @@
 import { invokeProviderWithFailover, withProviderResponseDeadline } from './invocation';
+import type { ModelProviderAttemptEvent, ModelUsage } from '../contracts/model';
 import type { RuntimeObserver } from '../contracts/observability';
 
 export type ProviderRuntime = {
@@ -20,6 +21,8 @@ export type ProviderCoordinatorOptions<T extends ProviderRuntime> = {
   signal: AbortSignal;
   operationIdPrefix: string;
   observer?: RuntimeObserver;
+  readUsage?: (value: unknown) => ModelUsage | undefined;
+  onAttempt?: (event: ModelProviderAttemptEvent) => void | Promise<void>;
   nextAttempt: () => number;
   allowManualFailover?: boolean;
   forceFailoverOnError?: (error: unknown) => boolean;
@@ -88,6 +91,9 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       }),
       isCancelled: this.options.isCancelled,
       identity: (runtime) => runtime.provider.name,
+      modelId: (runtime) => runtime.model.id,
+      readUsage: this.options.readUsage,
+      onAttempt: this.options.onAttempt,
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,
@@ -111,6 +117,9 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       }),
       isCancelled: this.options.isCancelled,
       identity: (selected) => selected.provider.name,
+      modelId: (selected) => selected.model.id,
+      readUsage: this.options.readUsage,
+      onAttempt: this.options.onAttempt,
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,
@@ -151,6 +160,9 @@ export class ProviderCoordinator<T extends ProviderRuntime> {
       }),
       isCancelled: this.options.isCancelled,
       identity: (runtime) => runtime.provider.name,
+      modelId: (runtime) => runtime.model.id,
+      readUsage: this.options.readUsage,
+      onAttempt: this.options.onAttempt,
       operationIdPrefix: this.options.operationIdPrefix,
       observer: this.options.observer,
       nextAttempt: this.options.nextAttempt,

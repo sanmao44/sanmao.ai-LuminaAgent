@@ -142,3 +142,79 @@ for (const mode of ['success', 'changed', 'changed-script', 'revoked', 'drift-du
     }
   });
 }
+
+for (const mode of ['success', 'changed', 'revoked']) {
+  test(`host restart automatically completes only a still-safe project retest: ${mode}`, { timeout: 15_000 }, async () => {
+    const directory = await mkdtemp(join(root, 'auto-project-'));
+    const script = join(directory, 'check.cjs');
+    const code = join(directory, 'sum.cjs');
+    await writeFile(script, 'original');
+    await writeFile(code, 'wrong');
+    const runId = `auto-retest-${mode}`;
+    let granted = true;
+    const port = { authorize: async dir => granted && dir === directory, fingerprint: fingerprintRetestProject };
+    const hold = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await original.startAgentAssistantRun({
+      body: { projectDirectory: directory, messages: [{ role: 'user', content }] },
+      signal: new AbortController().signal,
+    }, runId, owner, async (_, execution) => {
+      started.resolve(execution);
+      await hold.promise;
+      return { kind: 'json', body: { message: 'late original' } };
+    });
+    try {
+      const execution = await started.promise;
+      const tracker = trackProjectRetest(port, directory, content, execution);
+      const checkpoint = (id, phase, outcome) => execution.checkpoint({
+        checkpoint: { phase, toolCallId: id, toolName: 'project_terminal', replay: 'manual', outcome, outputDigest: 'a'.repeat(64) },
+        completedToolCall: outcome === 'completed',
+      });
+      await tracker.beforeTool('project_terminal', 'first', JSON.stringify({ command: 'node check.cjs' }));
+      await checkpoint('first', 'before_tool', 'unknown');
+      await checkpoint('first', 'after_tool', 'failed');
+      await tracker.beforeTool('project_terminal', 'repair', JSON.stringify({ command: 'node repair.cjs' }));
+      await checkpoint('repair', 'before_tool', 'unknown');
+      await writeFile(code, 'fixed');
+      await checkpoint('repair', 'after_tool', 'completed');
+      await tracker.save(summary, 'repair', 'first');
+      await expireAgentRunLease(join(root, 'data'), runId);
+      if (mode === 'changed') await writeFile(code, 'changed');
+      if (mode === 'revoked') granted = false;
+
+      let models = 0;
+      const terminalCalls = [];
+      const terminal = {
+        listAuthorizedRoots: () => granted ? [directory] : [],
+        validateDirectory: () => granted ? { ok: true, directory } : { ok: false },
+        async run(request, options) {
+          terminalCalls.push([request.directory, request.command, options.readOnly]);
+          return { ...request, exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false, cancelled: false, outputTruncated: false };
+        },
+      };
+      const reconciled = await restored.reconcileInterruptedAgentAssistantRuns(
+        undefined,
+        async () => { models += 1; throw new Error('automatic retest must not invoke a model'); },
+        (proof, control) => runProjectRetest(proof, control, port, terminal),
+      );
+      assert.equal(reconciled.resumed, 1);
+      assert.equal(reconciled.failed, 0);
+      let final;
+      for (let i = 0; i < 250; i++) {
+        final = await restored.readAgentAssistantRun(owner, runId);
+        if (final.run.state !== 'running') break;
+        await delay(10);
+      }
+      const passed = mode === 'success';
+      assert.equal(final.run.state, passed ? 'succeeded' : 'failed');
+      assert.equal(final.result.verificationGap, passed ? undefined : 'retest');
+      assert.equal(models, 0);
+      assert.deepEqual(terminalCalls, passed ? [[directory, 'node check.cjs', true]] : []);
+      assert.equal((await restored.reconcileInterruptedAgentAssistantRuns(undefined, async () => {},
+        (proof, control) => runProjectRetest(proof, control, port, terminal))).resumed, 0);
+    } finally {
+      hold.resolve();
+      await delay(25);
+    }
+  });
+}

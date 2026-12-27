@@ -52,6 +52,7 @@ import GlobalHoverTooltips from '@/components/GlobalHoverTooltips';
 import MotionPreference from '@/components/MotionPreference';
 import AdminAccessGate from '@/components/AdminAccessGate';
 import LanPresenceTracker from '@/components/LanPresenceTracker';
+import AgentScheduleFailureNotice from '@/components/AgentScheduleFailureNotice';
 
 export const viewport: Viewport = {
   colorScheme: 'light dark',
@@ -104,7 +105,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <script dangerouslySetInnerHTML={{ __html: reloadCleanupScript }} />
       </head>
-      <body><GlobalHoverTooltips /><MotionPreference /><LocalLifecycle /><AdminAccessGate initialRequired={true}><LanPresenceTracker />{children}</AdminAccessGate></body>
+      <body><GlobalHoverTooltips /><MotionPreference /><LocalLifecycle /><AdminAccessGate initialRequired={true}><LanPresenceTracker /><AgentScheduleFailureNotice />{children}</AdminAccessGate></body>
     </html>
   );
 }

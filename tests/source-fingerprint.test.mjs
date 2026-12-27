@@ -55,6 +55,34 @@ test('source fingerprint includes added files and returns to its prior value aft
   assert.equal(await calculateSourceFingerprint(root), before);
 });
 
+test('source fingerprint ignores Next generated type globs but still detects authored tsconfig changes', async (t) => {
+  const root = await createSourceRoot();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const configPath = path.join(root, 'tsconfig.json');
+  const authoredConfig = {
+    compilerOptions: { strict: true, noEmit: true },
+    include: ['next-env.d.ts', '**/*.ts', '**/*.tsx'],
+    exclude: ['node_modules'],
+  };
+  await writeFile(configPath, JSON.stringify(authoredConfig, null, 2));
+  const beforeBuild = await calculateSourceFingerprint(root);
+
+  await writeFile(configPath, JSON.stringify({
+    ...authoredConfig,
+    include: [...authoredConfig.include,
+      '.next-runtime-restart-1234/types/**/*.ts',
+      '.next-runtime-restart-1234/dev/types/**/*.ts',
+      '.next/types/**/*.ts'],
+  }, null, 2));
+  assert.equal(await calculateSourceFingerprint(root), beforeBuild);
+
+  await writeFile(configPath, JSON.stringify({
+    ...authoredConfig,
+    compilerOptions: { ...authoredConfig.compilerOptions, strict: false },
+    include: [...authoredConfig.include, '.next-runtime-restart-1234/types/**/*.ts'],
+  }, null, 2));
+  assert.notEqual(await calculateSourceFingerprint(root), beforeBuild);
+});
 test('an application-only or runtime-only edit invalidates a build even with preserved modification times', async t => {
   const root = await createSourceRoot();
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -1,6 +1,8 @@
 import type { ModelProviderFailure } from '../contracts/model';
 import { providerRecovery, waitForProvider } from './provider-recovery';
+import type { ModelProviderAttemptEvent, ModelUsage } from '../contracts/model';
 import type { RuntimeObserver } from '../contracts/observability';
+import { createProviderUsageStreamObserver } from './usage';
 
 export type ProviderInvocationOptions<T, R> = {
   current: () => T;
@@ -13,6 +15,9 @@ export type ProviderInvocationOptions<T, R> = {
   signal: AbortSignal;
   isCancelled?: (error: unknown) => boolean;
   identity: (runtime: T) => string;
+  modelId?: (runtime: T) => string;
+  readUsage?: (value: unknown) => ModelUsage | undefined;
+  onAttempt?: (event: ModelProviderAttemptEvent) => void | Promise<void>;
   operationIdPrefix: string;
   observer?: RuntimeObserver;
   nextAttempt: () => number;
@@ -25,6 +30,86 @@ export type ProviderInvocationOptions<T, R> = {
  * Transport, timeout and health policy stay injected by the caller; this
  * helper owns the shared attempt lifecycle and bounded provider telemetry.
  */
+function observedUsage(readUsage: ProviderInvocationOptions<unknown, unknown>['readUsage'], value: unknown) {
+  try { return readUsage?.(value); } catch { return undefined; }
+}
+
+function observedModelId<T>(readModelId: ProviderInvocationOptions<T, unknown>['modelId'], runtime: T) {
+  try { return readModelId?.(runtime); } catch { return undefined; }
+}
+
+type ProviderTerminalPhase = Extract<ModelProviderAttemptEvent['phase'], 'completed' | 'failed'>;
+
+async function reportProviderTerminal<T, R>(
+  options: ProviderInvocationOptions<T, R>,
+  input: { attemptId: string; startedAt: number; identity: string; modelId?: string; phase: ProviderTerminalPhase; usage?: ModelUsage; errorClass?: string },
+) {
+  const durationMs = Date.now() - input.startedAt;
+  try {
+    await options.onAttempt?.({
+      attemptId: input.attemptId,
+      phase: input.phase,
+      ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.usage ? { usage: input.usage } : {}),
+    });
+  } catch { /* A completed provider call must not become a user-facing failure when accounting is unavailable. */ }
+  void options.observer?.emit({
+    operationId: input.attemptId,
+    kind: 'provider',
+    phase: input.phase,
+    at: Date.now(),
+    durationMs,
+    status: input.phase,
+    identity: input.identity,
+    ...(input.modelId ? { modelId: input.modelId } : {}),
+    ...(input.usage ? { usage: input.usage } : {}),
+    ...(input.errorClass ? { errorClass: input.errorClass } : {}),
+  });
+}
+
+function observeProviderEventStream<T>(
+  value: T,
+  readUsage: ProviderInvocationOptions<unknown, unknown>['readUsage'],
+  settle: (phase: ProviderTerminalPhase, usage?: ModelUsage, errorClass?: string) => Promise<void>,
+): T | null {
+  if (!(value instanceof Response) || !value.body || !value.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) return null;
+  const reader = value.body.getReader();
+  const usageObserver = createProviderUsageStreamObserver(readUsage || (() => undefined));
+  let settled = false;
+  const settleOnce = async (phase: ProviderTerminalPhase, errorClass?: string) => {
+    if (settled) return;
+    settled = true;
+    await settle(phase, usageObserver.snapshot().usage, errorClass);
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const part = await reader.read();
+        if (part.done) {
+          usageObserver.finish();
+          const terminal = usageObserver.snapshot().terminal;
+          await settleOnce(terminal ? 'completed' : 'failed', terminal ? undefined : 'IncompleteProviderStream');
+          controller.close();
+          return;
+        }
+        usageObserver.push(part.value);
+        controller.enqueue(part.value);
+      } catch (error) {
+        await settleOnce('failed', error instanceof Error ? error.name : 'UnknownError');
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } finally {
+        await settleOnce('failed', reason instanceof Error ? reason.name : 'AbortError');
+      }
+    },
+  });
+  return new Response(body, { status: value.status, statusText: value.statusText, headers: new Headers(value.headers) }) as T;
+}
+
 export async function invokeProviderWithFailover<T, R>(options: ProviderInvocationOptions<T, R>): Promise<R> {
   let retried = false;
   for (let count = 1; ; count++) {
@@ -34,19 +119,36 @@ export async function invokeProviderWithFailover<T, R>(options: ProviderInvocati
     const attempt = options.nextAttempt();
     const operationId = `${options.operationIdPrefix}-provider-${attempt}`;
     const identity = options.identity(runtime);
-    void options.observer?.emit({ operationId, kind: 'provider', phase: 'started', at: startedAt, identity });
+    const modelId = observedModelId(options.modelId, runtime);
+    await options.onAttempt?.({ attemptId: operationId, phase: 'started', ...(modelId ? { modelId } : {}) });
+    void options.observer?.emit({ operationId, kind: 'provider', phase: 'started', at: startedAt, identity, ...(modelId ? { modelId } : {}) });
     try {
       const result = await options.operation(runtime, options.signal);
       const durationMs = Date.now() - startedAt;
       options.onSuccess?.(runtime, durationMs);
-      void options.observer?.emit({ operationId, kind: 'provider', phase: 'completed', at: Date.now(), durationMs, status: 'completed', identity });
+      const reportTerminal = (phase: ProviderTerminalPhase, usage?: ModelUsage, errorClass?: string) => reportProviderTerminal(options, {
+        attemptId: operationId, startedAt, identity, modelId, phase, usage, errorClass,
+      });
+      const streamResult = observeProviderEventStream(result, options.readUsage, reportTerminal);
+      if (streamResult) return streamResult;
+      const usage = observedUsage(options.readUsage, result);
+      await reportTerminal('completed', usage);
       return result;
     } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const usage = observedUsage(options.readUsage, error);
+      await reportProviderTerminal(options, {
+        attemptId: operationId,
+        startedAt,
+        identity,
+        modelId,
+        phase: 'failed',
+        usage,
+        errorClass: error instanceof Error ? error.name : 'UnknownError',
+      });
       options.signal.throwIfAborted();
       if (options.isCancelled?.(error)) throw error;
-      const durationMs = Date.now() - startedAt;
       options.onFailure?.(runtime, error, durationMs);
-      void options.observer?.emit({ operationId, kind: 'provider', phase: 'failed', at: Date.now(), durationMs, status: 'failed', identity, errorClass: error instanceof Error ? error.name : 'UnknownError' });
       const forceFailover = options.forceFailoverOnError?.(error) === true;
       if (count >= 3) throw error;
       if (forceFailover) {

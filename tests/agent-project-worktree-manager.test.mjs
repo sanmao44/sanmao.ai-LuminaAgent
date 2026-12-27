@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 let hookValues = [];
@@ -25,6 +25,12 @@ const load = createTsRequire(process.cwd(), {
   './AgentProjectWorktreeManager.module.css': { __esModule: true, default: styles },
 });
 const AgentProjectWorktreeManager = load('./components/AgentProjectWorktreeManager').default;
+
+beforeEach(() => {
+  hookValues = [];
+  hookIndex = 0;
+  effects = [];
+});
 
 function render(props) {
   hookIndex = 0;
@@ -105,6 +111,46 @@ test('dirty worktrees offer inspection and never show a cleanup confirmation but
     assert.equal(findElements(tree, (element) => element.type === 'button' && element.props?.children === '清理…').length, 0);
     inspect.props.onClick();
     assert.deepEqual(prepared, [['inspect', dirty.key]]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('worktree manager loads a read-only diff preview with untracked file count', async () => {
+  const originalFetch = globalThis.fetch;
+  const dirty = { ...cleanWorktree, clean: false, changedCount: 2 };
+  let requestedUrl = '';
+  globalThis.fetch = async (url) => {
+    requestedUrl = String(url);
+    return {
+      ok: true,
+      json: async () => requestedUrl.includes('worktreeKey=')
+        ? { ok: true, worktreeKey: dirty.key, changedCount: 2, untrackedCount: 1, diff: 'diff --git a/src/file.ts b/src/file.ts', truncated: false }
+        : { ok: true, worktrees: [dirty], truncated: false },
+    };
+  };
+  try {
+    const props = { directory: 'C:/projects/demo', open: true, canRequestActions: false };
+    render(props);
+    effects[0]();
+    await settle();
+
+    const listTree = render(props);
+    const [view] = findElements(listTree, (element) => element.type === 'button' && element.props?.children === '查看差异');
+    assert.ok(view);
+    view.props.onClick();
+
+    render(props);
+    const diffEffect = effects[1];
+    assert.equal(typeof diffEffect, 'function');
+    diffEffect();
+    await settle();
+
+    const tree = render(props);
+    assert.match(requestedUrl, /worktreeKey=/u);
+    assert.equal(findElements(tree, (element) => element.type === 'pre' && element.props?.children === 'diff --git a\/src\/file.ts b\/src\/file.ts').length, 1);
+    assert.equal(findElements(tree, (element) => element.type === 'p'
+      && Array.isArray(element.props?.children) && element.props.children.join('') === '另有 1 个未跟踪文件；文件内容未载入预览。').length, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }

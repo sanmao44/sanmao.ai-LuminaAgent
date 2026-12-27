@@ -108,6 +108,7 @@ export default function AgentCommandSteps({ steps, expandAll = false, live = fal
               <dt>耗时</dt><dd>{step.state === 'running' && !step.durationMs ? '—' : `${(step.durationMs / 1_000).toFixed(2)} 秒`}</dd>
             </dl>
             {step.error ? <p>{step.error}</p> : null}
+            {step.errorCode ? <dl><dt>错误代码</dt><dd><code>{step.errorCode}</code></dd></dl> : null}
             {step.stdout ? <div><small>标准输出</small><CommandOutput text={step.stdout} live={live && step.state === 'running'} /></div> : null}
             {step.stderr ? <div><small>标准错误</small><CommandOutput text={step.stderr} live={live && step.state === 'running'} /></div> : null}
             {step.outputTruncated ? <small>输出已限长或隐藏敏感内容。</small> : null}
