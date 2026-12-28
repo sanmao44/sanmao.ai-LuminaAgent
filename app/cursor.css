@@ -145,7 +145,6 @@ textarea:disabled,
 }
 
 .canvas-stage.is-cursor-selecting,
-.canvas-stage.is-cursor-selecting *,
 .canvas-stage.is-cursor-referencing,
 .canvas-stage.is-cursor-referencing *,
 .canvas-stage.is-cursor-connecting,
@@ -273,7 +272,6 @@ textarea:disabled,
 }
 
 .canvas-stage.is-cursor-selecting,
-.canvas-stage.is-cursor-selecting *,
 .canvas-stage.is-cursor-connecting,
 .canvas-stage.is-cursor-connecting * {
   cursor: var(--cursor-crosshair) !important;

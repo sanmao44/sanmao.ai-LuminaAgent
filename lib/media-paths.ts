@@ -59,10 +59,10 @@ export function legacyCheckoutMediaDirectories(kind: MediaKind, cwd = process.cw
   const root = path.resolve(cwd);
   const directory = MEDIA_DIRECTORY_NAMES[kind];
   return [
-    path.join(root, '.data', 'media', directory),
-    path.join(root, '.data', directory),
-    path.join(root, 'data', 'media', directory),
-    path.join(root, 'data', directory),
+    path.join(/*turbopackIgnore: true*/ root, '.data', 'media', directory),
+    path.join(/*turbopackIgnore: true*/ root, '.data', directory),
+    path.join(/*turbopackIgnore: true*/ root, 'data', 'media', directory),
+    path.join(/*turbopackIgnore: true*/ root, 'data', directory),
   ];
 }
 

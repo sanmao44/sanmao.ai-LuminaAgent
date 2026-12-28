@@ -153,7 +153,7 @@ html[data-theme="dark"] .canvas-edge-visual{--edge-flow-tip:color-mix(in srgb,va
 @keyframes canvas-edge-related-dashes{from{stroke-dashoffset:0}to{stroke-dashoffset:-32}}
 .canvas-edge-visual .canvas-edge.related{stroke:var(--edge-flow-guide);stroke-width:1.4;stroke-dasharray:7 9;stroke-linecap:round;filter:none;animation:canvas-edge-related-dashes 1.6s linear infinite}
 .canvas-edge-visual .canvas-edge.related-static{stroke-dasharray:7 9;stroke-linecap:round;animation:none!important;filter:none}
-.canvas-stage.is-panning :is(.canvas-edge.related,.canvas-edge-flow-stroke){animation-play-state:paused!important}
+.canvas-stage.is-panning :is(.canvas-edge.related,.canvas-edge-flow-stroke){animation-play-state:paused!important}.canvas-stage.is-cursor-selecting :is(.canvas-edge.related,.canvas-edge-flow-stroke){animation-play-state:paused!important}
 html[data-motion="off"] .canvas-edge-related-flow{display:none}
 html[data-motion="off"] :is(.canvas-edge.related,.canvas-edge-flow-stroke){animation:none!important}
 @media(prefers-reduced-motion:reduce){html:not([data-motion="on"]) .canvas-edge-related-flow{display:none}html:not([data-motion="on"]) :is(.canvas-edge.related,.canvas-edge-flow-stroke){animation:none!important}}
@@ -168,7 +168,7 @@ html[data-motion="off"] :is(.canvas-edge.related,.canvas-edge-flow-stroke){anima
 .canvas-stage select,.canvas-stage button:not(.canvas-port){cursor:pointer}.canvas-stage .canvas-port{cursor:crosshair}
 .canvas-node-editor,.canvas-node-editor-popover,.canvas-node-parameters,.canvas-text-lightbox{cursor:default}
 .canvas-stage.is-cursor-panning,.canvas-stage.is-cursor-panning *{cursor:grabbing!important}
-.canvas-stage.is-cursor-selecting,.canvas-stage.is-cursor-selecting *{cursor:crosshair!important}
+.canvas-stage.is-cursor-selecting{cursor:crosshair!important}
 .canvas-stage.is-cursor-connecting,.canvas-stage.is-cursor-connecting *{cursor:crosshair!important}
 .canvas-stage.is-cursor-dragging,.canvas-stage.is-cursor-dragging *{cursor:grabbing!important}
 .canvas-stage.is-cursor-resizing,.canvas-stage.is-cursor-resizing *{cursor:nwse-resize!important}

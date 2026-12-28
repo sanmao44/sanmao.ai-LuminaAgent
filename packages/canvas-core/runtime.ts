@@ -140,11 +140,19 @@ export class CanvasCore<TDocument extends CanvasCoreDocument> {
     const nodeIds = new Set(this.current.nodes.map((node) => node.id));
     const groupIds = new Set(this.current.groups.map((group) => group.id));
     const edgeIds = new Set(this.current.edges.map((edge) => edge.id));
-    this.selected = {
+    const next = {
       nodeIds: [...new Set(selection.nodeIds)].filter((id) => nodeIds.has(id)),
       ...(selection.groupId && groupIds.has(selection.groupId) ? { groupId: selection.groupId } : {}),
       ...(selection.edgeId && edgeIds.has(selection.edgeId) ? { edgeId: selection.edgeId } : {}),
     };
+    const unchanged =
+      next.nodeIds.length === this.selected.nodeIds.length &&
+      next.nodeIds.every((id, index) => id === this.selected.nodeIds[index]) &&
+      next.groupId === this.selected.groupId &&
+      next.edgeId === this.selected.edgeId;
+    if (unchanged) return this.selected;
+
+    this.selected = next;
     this.notify();
     return this.selected;
   }

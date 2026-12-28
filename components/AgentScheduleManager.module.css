@@ -501,7 +501,7 @@
   border: 1px solid var(--line);
   border-radius: 11px;
   background: var(--panel);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: var(--shadow-soft);
 }
 
 .calendarHeader {

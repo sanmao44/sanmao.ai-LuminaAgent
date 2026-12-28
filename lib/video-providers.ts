@@ -1015,7 +1015,7 @@ export async function runJimengVideo(provider: RuntimeProvider, rawModelId: stri
     const match = value.match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
     if (!match) throw new VideoProviderError('即梦 CLI 输入文件格式无效');
     const ext = String(match[1] || 'application/octet-stream').split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
-    const file = path.join(tempDir, `${name}.${ext}`);
+    const file = path.join(/*turbopackIgnore: true*/ tempDir, `${name}.${ext}`);
     const bytes = match[2] ? Buffer.from(match[3], 'base64') : Buffer.from(decodeURIComponent(match[3]), 'utf8');
     await writeFile(file, bytes, { flag: 'wx' });
     tempFiles.push(file);

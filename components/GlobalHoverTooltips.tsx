@@ -76,6 +76,10 @@ export default function GlobalHoverTooltips() {
 
     const isCloseTooltip = (value: string | null | undefined) => Boolean(value?.trim().startsWith("关闭"));
     const isCloseAction = (element: HTMLElement) => isCloseTooltip(element.getAttribute("aria-label")) || isCloseTooltip(element.getAttribute("title"));
+    // Both title writers must respect the same boundary. Otherwise an icon inside
+    // a local tooltip repeatedly gains and loses its title in the observer.
+    const skipsGlobalTooltip = (element: HTMLElement) =>
+      Boolean(element.closest("[data-global-tooltip-disabled]") || element.closest("[data-tooltip]"));
 
     const syncActionTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
@@ -88,18 +92,16 @@ export default function GlobalHoverTooltips() {
         generatedActionTitles.delete(element);
         return;
       }
-      const visibleText = hasVisibleText(element);
-
-      if (element.closest("[data-global-tooltip-disabled]") || element.hasAttribute("data-tooltip") || element.matches(".sidebar-toggle")) {
-        if (currentTitle !== null && (element.closest("[data-global-tooltip-disabled]") || element.hasAttribute("data-tooltip"))) {
+      const skip = skipsGlobalTooltip(element);
+      if (skip || element.matches(".sidebar-toggle")) {
+        if (currentTitle !== null && (skip || currentTitle === generatedTitle)) {
           element.removeAttribute("title");
         }
-        if (generatedTitle !== undefined && currentTitle === generatedTitle) element.removeAttribute("title");
         generatedActionTitles.delete(element);
         return;
       }
 
-      if (visibleText) {
+      if (hasVisibleText(element)) {
         const titleIsTooLong = (currentTitle?.trim().length || 0) > 80;
         if (currentTitle !== null && (!isTextTruncated(element) || titleIsTooLong)) element.removeAttribute("title");
         generatedActionTitles.delete(element);
@@ -145,7 +147,7 @@ export default function GlobalHoverTooltips() {
         element.removeAttribute("data-tooltip");
         return;
       }
-      if (element.closest("[data-global-tooltip-disabled]") || element.closest("[data-tooltip]")) {
+      if (skipsGlobalTooltip(element)) {
         if (observedTextElements.delete(element)) resizeObserver?.unobserve(element);
         removeGeneratedTextTitle(element);
         if (element.hasAttribute("title")) element.removeAttribute("title");
@@ -208,6 +210,7 @@ export default function GlobalHoverTooltips() {
 
     const syncVisibleTextTooltip = (element: HTMLElement) => {
       if (element === activeElement) return;
+      if (!element.hasAttribute("title") && !element.hasAttribute("data-tooltip")) return;
       if (isCloseAction(element)) {
         if (element.hasAttribute("title")) element.removeAttribute("title");
         element.removeAttribute("data-tooltip");
@@ -249,6 +252,8 @@ export default function GlobalHoverTooltips() {
 
     const syncAncestors = (node: Node) => {
       let element = node instanceof Element ? node : node.parentElement;
+      // Changes to live readouts must not measure text up to the entire workspace.
+      if (element?.closest("[data-global-tooltip-disabled]")) return;
       for (let depth = 0; element && depth < 6; depth += 1, element = element.parentElement) {
         syncElement(element);
       }
@@ -268,7 +273,7 @@ export default function GlobalHoverTooltips() {
       if (!(target instanceof Element)) return null;
       const element = target.closest<HTMLElement>(TOOLTIP_SELECTOR);
       if (!(element instanceof HTMLElement)) return null;
-      if (isCloseAction(element) || element.closest("[data-tooltip]") || element.closest("[data-global-tooltip-disabled]")) return null;
+      if (isCloseAction(element) || skipsGlobalTooltip(element)) return null;
       if (hasVisibleText(element) && (!isTextTruncated(element) || (element.textContent || "").trim().length > shortTooltipLimit(element))) return null;
       return element;
     };

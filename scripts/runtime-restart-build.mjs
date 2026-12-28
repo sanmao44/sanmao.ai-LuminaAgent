@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -48,6 +48,14 @@ export function reuseRuntimeRestartBuildCaches(root, sourceDistDirectory, target
     // fetch/image caches stay private to the old server during this build.
     for (const cacheName of ['webpack', 'swc']) {
       linkedFiles += linkCacheTree(path.join(sourceCache, cacheName), path.join(targetCache, cacheName));
+    }
+    const typeScriptBuildInfo = path.join(sourceCache, '.tsbuildinfo');
+    if (existsSync(typeScriptBuildInfo)) {
+      const buildInfoStat = lstatSync(typeScriptBuildInfo);
+      if (!buildInfoStat.isFile() || buildInfoStat.isSymbolicLink()) throw new Error('TypeScript 缓存文件无效。');
+      mkdirSync(targetCache, { recursive: true });
+      copyFileSync(typeScriptBuildInfo, path.join(targetCache, '.tsbuildinfo'));
+      linkedFiles += 1;
     }
     return linkedFiles > 0;
   } catch {

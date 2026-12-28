@@ -375,7 +375,7 @@ export async function ensureRustToolchain(options: EnsureRustToolchainOptions): 
   if (!validToolchainChannel(channel)) throw new Error('项目 Rust 工具链版本不是受支持的固定 channel 或版本号。');
   const components = validateComponents(options.components);
   const targets = validateTargets(options.targets);
-  const dataRoot = options.dataDir || path.join(process.cwd(), '.data');
+  const dataRoot = options.dataDir || path.join(/*turbopackIgnore: true*/ process.cwd(), '.data');
   const rootDirectory = await ensurePrivateDirectory(dataRoot, ['agent', 'toolchains', 'rust', asset.target]);
   const releaseLock = await acquireInstallLock(rootDirectory, options.signal);
   try {

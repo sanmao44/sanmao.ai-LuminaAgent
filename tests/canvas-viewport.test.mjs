@@ -25,6 +25,25 @@ test("projects client coordinates into stage and world coordinates", () => {
   );
 });
 
+test("tracks marquee movement as client-coordinate deltas, including reverse drags", () => {
+  const startClient = { x: 612, y: 340 };
+  const startStage = { x: 272, y: 198 };
+  const endStageDelta = viewport.canvasClientToStagePoint(
+    { x: 445, y: 552 },
+    { left: startClient.x, top: startClient.y },
+  );
+
+  assert.deepEqual(
+    {
+      x: startStage.x,
+      y: startStage.y,
+      w: endStageDelta.x,
+      h: endStageDelta.y,
+    },
+    { x: 272, y: 198, w: -167, h: 212 },
+  );
+});
+
 test("world to stage projection preserves the camera transform", () => {
   const camera = { x: -140, y: 72, zoom: 0.5 };
   const world = { x: 320, y: 180 };

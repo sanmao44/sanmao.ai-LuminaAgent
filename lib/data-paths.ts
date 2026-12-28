@@ -50,7 +50,7 @@ function installedDataDir(env: DataProfileEnv) {
 function findGitEntry(start: string) {
   let current = path.resolve(start);
   while (true) {
-    const gitPath = path.join(current, '.git');
+    const gitPath = path.join(/*turbopackIgnore: true*/ current, '.git');
     try {
       const info = statSync(gitPath);
       return { root: current, gitPath, isDirectory: info.isDirectory() };
@@ -114,12 +114,12 @@ export function resolveDataProfile(cwd = process.cwd(), env: DataProfileEnv = pr
     return { mode: 'installed', rootDir: root, dataDir, providerConfigDir: providerOverride || dataDir, override: false };
   }
 
-  const dataDir = path.join(root, '.data');
+  const dataDir = path.join(/*turbopackIgnore: true*/ root, '.data');
   return {
     mode: 'development',
     rootDir: root,
     dataDir,
-    providerConfigDir: providerOverride || path.join(resolveMainWorktreeRoot(root) || root, '.data'),
+    providerConfigDir: providerOverride || path.join(/*turbopackIgnore: true*/ resolveMainWorktreeRoot(root) || root, '.data'),
     override: false,
   };
 }

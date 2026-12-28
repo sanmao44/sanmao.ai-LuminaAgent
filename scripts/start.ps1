@@ -820,7 +820,7 @@ function Remove-SanmaoStaleNextBuildLock {
   }
 }
 
-function Wait-SanmaoNextBuildLock([int]$TimeoutMinutes = 30) {
+function Wait-SanmaoNextBuildLock([int]$TimeoutMinutes = 60) {
   $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
   $reported = $false
   while (-not (Remove-SanmaoStaleNextBuildLock)) {
@@ -830,7 +830,7 @@ function Wait-SanmaoNextBuildLock([int]$TimeoutMinutes = 30) {
       $reported = $true
     }
     if ((Get-Date) -ge $deadline) {
-      Fail "等待另一个网页构建超过 $TimeoutMinutes 分钟。请关闭占用此项目的其他构建窗口后重试。"
+      Fail "等待另一个网页构建超过 $TimeoutMinutes 分钟。请检查是否有卡住的构建窗口。"
     }
     Start-Sleep -Seconds 2
   }
@@ -1139,14 +1139,24 @@ function Release-LauncherMutex {
 # building/starting, a second double-click waits and then reuses the service.
 $script:LauncherMutex = New-Object System.Threading.Mutex($false, 'SanmaoAILauncherPreflight')
 $acquired = $false
-try {
-  $acquired = $script:LauncherMutex.WaitOne(90000)
-} catch {
-  # An abandoned mutex is still acquired by the current process.
-  $acquired = $true
-}
-if (-not $acquired) {
-  Fail '另一个启动器正在运行，请稍候再试。'
+$launcherMutexDeadline = (Get-Date).AddMinutes(60)
+$nextLauncherMutexNotice = (Get-Date).AddSeconds(30)
+while (-not $acquired) {
+  if ((Get-Date) -ge $launcherMutexDeadline) {
+    Release-LauncherMutex
+    Fail '已有启动任务超过 60 分钟仍未结束，请检查启动器日志。'
+  }
+  try {
+    $acquired = $script:LauncherMutex.WaitOne(30000)
+  } catch {
+    # An abandoned mutex is still acquired by the current process.
+    $acquired = $true
+  }
+  if (-not $acquired -and (Get-Date) -ge $nextLauncherMutexNotice) {
+    Write-Host '已有启动任务正在构建或启动，当前窗口会继续等待。' -ForegroundColor Yellow
+    Write-SanmaoLauncherLog '已有启动任务正在构建或启动，当前窗口继续等待。' 'WARN'
+    $nextLauncherMutexNotice = (Get-Date).AddMinutes(1)
+  }
 }
 
 
@@ -1398,11 +1408,11 @@ if ($BuildOnly.IsPresent) {
     Write-Error '找不到重启构建进程脚本。'
     exit 1
   }
-  $buildLockDeadline = (Get-Date).AddMinutes(30)
+  $buildLockDeadline = (Get-Date).AddMinutes(60)
   while (-not (Remove-SanmaoStaleNextBuildLock)) {
     Write-SanmaoRuntimeProgress -Percent 55 -Message '检测到另一个网页构建仍在运行，正在等待它完成。'
     if ((Get-Date) -ge $buildLockDeadline) {
-      Write-Error '等待另一个网页构建超过 30 分钟，请关闭其他构建窗口后重试。'
+      Write-Error '等待另一个网页构建超过 60 分钟，请检查是否有卡住的构建窗口。'
       exit 1
     }
     Start-Sleep -Seconds 2
@@ -1461,10 +1471,10 @@ if ($SkipBuild.IsPresent) {
     Write-Host '等待期间另一个启动器已构建当前代码，复用其构建产物。' -ForegroundColor Green
   } else {
   Write-Host '需要重新构建（首次运行或代码有更新）。只需等这一次，之后启动会直接跳过构建。' -ForegroundColor Yellow
-  Write-Host '使用 webpack 构建，避免 Turbopack 在中文内容中的字符边界崩溃。' -ForegroundColor Yellow
+  Write-Host '使用 Turbopack 执行生产构建。' -ForegroundColor Yellow
   Write-SanmaoRuntimeProgress -Percent 55 -Message 'Next.js 将检查 TypeScript 并构建网页。'
-  # Capture the version this single webpack build is intended to include. If
-  # source edits continue during webpack, the saved fingerprint stays behind;
+  # Capture the version this single production build is intended to include. If
+  # source edits continue during the build, the saved fingerprint stays behind;
   # the next launcher run will build those edits once.
   $buildSourceFingerprint = Get-SanmaoSourceFingerprint
   Remove-Item -LiteralPath $serverStdoutPath, $serverStderrPath -Force -ErrorAction SilentlyContinue

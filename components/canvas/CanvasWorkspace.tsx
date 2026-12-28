@@ -746,6 +746,8 @@ type Interaction =
       pointerId: number;
       startX: number;
       startY: number;
+      startStageX: number;
+      startStageY: number;
       changed: boolean;
       additive: boolean;
       baseSelection: string[];
@@ -886,7 +888,7 @@ export default function SuperCanvas() {
   const [creativeProjects, setCreativeProjects] = useState<CreativeProject[]>([]);
   const [projectVisualReferences, setProjectVisualReferences] = useState<ProjectVisualReference[]>([]);
   const [activeProjectId, setActiveProjectId] = useState("");
-  const [workspaceContext, setWorkspaceContext] = useState<WorkspaceContext>(() => readWorkspaceContext());
+  const [workspaceContext] = useState<WorkspaceContext>(() => readWorkspaceContext());
   const projectBriefRef = useRef<CreativeProjectBrief | null>(null);
   const runTrackedCanvasImageRequest = useCallback(async (input: Parameters<typeof generateCanvasImage>[0]) => {
     const requestInput = { ...input, projectBrief: input.projectBrief ?? projectBriefRef.current };
@@ -1380,13 +1382,12 @@ export default function SuperCanvas() {
     assetIds: selectedAssetIds,
   }), [activeProjectId, currentProject?.projectId, selectedAssetIds, selectedIds, workspaceContext]);
   useEffect(() => {
-    const next = updateWorkspaceContext({
+    updateWorkspaceContext({
       creativeProjectId: currentProject?.projectId || workspaceContext.creativeProjectId,
       canvasId: activeProjectId || undefined,
       selectedNodeIds: [...selectedIds],
       assetIds: selectedAssetIds,
     });
-    setWorkspaceContext(next);
   }, [activeProjectId, currentProject?.projectId, selectedAssetIds, selectedIds, workspaceContext.creativeProjectId]);
   const selectedNodes = useMemo(
     () => document.nodes.filter((node) => selectedIds.has(node.id)),
@@ -1533,7 +1534,6 @@ export default function SuperCanvas() {
       document,
       visibleCanvasNodes,
       stageSize,
-      selectedIds,
       draggingNodeIds,
     ),
     [document.camera, document.nodes, visibleCanvasNodes, stageSize, selectedIds, draggingNodeIds],
@@ -1543,8 +1543,6 @@ export default function SuperCanvas() {
       document,
       document.groups,
       stageSize,
-      selectedGroupId,
-      selectedIds,
       draggingNodeIds,
     ),
     [document, stageSize, selectedGroupId, selectedIds, draggingNodeIds],
@@ -3069,17 +3067,33 @@ export default function SuperCanvas() {
       return next;
     });
   }, []);
+  const marqueeRect = useCallback((
+    interaction: Extract<Interaction, { kind: "marquee" }>,
+    clientX: number,
+    clientY: number,
+  ) => {
+    const delta = canvasClientToStagePoint(
+      { x: clientX, y: clientY },
+      { left: interaction.startX, top: interaction.startY },
+    );
+    return {
+      x: interaction.startStageX,
+      y: interaction.startStageY,
+      w: delta.x,
+      h: delta.y,
+    };
+  }, []);
+
   const resolveMarquee = useCallback((
     interaction: Extract<Interaction, { kind: "marquee" }>,
     clientX: number,
     clientY: number,
   ) => {
-    const start = stagePoint(interaction.startX, interaction.startY);
-    const point = stagePoint(clientX, clientY);
-    const left = Math.min(start.x, point.x);
-    const right = Math.max(start.x, point.x);
-    const top = Math.min(start.y, point.y);
-    const bottom = Math.max(start.y, point.y);
+    const marquee = marqueeRect(interaction, clientX, clientY);
+    const left = Math.min(marquee.x, marquee.x + marquee.w);
+    const right = Math.max(marquee.x, marquee.x + marquee.w);
+    const top = Math.min(marquee.y, marquee.y + marquee.h);
+    const bottom = Math.max(marquee.y, marquee.y + marquee.h);
     const { camera, nodes } = canvasCoreRef.current.document();
     const nodeIds = nodes
       .filter((node) => {
@@ -3094,17 +3108,12 @@ export default function SuperCanvas() {
       })
       .map((node) => node.id);
     return {
-      marquee: {
-        x: start.x,
-        y: start.y,
-        w: point.x - start.x,
-        h: point.y - start.y,
-      },
+      marquee,
       selectedNodeIds: interaction.additive
         ? [...new Set([...interaction.baseSelection, ...nodeIds])]
         : nodeIds,
     };
-  }, [stagePoint]);
+  }, [marqueeRect]);
 
   const startMarquee = useCallback(
     (event: ReactPointerEvent) => {
@@ -3115,13 +3124,15 @@ export default function SuperCanvas() {
       const baseSelection = event.shiftKey ? [...selectedIds] : [];
       marqueeRef.current?.update(
         { x: point.x, y: point.y, w: 0, h: 0 },
-        baseSelection.length,
+        null,
       );
       interactionRef.current = {
         kind: "marquee",
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
+        startStageX: point.x,
+        startStageY: point.y,
         changed: false,
         additive: event.shiftKey,
         baseSelection,
@@ -3247,15 +3258,15 @@ export default function SuperCanvas() {
       // pickers, minimap). Panning must work across nodes/groups/canvas content
       // even when the pointer starts on top of a node.
       if (panIntent && overUiOverlay) return;
-      setConnectionNodePicker(null);
-      setDraggingNodeIds(new Set());
-      setQuickToolbarNodeId(null);
       if (
         !panIntent &&
         event.button === 0 &&
         !referencePicker
       )
         return startMarquee(event);
+      setConnectionNodePicker(null);
+      setDraggingNodeIds(new Set());
+      setQuickToolbarNodeId(null);
       event.preventDefault();
       interactionRef.current = {
         kind: "pan",
@@ -3770,15 +3781,12 @@ export default function SuperCanvas() {
           interaction.frameId = window.requestAnimationFrame(() => {
             interaction.frameId = null;
             if (interactionRef.current !== interaction) return;
-            const preview = resolveMarquee(
+            const marquee = marqueeRect(
               interaction,
               interaction.pendingClientX,
               interaction.pendingClientY,
             );
-            marqueeRef.current?.update(
-              preview.marquee,
-              preview.selectedNodeIds.length,
-            );
+            marqueeRef.current?.update(marquee, null);
           });
         }
       }
@@ -3799,7 +3807,7 @@ export default function SuperCanvas() {
         );
       }
     },
-    [notify, resolveMarquee, setDoc, snapEnabled, stagePoint, updateDoc, visibleCanvasNodeIds],
+    [marqueeRect, notify, setDoc, snapEnabled, stagePoint, updateDoc, visibleCanvasNodeIds],
   );
 
   const finishInteraction = useCallback(
@@ -3855,13 +3863,18 @@ export default function SuperCanvas() {
             event.clientX,
             event.clientY,
           );
-          setSelectedIds(new Set(preview.selectedNodeIds));
-          setSelectedGroupId(null);
+          const selection = canvasCoreRef.current.selection();
+          canvasCoreRef.current.setSelection({
+            ...selection,
+            nodeIds: preview.selectedNodeIds,
+            groupId: undefined,
+          });
         } else if (!interaction.additive) {
           // Restore the old blank-canvas click behavior after the left button
           // became the marquee gesture: close node editors and other overlays.
           clearSelection();
         }
+        setCursorTask(referencePicker ? "referencing" : "idle");
       }
       if (interaction.kind === "connect") {
         const point = stagePoint(event.clientX, event.clientY);
@@ -3998,10 +4011,12 @@ export default function SuperCanvas() {
         setQuickToolbarNodeId(null);
       setNodeGestureActive(false);
       interactionRef.current = null;
-      setDraggingNodeIds(new Set());
-      setSnapGuides([]);
-      setPanActive(false);
-      setCursorTask(referencePicker ? "referencing" : "idle");
+      if (interaction.kind !== "marquee") {
+        setDraggingNodeIds(new Set());
+        setSnapGuides([]);
+        setPanActive(false);
+        setCursorTask(referencePicker ? "referencing" : "idle");
+      }
       marqueeRef.current?.clear();
       if (middleButtonPanPointerIdRef.current === event.pointerId)
         middleButtonPanPointerIdRef.current = null;
@@ -4044,15 +4059,17 @@ export default function SuperCanvas() {
       interactionRef.current = null;
       if (middleButtonPanPointerIdRef.current === event.pointerId)
         middleButtonPanPointerIdRef.current = null;
-      setNodeGestureActive(false);
-      setDraggingNodeIds(new Set());
-      setSnapGuides([]);
-      setPanActive(false);
-      setCursorTask(referencePicker ? "referencing" : "idle");
+      if (interaction.kind !== "marquee") {
+        setNodeGestureActive(false);
+        setDraggingNodeIds(new Set());
+        setSnapGuides([]);
+        setPanActive(false);
+        setCursorTask(referencePicker ? "referencing" : "idle");
+        setConnection(null);
+        setConnectionNodePicker(null);
+        setConnectionTargetId(null);
+      } else setCursorTask(referencePicker ? "referencing" : "idle");
       marqueeRef.current?.clear();
-      setConnection(null);
-      setConnectionNodePicker(null);
-      setConnectionTargetId(null);
       try {
         stageRef.current?.releasePointerCapture(event.pointerId);
       } catch {

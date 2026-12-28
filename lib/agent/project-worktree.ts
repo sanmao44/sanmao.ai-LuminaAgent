@@ -98,8 +98,8 @@ function existingWorktreePathIsSafe(root: string, relative: string) {
 
 function ensureGitMetadataDirectory(root: string) {
   try {
-    const gitDirectory = lstatSync(path.join(root, '.git'));
-    const infoDirectory = lstatSync(path.join(root, '.git', 'info'));
+    const gitDirectory = lstatSync(path.join(/*turbopackIgnore: true*/ root, '.git'));
+    const infoDirectory = lstatSync(path.join(/*turbopackIgnore: true*/ root, '.git', 'info'));
     return gitDirectory.isDirectory() && !gitDirectory.isSymbolicLink()
       && infoDirectory.isDirectory() && !infoDirectory.isSymbolicLink();
   } catch { return false; }

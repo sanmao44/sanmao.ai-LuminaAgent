@@ -43,6 +43,21 @@ test('CanvasCore keeps selection and viewport outside document operations', () =
   assert.equal(core.history().past.length, 0);
 });
 
+test('CanvasCore does not notify projections for an unchanged normalized selection', () => {
+  const core = new CanvasCore(document([{ id: 'a' }]));
+  let notifications = 0;
+  const unsubscribe = core.subscribe(() => { notifications += 1; });
+
+  const selected = core.setSelection({ nodeIds: ['a'] });
+  assert.equal(notifications, 1);
+  assert.equal(core.setSelection({ nodeIds: ['a', 'missing', 'a'] }), selected);
+  assert.equal(notifications, 1);
+
+  core.setSelection({ nodeIds: [] });
+  assert.equal(notifications, 2);
+  unsubscribe();
+});
+
 test('CanvasCore caps history and clears redo after a new operation', () => {
   const core = new CanvasCore(document(), { maxHistory: 2 });
   for (let index = 1; index <= 3; index += 1) {

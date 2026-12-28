@@ -66,7 +66,7 @@ test("canvas cursor follows the active pointer task", () => {
   assert.match(component, /setCursorTask\("dragging"\)/);
   assert.match(component, /setCursorTask\("copying"\)/);
   assert.match(viewport, /data-canvas-cursor-task=\{cursorTask\}/);
-  assert.match(css, /\.canvas-stage\.is-cursor-selecting,\.canvas-stage\.is-cursor-selecting \*\{cursor:crosshair!important\}/);
+  assert.match(css, /\.canvas-stage\.is-cursor-selecting\{cursor:crosshair!important\}/);
   assert.match(css, /\.canvas-stage\.is-cursor-connecting,\.canvas-stage\.is-cursor-connecting \*\{cursor:crosshair!important\}/);
   assert.match(css, /\.canvas-stage\.is-cursor-resizing,\.canvas-stage\.is-cursor-resizing \*\{cursor:nwse-resize!important\}/);
   assert.match(css, /\.canvas-stage\.is-cursor-dragging,\.canvas-stage\.is-cursor-dragging \*\{cursor:grabbing!important\}/);
