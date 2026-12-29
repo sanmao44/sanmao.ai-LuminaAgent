@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import SelectMenu from '@/components/SelectMenu';
 import { AGENT_CONNECT_MODEL_KINDS, type AgentConnectModelKind, type AgentConnectModelSettings, type AgentConnectModels } from '@/packages/contracts/agent-connect';
 import { connectModels } from './agentConnectClient';
 import AgentConnectPermissions from './AgentConnectPermissions';
@@ -23,6 +24,38 @@ const installInstruction = [
 ].join('\n');
 
 const labels: Record<AgentConnectModelKind, string> = { chat: '对话', image: '图片', video: '视频', audio: '配音' };
+
+export function AgentConnectModelGrid({ options, selection, disabled, onChange }: AgentConnectModelSettings & {
+  disabled: boolean;
+  onChange: (next: AgentConnectModels) => void;
+}) {
+  return <div className={styles.modelGrid}>
+    {AGENT_CONNECT_MODEL_KINDS.map(kind => {
+      const label = labels[kind] + '模型';
+      const models = options.filter(item => item.kind === kind);
+      const current = selection[kind];
+      const selected = models.find(item => item.id === current);
+      const missing = current !== 'off' && current !== 'auto' && !selected;
+      return <div key={kind} className={styles.modelField}>
+        <span>{label}</span>
+        <SelectMenu
+          ariaLabel={label}
+          value={current}
+          disabled={disabled}
+          menuClassName={styles.modelMenu}
+          triggerLabel={selected && `${selected.displayName} · ${selected.providerName}`}
+          options={[
+            { value: 'auto', label: '自动选择' },
+            { value: 'off', label: '关闭此类调用' },
+            ...(missing ? [{ value: current, label: '原模型已不可用，请重新选择', disabled: true }] : []),
+            ...models.map(model => ({ value: model.id, label: model.displayName, description: model.providerName })),
+          ]}
+          onChange={value => onChange({ ...selection, [kind]: value })}
+        />
+      </div>;
+    })}
+  </div>;
+}
 
 function ModelSettings({ active }: { active: boolean }) {
   const [saved, setSaved] = useState<AgentConnectModelSettings | null>(null);
@@ -64,25 +97,10 @@ function ModelSettings({ active }: { active: boolean }) {
         </div>
         <button type="button" className={styles.secondary} disabled={saving} onClick={() => refresh(value => value + 1)}>刷新列表</button>
       </div>
-      {saved && selection ? <div className={styles.modelGrid}>
-        {AGENT_CONNECT_MODEL_KINDS.map(kind => {
-          const options = saved.options.filter(item => item.kind === kind);
-          const current = selection[kind];
-          const missing = current !== 'off' && current !== 'auto' && !options.some(item => item.id === current);
-          return <label key={kind}>
-            <span>{labels[kind]}模型</span>
-            <select value={current} disabled={saving} onChange={event => {
-              setDraft({ ...selection, [kind]: event.target.value });
-              setMessage(''); setError('');
-            }}>
-              <option value="auto">自动选择</option>
-              <option value="off">关闭此类调用</option>
-              {missing && <option value={current} disabled>原模型已不可用，请重新选择</option>}
-              {options.map(model => <option key={model.id} value={model.id}>{model.providerName} · {model.displayName}</option>)}
-            </select>
-          </label>;
-        })}
-      </div> : !loadError && <p className={styles.note}>正在读取模型库…</p>}
+      {saved && selection ? <AgentConnectModelGrid
+        options={saved.options} selection={selection} disabled={saving}
+        onChange={next => { setDraft(next); setMessage(''); setError(''); }}
+      /> : !loadError && <p className={styles.note}>正在读取模型库…</p>}
       <p className={styles.note}>自动选择时，获授权的智能体可指定同类模型。对话需单独授权，不会更换外部客户端的主模型。</p>
       {(error || loadError) && <p role="alert" className={styles.error}>{error || loadError}</p>}
       <div className={styles.actions}>

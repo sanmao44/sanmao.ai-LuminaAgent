@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
+import SelectMenu from '@/components/SelectMenu';
 import { AGENT_CONNECT_MINUTES, type AgentConnectDecision, type AgentConnectMode, type AgentConnectSettingsState } from '@/packages/contracts/agent-connect';
 import { connectPermissions } from './agentConnectClient';
 import styles from './AgentConnectSettings.module.css';
@@ -65,9 +66,11 @@ function ConnectionRow({ connection, services, busy, decide }: {
           <label><input type="radio" name={groupId} checked={!full} onChange={() => setMode('read')} />只读</label>
           <label><input type="radio" name={groupId} checked={full} onChange={() => setMode('full')} />完整操作</label>
         </>}
-        <label>有效期<select value={minutes} onChange={event => setMinutes(event.target.value === '480' ? 480 : 60)}>
-          {AGENT_CONNECT_MINUTES.map(value => <option key={value} value={value}>{value / 60} 小时</option>)}
-        </select></label>
+        <div className={styles.durationField}>
+          <span>有效期</span>
+          <SelectMenu ariaLabel="授权有效期" value={minutes} disabled={busy} onChange={setMinutes}
+            options={AGENT_CONNECT_MINUTES.map(value => ({ value, label: `${value / 60} 小时` }))} />
+        </div>
       </div>
       {full && <p className={styles.warning}>所选服务允许的写入、删除、提交或桌面操作将不再逐次询问。仅授权可信的智能体。文件服务仍受目录限制，已禁用工具仍不可用。</p>}
       <div className={styles.actions}>

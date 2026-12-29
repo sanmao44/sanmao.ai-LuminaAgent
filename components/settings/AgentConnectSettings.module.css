@@ -121,12 +121,49 @@
 
 .modelGrid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(245px, 40%)), 1fr)); }
 
-.modelGrid label {
+.modelField {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--type-control, 13px);
   font-weight: 600;
+}
+
+.durationField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.durationField :global(.select-menu) { width: 106px; }
+
+.card :global(.select-menu-trigger) {
+  min-height: var(--control-height-sm, 36px);
+  padding: 8px 10px;
+  border-radius: var(--radius-control, 8px);
+  font-weight: 500;
+}
+
+.card :global(.select-menu .select-menu-trigger-copy),
+.modelMenu :global(.select-menu-option-copy strong) { font-size: var(--type-control, 13px); }
+
+.modelMenu:global(.select-menu-popover) {
+  background: var(--panel);
+  overscroll-behavior: contain;
+}
+.modelMenu :global(.select-menu-option-copy) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+}
+.modelMenu :global(.select-menu-option-copy small) { font-size: var(--type-caption, 12px); }
+.modelMenu :global(.select-menu-option-copy) :is(strong, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .connection,
@@ -146,8 +183,8 @@
 .options input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .warning { margin: 0; color: var(--warning); font-size: 13px; line-height: 1.65; }
 
-.card select,
 .secondary {
+  flex: none;
   padding: 8px 12px;
   min-width: 0;
   max-width: 100%;
@@ -157,15 +194,13 @@
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
-  background: var(--panel-2);
+  background: var(--panel);
   cursor: pointer;
 }
 
-.modelGrid select { width: 100%; text-overflow: ellipsis; }
-.card :is(select, input, .secondary):focus-visible { outline: 2px solid var(--modern-focus, var(--accent)); outline-offset: 3px; }
-.secondary { flex: none; background: var(--panel); }
+.card :is(input, .secondary):focus-visible { outline: 2px solid var(--modern-focus, var(--accent)); outline-offset: 3px; }
 .secondary:hover:not(:disabled) { background: var(--panel-2); border-color: var(--accent); }
-.card :is(select, .secondary):disabled { opacity: .6; cursor: not-allowed; }
+.secondary:disabled { opacity: .6; cursor: not-allowed; }
 
 .primaryButton {
   display: inline-flex;

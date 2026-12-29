@@ -39,6 +39,8 @@ export default function SelectMenu<T extends string | number>({ value, options, 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const highlightedIndex = open ? options.findIndex(option => option.value === highlighted) : -1;
+  const revealHighlight = useRef(false);
   const [menuStyle, setMenuStyle] = useState<Record<string, string | number>>({
     position: 'fixed',
     visibility: 'hidden',
@@ -67,9 +69,9 @@ export default function SelectMenu<T extends string | number>({ value, options, 
         viewportPadding,
         Math.min(Math.round(rect.left), window.innerWidth - width - viewportPadding),
       );
-      const below = window.innerHeight - rect.bottom - gap;
-      const above = rect.top - gap;
-      const openAbove = below < 180 && above > below;
+      const below = window.innerHeight - rect.bottom - gap - viewportPadding;
+      const above = rect.top - gap - viewportPadding;
+      const openAbove = above > below && below < maxHeight && below < (menuRef.current?.scrollHeight ?? maxHeight);
       const available = Math.max(64, Math.min(maxHeight, openAbove ? above : below));
       setMenuStyle({
         position: 'fixed',
@@ -119,7 +121,21 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     };
   }, [menuWidth, open, value]);
 
+  // Keep keyboard navigation local to the popover, without scrolling the settings page or canvas.
+  useIsomorphicLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu || !revealHighlight.current || menuStyle.visibility !== 'visible') return;
+    revealHighlight.current = false;
+    const item = menu.children[highlightedIndex];
+    if (!(item instanceof HTMLElement)) return;
+    const padding = menu.firstElementChild instanceof HTMLElement ? menu.firstElementChild.offsetTop : 0;
+    const bottom = item.offsetTop + item.offsetHeight + padding;
+    if (item.offsetTop - padding < menu.scrollTop) menu.scrollTop = item.offsetTop - padding;
+    else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
+  }, [highlightedIndex, menuStyle.visibility]);
+
   function openMenu(initialHighlight: T = value) {
+    revealHighlight.current = true;
     setMenuStyle({
       position: 'fixed',
       visibility: 'hidden',
@@ -142,6 +158,7 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     if (!enabledOptions.length) return;
     const currentIndex = Math.max(0, enabledOptions.findIndex((option) => option.value === highlighted));
     const nextIndex = (currentIndex + direction + enabledOptions.length) % enabledOptions.length;
+    revealHighlight.current = true;
     setHighlighted(enabledOptions[nextIndex].value);
   }
 
@@ -178,6 +195,9 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       choose(highlighted);
+    } else if (event.key === 'Tab' && !options.some(option => option.action || option.deletable)) {
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
     } else if (event.key === 'Escape') {
       event.preventDefault();
       setOpen(false);
@@ -202,15 +222,18 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       <span className="select-menu-trigger-copy">{triggerLabel ?? (selected?.label || '请选择')}</span>
       <span className="select-menu-chevron" aria-hidden="true"><WorkspaceIcon name="chevron" size={16} /></span>
     </button>
-    {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel} tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>
-      {options.map((option) => <button
+    {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel}
+      aria-activedescendant={highlightedIndex >= 0 ? menuId + '-' + highlightedIndex : undefined}
+      tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>
+      {options.map((option, index) => <button
+        id={menuId + '-' + index}
         type="button"
         role="option"
         aria-selected={option.value === value}
         disabled={option.disabled}
         key={String(option.value)}
         className={`select-menu-option ${option.value === value ? 'selected' : ''} ${option.value === highlighted ? 'highlighted' : ''}`.trim()}
-        onMouseEnter={() => !option.disabled && setHighlighted(option.value)}
+        onMouseMove={() => !option.disabled && option.value !== highlighted && setHighlighted(option.value)}
         onClick={() => choose(option.value)}
       >
         {option.icon && <span className="select-menu-option-icon" aria-hidden="true">{option.icon}</span>}
