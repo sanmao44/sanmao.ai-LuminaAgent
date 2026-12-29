@@ -155,8 +155,9 @@ export async function executeProjectTerminalCapability(input: {
     execution = await run(input.receipt);
     if (execution.command !== command || execution.directory !== input.directory) throw new Error('Mismatched terminal receipt');
     // Retry once only when the sandbox explicitly proves it created no child process.
-    // Unknown or started commands are never replayed.
+    // Preflight denials require a policy or host change, not another launch.
     if (execution.sandboxProcessNotStarted === true && execution.started === false
+      && execution.errorCode !== 'SANDBOX_UNAVAILABLE' && execution.errorCode !== 'POLICY_WARNING'
       && execution.exitCode === null && !execution.timedOut && !execution.cancelled
       && execution.error && !input.signal.aborted) {
       safeStartRetries = 1;

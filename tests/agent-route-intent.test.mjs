@@ -11486,8 +11486,9 @@ for (const stream of [false, true]) test(`创建软件任务用 create_tree 写�
       assert.equal(step.state, 'failed');
       assert.match(step.error, /SANDBOX_UNAVAILABLE/u);
       assert.equal(result.resultState, 'partial');
-      assert.equal(result.verificationGap, 'unconfirmed');
-      assert.match(result.message, /任务未完成/u);
+      // A confirmed preflight denial is an incomplete tool, not a missing receipt.
+      assert.equal(result.verificationGap, 'tool_incomplete');
+      assert.match(result.message, /任务尚未全部完成：project_terminal/u);
       assert.equal(existsSync(path.join(root, 'tools/tiny-tool')), false);
       t.diagnostic('PSEC unavailable: verified fail-closed behavior, not successful execution');
       return;
