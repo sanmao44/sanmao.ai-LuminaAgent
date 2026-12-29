@@ -9766,7 +9766,7 @@ export default function Page() {
                                                 className: "conversation-nav-rail",
                                                 role: "button",
                                                 tabIndex: 0,
-                                                "aria-label": "打开本次对话导航",
+                                                "aria-label": "对话导航",
                                                 onPointerLeave: closeConversationNavigator,
                                                 onClick: (event)=>{
                                                     const rail = event.currentTarget.getBoundingClientRect();
