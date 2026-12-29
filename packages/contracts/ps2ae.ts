@@ -1,26 +1,58 @@
 import { photoshopVersion } from './photoshop';
+import type { Ps2AeInspection, Ps2AePlan, Ps2AePreview } from './ps2ae-motion';
 
 /** The chat tool takes no arguments. Only a confirmed local browser may send design bytes. */
 export const PS2AE = {
   id: 'builtin-ps2ae', name: 'ps图层整理', command: '/ps2ae',
   skillPath: '/builtin-skills/ps2ae', page: '/ps2ae', api: '/api/ps2ae', download: '/api/ps2ae/download',
-  prepare: 'ps2ae_prepare', launch: 'ps2ae_launch', reveal: 'ps2ae_reveal',
+  prepare: 'ps2ae_prepare', launch: 'ps2ae_launch', reveal: 'ps2ae_reveal', send: 'ps2ae_import',
 } as const;
 
 export const PS2AE_ASSETS = {
   photoshop: 'PS2AE.jsx',
   navigator: 'PS2AE-Navigator.jsx',
+  importer: 'PS2AE-Import.jsx',
 } as const;
+export const PS2AE_FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60] as const;
+export type Ps2AeImportSettings = {
+  fps: number;
+  duration: number;
+  labels: boolean;
+  anchors: boolean;
+  navigator: boolean;
+  capture: boolean;
+  typeCopies: boolean;
+};
+export const PS2AE_IMPORT: Readonly<Ps2AeImportSettings> = {
+  fps: 25, duration: 10, labels: true, anchors: true, navigator: true, capture: true, typeCopies: false,
+};
+
+export function parsePs2AeImport(header: string | null): Ps2AeImportSettings | null {
+  if (!header || header.length > 256) return null;
+  try {
+    const value: unknown = JSON.parse(header);
+    if (!value || typeof value !== 'object' || Object.keys(value).some(key => !Object.hasOwn(PS2AE_IMPORT, key))) return null;
+    const { fps, duration, labels, anchors, navigator, capture, typeCopies = false } = value as Record<string, unknown>;
+    if (typeof fps !== 'number' || !PS2AE_FPS.some(n => n === fps) || typeof duration !== 'number' ||
+      !Number.isInteger(duration) || duration < 1 || duration > 3600 ||
+      typeof labels !== 'boolean' || typeof anchors !== 'boolean' || typeof navigator !== 'boolean' || typeof capture !== 'boolean' ||
+      typeof typeCopies !== 'boolean') return null;
+    return { fps, duration, labels, anchors, navigator, capture, typeCopies };
+  } catch { return null; }
+}
 export type Ps2AeAsset = keyof typeof PS2AE_ASSETS;
 export type Ps2AeStatus = { canLaunch: boolean };
 export type Ps2AeLaunch = 'busy' | 'unavailable' | 'starting' | 'invalid' | 'failed' | 'cancelled';
 export type Ps2AeOutput = { status: 'optimized' | 'cleanup' | 'backup'; path: string; ticket?: string; detail: string }
   | { status: 'failed'; detail: string; path?: string };
 export type Ps2AeReply = {
-  status: Ps2AeLaunch | 'blocked' | 'completed' | 'partial' | 'revealed' | 'missing';
+  status: Ps2AeLaunch | 'blocked' | 'completed' | 'partial' | 'revealed' | 'missing' | 'inspected' | 'imported' | 'sent';
   message: string;
   outputs?: Ps2AeOutput[];
+  preview?: Ps2AePreview;
+  aeFrame?: string;
 };
+export type Ps2AeDesktopResult = Ps2AeLaunch | Ps2AeOutput[] | Ps2AeInspection;
 export type Ps2AeConversationTask = {
   taskId: string;
   status: 'running' | 'completed' | 'partial' | 'failed';
@@ -35,8 +67,9 @@ export type Ps2AePort = {
   available: () => Promise<boolean>;
   chooseExecutable: () => Promise<boolean>;
   script: (asset: Ps2AeAsset) => Promise<string>;
-  launch: (signal: AbortSignal, batch?: Ps2AeBatch) => Promise<Ps2AeLaunch | Ps2AeOutput[]>;
+  launch: (signal: AbortSignal, batch?: Ps2AeBatch, plan?: Ps2AePlan) => Promise<Ps2AeDesktopResult>;
   reveal: (ticket: string) => Promise<boolean>;
+  send: (ticket: string, settings: Ps2AeImportSettings, signal: AbortSignal) => Promise<Ps2AeReply>;
   download: (ticket: string) => Promise<Ps2AeDownload | null>;
 };
 

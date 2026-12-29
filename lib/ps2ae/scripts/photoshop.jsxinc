@@ -81,8 +81,10 @@ var PSAE = (function () {
             kind: d.getInteger(s('layerKind')), visible: bool(d, 'visible'), clip: bool(d, 'group'),
             mode: typeIDToStringID(d.getEnumerationValue(s('mode'))), lock: locks(d),
             opacity: integer(d, 'opacity', 255), fill: integer(d, 'fillOpacity', 255),
-            fx: enabledFX(d), mask: bool(d, 'hasUserMask') || bool(d, 'hasVectorMask') || bool(d, 'hasFilterMask'),
+            fx: enabledFX(d), pixelMask:bool(d, 'hasUserMask'), vectorMask:bool(d, 'hasVectorMask'),
+            filterMask:bool(d, 'hasFilterMask'),
             bounds: rect(d.getObjectValue(s('bounds')))};
+        n.mask = n.pixelMask || n.vectorMask || n.filterMask;
         if (isFolder) n.children = [];
         if (n.kind === 3 && d.hasKey(s('textKey')) && d.getType(s('textKey')) == DescValueType.OBJECTTYPE) {
             var text = d.getObjectValue(s('textKey'));
@@ -324,6 +326,7 @@ var PSAE = (function () {
                     text = text && plan.parts[k].text;
                 }
                 var name = plan.fadeEnds.length === 1 ? partName(n) : partName(unit.base) + ' · 重叠部件 ' + (end-begin);
+                if (op.keepName) name = plan.fadeEnds.length === 1 ? n.name : unit.base.name;
                 id = bake(ids, name);
             }
             var layer = node(executeActionGet(byId(id)), false);
@@ -383,8 +386,8 @@ var PSAE = (function () {
             for (i = begin; i < end; i++) {
                 checkStack(part, at, plan.parts[i].ids); at += plan.parts[i].ids.length;
             }
-            var first = plan.parts[begin], name = partName(first.base);
-            if (end > begin+1) name += ' · 重叠部件 ' + (end-begin);
+            var first = plan.parts[begin], name = op.keepName ? first.base.name : partName(first.base);
+            if (end > begin+1 && !op.keepName) name += ' · 重叠部件 ' + (end-begin);
             var id = bake([part.id], name);
             parts.push({id:id, text:text, origin:first.base, trail:first.trail});
             begin = end;
@@ -426,22 +429,35 @@ var PSAE = (function () {
             applyBlend(direct, n.mode, Math.round(n.opacity * n.fill / 255), 255);
             return [direct];
         }
+        // Duplicate only inside the verified trial. A failed bake or changed
+        // composite discards both copies when the trial is rolled back.
+        var editable = null;
+        if (op.dual) {
+            editable = select(id).duplicate();
+            // Renaming a non-active copy in PS 23 can silently re-enable it.
+            editable.name = n.name + ' · 字稿';
+            select(editable.id).visible = false;
+            if (bool(executeActionGet(byId(editable.id)), 'visible')) fail('无法隐藏字稿副本。');
+        }
         var transfer = (op.outer || op.composite) && !alternative;
         if (transfer) blend(n.id, 'normal', 255, op.foldFill && n.fill ? n.fill : 255);
+        var name = op.keepName ? n.name : partName(n);
         if (op.type === 'smart' || alternative === 'wrap') {
-            selectMany(ids); id = smart(partName(n));
-        } else id = bake(ids, partName(n));
+            selectMany(ids); id = smart(name);
+        } else id = bake(ids, name);
         var part = {id:id, text:op.text};
+        if (editable) part.editable = editable.id;
         if (transfer) applyBlend(part, n.mode, op.foldFill && !n.fill ? 0 : n.opacity, op.foldFill ? 255 : n.fill);
         return [part];
     }
-    function flatten(ops, ordered, work) {
+    function flatten(ops, ordered, work, holdText) {
         for (var i = 0; i < ops.length; i++) {
             var op = ops[i];
+            op.holdText = holdText || op.holdText;
             ordered.push(op);
             op.out = [{id: op.base.id, text: op.text && !op.children}];
             if (/^(unwrap|smart|bake|split|opacity)$/.test(op.type)) work.push(op);
-            if (op.children) flatten(op.children, ordered, work);
+            if (op.children) flatten(op.children, ordered, work, op.holdText);
         }
     }
     // Move ranges from the back towards the front. If only one title has an
@@ -555,7 +571,7 @@ var PSAE = (function () {
         function collect(n) { if (n.linked) links.push({layer:n, owner:op}); }
         for (var i = 0; i < ordered.length; i++) {
             op = ordered[i];
-            if (!op.children && !blocked[op.base.id]) visit(op.stack, collect);
+            if (!op.children && op.type !== 'retain' && !blocked[op.base.id]) visit(op.stack, collect);
         }
         function commit(item, cached) {
             if (cached) {
@@ -626,10 +642,12 @@ var PSAE = (function () {
         trace(st, '开始 ' + scope.name);
         snapshot(st, st.reference);
         st.delta = null;
-        var plan = PSAEPlan.build(scope), ordered = [], work = [], safe = [], texts = [], i, j;
+        var plan = PSAEPlan.build(scope, st.request), ordered = [], work = [], safe = [], texts = [], i, j;
+        scope.expected = PSAEPlan.retained(plan.ops, plan.rules, st.notes);
+        for (var keep in plan.intact) if (plan.intact.hasOwnProperty(keep)) scope.retained[keep] = true;
         var blocked = cleanScope(st, scope, plan);
         if (st.cleanupOnly) return;
-        flatten(plan.ops, ordered, work);
+        flatten(plan.ops, ordered, work, st.settings.keepText);
         prepareLinks(st, scope, ordered, blocked);
         for (i = 0; i < work.length; i++) {
             var op = work[i];
@@ -645,7 +663,12 @@ var PSAE = (function () {
             for (j = 0; j < ordered[i].out.length; j++) {
                 var part = ordered[i].out[j];
                 if (part.blend) scope.blends[part.id] = part.blend;
-                if (part.text) texts.push(part.id);
+                if (part.editable) {
+                    scope.retained[part.editable] = true;
+                    scope.copies[part.editable] = true;
+                }
+                if (part.text && ordered[i].holdText) scope.placed[part.id] = true;
+                else if (part.text && ordered[i].type !== 'retain') texts.push(part.id);
             }
         }
         scope.textIds = [];
@@ -659,7 +682,7 @@ var PSAE = (function () {
             st.notes.push('「' + scope.name + '」文字保留原位：' + select(id).name + '（' + st.reason + '）');
         }, true);
         // Naming is optional: it must never discard an already verified page.
-        try { scope.hints = PSAEPlan.hints(plan.ops, scope.rect, st); }
+        try { if (!st.settings.keepNames) scope.hints = PSAEPlan.hints(plan.ops, scope.rect, st); }
         catch (e) {
             if (e.number === 8007) throw e;
             st.notes.push('「' + scope.name + '」沿用原名称：' + describe(e));
@@ -670,6 +693,8 @@ var PSAE = (function () {
         var checkpoint = null, removed = st.removed, notes = st.notes.length;
         scope.retained = {};
         scope.blends = {};
+        scope.placed = {};
+        scope.copies = {};
         try {
             checkpoint = copy(st.doc);
             processScope(st, scope);
@@ -688,7 +713,8 @@ var PSAE = (function () {
         }
     }
     function validate(st, planNames) {
-        var finalScopes = scopes(st.doc), parts = 0, texts = 0, groups = 0, versions = 0, folders = 0;
+        var finalScopes = scopes(st.doc), parts = 0, texts = 0, groups = 0, versions = 0, folders = 0, copies = 0, hidden = 0, clips = 0;
+        var vectors = 0, pixels = 0, adjustments = 0, masks = 0, effects = 0;
         // Match source IDs rather than re-inferring pages from flattened content.
         function check(a, b) {
             if (!b || !b.children || a.id !== b.id || a.visible !== b.visible || a.name !== b.name ||
@@ -702,7 +728,7 @@ var PSAE = (function () {
                 for (var j = 0; j < a.textIds.length; j++) if (f.children[j].id !== a.textIds[j])
                     fail('文字归属或顺序变化：' + a.name);
             }
-            var pageIndex = 0, fixed = {}, verified = {}, i;
+            var pageIndex = 0, fixed = {}, verified = {}, originals = {}, kept = {}, i;
             for (i = 0; i < a.pages.length; i++) fixed[a.pages[i].id] = true;
             if (a.folder) fixed[a.folder] = true;
             for (var id in a.retained) if (a.retained.hasOwnProperty(id)) fixed[id] = true;
@@ -731,7 +757,22 @@ var PSAE = (function () {
                         continue;
                     }
                     var retained = protectedParent || a.retained[n.id];
+                    if (!a.unchanged && a.expected[n.id]) {
+                        PSAEPlan.verifyRetained(a.expected[n.id], n);
+                        kept[n.id] = true;
+                    }
                     if (!n.visible && !retained) fail('存在未清理的隐藏层：' + n.name);
+                    if (a.copies[n.id] && !a.unchanged) {
+                        if (n.visible || n.kind !== 3) fail('可编辑字稿副本异常：' + n.name);
+                        originals[n.id] = true;
+                        copies++;
+                    } else if (!n.visible) hidden++;
+                    if (n.clip) clips++;
+                    if (n.vectorMask) vectors++;
+                    if (n.pixelMask) masks++;
+                    if (n.kind === 1) pixels++;
+                    if (n.kind === 2) adjustments++;
+                    if (n.fx || n.filters || (n.mode !== 'normal' && n.mode !== 'passThrough')) effects++;
                     // Audit the reopened file, including rejected edits, protected
                     // stacks and cleanup-only passes. Never claim a cached link is editable.
                     if (!planNames && n.visible) {
@@ -742,12 +783,16 @@ var PSAE = (function () {
                     if (n.children) walk(n.children, inText || n.id === a.folder, retained);
                     else if (n.kind === 5) parts++;
                     else if (n.kind === 3) {
-                        if (!inText && !retained && !st.cleanupOnly) fail('文字未归入本画板：' + a.name + ' / ' + n.name);
+                        if (!inText && !retained && !a.placed[n.id] && !st.cleanupOnly) fail('文字未归入本画板：' + a.name + ' / ' + n.name);
                         texts++;
                     }
                 }
             }
             walk(b.children, false, a.unchanged);
+            if (!a.unchanged) for (id in a.expected) if (a.expected.hasOwnProperty(id) && !kept[id])
+                fail('保护图层丢失：' + a.expected[id].name);
+            if (!a.unchanged) for (id in a.copies) if (a.copies.hasOwnProperty(id) && !originals[id])
+                fail('可编辑字稿副本丢失：' + a.name);
             if (!a.unchanged) for (id in a.blends) if (a.blends.hasOwnProperty(id) && !verified[id])
                 fail('混合部件丢失或跨页：' + a.name + ' / ' + id);
             if (pageIndex !== a.pages.length) fail('画板丢失或顺序变化：' + a.pages[pageIndex].name);
@@ -755,7 +800,8 @@ var PSAE = (function () {
         if (finalScopes.length !== st.boards.length) fail('画板数量有变化。');
         for (var i = 0; i < finalScopes.length; i++) check(st.boards[i], finalScopes[i]);
         return {boards: st.boards[0].id ? st.boards.length : 0, versions: versions, folders: folders, smart: parts, texts: texts,
-            groups: groups, removed: st.removed, notes: st.notes};
+            copies: copies, hidden: hidden, clips: clips, groups: groups, removed: st.removed, notes: st.notes,
+            vectors:vectors, pixels:pixels, adjustments:adjustments, masks:masks, effects:effects};
     }
     function renameParts(st) {
         var changed = 0;
@@ -866,10 +912,10 @@ var PSAE = (function () {
         validate(st, true);
         return renameParts(st);
     }
-    function runPass(src, folder, logger, level) {
+    function runPass(src, folder, logger, level, request) {
         var oldDialog = app.displayDialogs, units = app.preferences.rulerUnits;
         var stamp = 'ps2ae-' + new Date().getTime() + '-' + Math.floor(Math.random() * 10000000);
-        var st = {doc: null, trace: logger, notes: [], removed: 0, originals: [], renames: [], panels: 0, cleanupOnly: level === 1,
+        var st = {doc: null, trace: logger, request: request, settings: request.settings, notes: [], removed: 0, originals: [], renames: [], panels: 0, cleanupOnly: level === 1,
             reference: new File(Folder.temp.fsName + '/' + stamp + '-a.png'),
             probe: new File(Folder.temp.fsName + '/' + stamp + '-b.png')};
         var partial = new File(folder.fsName + '/' + stamp + '.psd');
@@ -912,13 +958,16 @@ var PSAE = (function () {
             }
         }
     }
-    function run(src, folder, logger) {
+    function run(src, folder, logger, request) {
+        request = request || {settings:{}};
+        if (request.revision) PSAEProof.check(src, request);
         if (src.width.as('px') > 30000 || src.height.as('px') > 30000) fail('尺寸超过 PSD 上限，未改动源文件。');
         var warnings = [];
         // Restart from the untouched source, never publish a rejected trial.
         for (var level = 0; level < 3; level++) {
             try {
-                var result = runPass(src, folder, logger, level);
+                var result = runPass(src, folder, logger, level, request);
+                result.mode = request.settings.mode;
                 result.notes = warnings.concat(result.notes);
                 result.cleanupOnly = level === 1;
                 return result;
@@ -929,16 +978,7 @@ var PSAE = (function () {
             }
         }
     }
-    function summary(result) {
-        if (result.originalOnly) return result.file + '\n【保底副本】仅保留原结构，未完成优化，不代表已通过 AE 校验。\n' + result.notes.join('\n');
-        return result.file + '\n' + (result.cleanupOnly ? '【安全清理】保留原分组及图层类型。\n' : '') + (result.boards ? result.boards + ' 个原生画板' : (result.versions ? '' : '普通画布')) +
-            (result.versions ? (result.boards ? '  ·  ' : '') + result.versions + ' 个版本画板' : '') +
-            '  ·  ' + result.folders + ' 个置顶文字组' +
-            '  ·  ' + result.smart + ' 个智能对象  ·  ' + result.texts + ' 个可编辑文字层  ·  ' +
-            result.groups + ' 个组' + (result.renamed ? '  ·  ' + result.renamed + ' 个名称已区分' : '') + '\n清理 ' + result.removed + ' 个隐藏或空白项，PS 画面校验通过。' +
-            (result.notes.length ? '\n\n' + result.notes.join('\n') : '');
-    }
-    function processFile(file, folder, logger) {
+    function withFile(file, consume) {
         if (!file.exists || !/\.(psd|psb)$/i.test(file.name)) fail('请选择本地 PSD 或 PSB 文件。');
         var previous = app.documents.length ? app.activeDocument : null;
         var dialogs = app.displayDialogs, src = null, opened = false;
@@ -953,15 +993,19 @@ var PSAE = (function () {
                 src = app.open(file);
                 opened = app.documents.length > before;
             }
-            var unsavedChanges = !opened && !src.saved;
-            var result = run(src, folder || file.parent, logger);
-            if (unsavedChanges) result.notes.unshift('基于当前未保存的画面生成，未改动原文档。');
-            return result;
+            return consume(src, !opened && !src.saved);
         } finally {
             app.displayDialogs = dialogs;
             if (opened && src) close(src);
             if (previous) app.activeDocument = previous;
         }
     }
-    return {run: run, processFile: processFile, summary: summary, scan: scan};
+    function processFile(file, folder, logger, request) {
+        return withFile(file, function (src, unsavedChanges) {
+            var result = run(src, folder || file.parent, logger, request);
+            if (unsavedChanges) result.notes.unshift('基于当前未保存的画面生成，未改动原文档。');
+            return result;
+        });
+    }
+    return {run: run, processFile: processFile, scan: scan, withFile: withFile, select: select, selectMany: selectMany};
 }());

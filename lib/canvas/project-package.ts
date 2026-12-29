@@ -1,7 +1,7 @@
 import { normalizeCreativeProjectBrief, type CreativeProjectBrief } from "@/packages/contracts/creative";
 import { MAX_CREATIVE_PROJECT_REFERENCE_ASSETS } from "@/packages/contracts/creative";
 import type { CanvasDocument, CanvasMediaKind, CanvasSnapshot } from "@/lib/canvas/types";
-import { canvasInlineImageUrls, replaceCanvasMediaUrls } from "@/lib/canvas/inline-images";
+import { canvasImageSourceUrls, canvasInlineImageUrls, replaceCanvasMediaUrls } from "@/lib/canvas/inline-images";
 
 export const CANVAS_PROJECT_PACKAGE_SCHEMA = "sanmao.canvas.project";
 export const CANVAS_PROJECT_PACKAGE_VERSION = 2;
@@ -234,11 +234,8 @@ export function canvasProjectPackageImageUrls(packageValue: CanvasProjectPackage
   const urls = new Set<string>();
   const documents = [packageValue.document, ...(packageValue.project.versions || []).map((version) => version.snapshot)];
   for (const document of documents) {
-    for (const node of document.nodes) {
-      if (node.data.kind === "image" && typeof node.data.url === "string" && node.data.url.trim())
-        urls.add(node.data.url.trim());
-      for (const url of canvasInlineImageUrls([node])) urls.add(url);
-    }
+    for (const url of canvasImageSourceUrls(document.nodes)) urls.add(url);
+    for (const url of canvasInlineImageUrls(document.nodes)) urls.add(url);
   }
   return [...urls];
 }
@@ -343,7 +340,7 @@ export function parseCanvasProjectPackage(value: unknown): CanvasProjectPackage 
     const dataUrl = typeof item.dataUrl === "string" ? item.dataUrl : "";
     const byteSize = canvasProjectPackageImageByteSize(dataUrl);
     if (!/^[a-z0-9_-]+$/i.test(id)
-      || !/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(dataUrl)
+      || !/^data:image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,/i.test(dataUrl)
       || byteSize === null
       || byteSize <= 0
       || byteSize > CANVAS_PROJECT_PACKAGE_MAX_IMAGE_BYTES) return null;

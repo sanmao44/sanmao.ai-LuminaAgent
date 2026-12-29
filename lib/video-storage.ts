@@ -201,6 +201,7 @@ export function getVideoStorageRoots(configuredPath?: string, cwd = process.cwd(
   const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('video', cwd)];
   const localData = resolveLocalDataDir(cwd);
   const candidates = [
+    configuredRoot(cwd),
     ...legacySharedRoot,
     ...legacyCheckoutMediaDirectories('video', cwd),
     dataProfileMediaDirectory('video', cwd),

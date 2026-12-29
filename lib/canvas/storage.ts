@@ -158,7 +158,7 @@ function cacheHasDbKey(key: string) {
   return cachedRecordKeys.has(key);
 }
 
-function sameValue(left: unknown, right: unknown) {
+export function sameCanvasValue(left: unknown, right: unknown) {
   const canonicalize = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonicalize);
     if (!value || typeof value !== 'object') return value;
@@ -167,13 +167,24 @@ function sameValue(left: unknown, right: unknown) {
   return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right));
 }
 
+/** Inferred layers can append zIndex after data on the first pass. Property
+ * order must not turn a successful save into a permanently dirty draft. */
+export function sameCanvasDocument(left: unknown, right: unknown) {
+  if (left === right) return true;
+  const a = normalizeDocument(left);
+  const b = normalizeDocument(right);
+  const first = JSON.stringify(a);
+  const second = JSON.stringify(b);
+  return first === second || (first.length === second.length && sameCanvasValue(a, b));
+}
+
 /** IndexedDB keeps the serialized document while the cache hydrates its normalized
  * projection. Compare both through that same projection so z-index gaps do not
  * look like edits that happened in another tab. */
 function sameCanvasEntryValue(key: string, left: unknown, right: unknown) {
   return key.startsWith(DB_DOCUMENT_PREFIX)
-    ? sameValue(normalizeDocument(left), normalizeDocument(right))
-    : sameValue(left, right);
+    ? sameCanvasDocument(left, right)
+    : sameCanvasValue(left, right);
 }
 
 function applyDbRecord(key: string, value: unknown) {
@@ -595,7 +606,7 @@ function legacyRecordsMatchDatabase(entries: readonly { key: string; value: unkn
     const raw = window.localStorage.getItem(localKey);
     if (raw === null) continue;
     const parsed = parseLocalJson<unknown>(raw, undefined);
-    if (parsed === undefined || !values.has(dbKey) || !sameValue(parsed, values.get(dbKey))) continue;
+    if (parsed === undefined || !values.has(dbKey) || !sameCanvasValue(parsed, values.get(dbKey))) continue;
     try { window.localStorage.removeItem(localKey); } catch { /* The verified IndexedDB copy remains authoritative. */ }
   }
 }
@@ -628,7 +639,7 @@ async function initializeCanvasStorage() {
     entries = await listCanvasStorageEntries();
     if (imported) {
       const persisted = new Map(entries.map((entry) => [entry.key, entry.value] as const));
-      if ([...values].some(([key, value]) => !persisted.has(key) || !sameValue(persisted.get(key), value))) {
+      if ([...values].some(([key, value]) => !persisted.has(key) || !sameCanvasValue(persisted.get(key), value))) {
         throw new Error('Canvas IndexedDB 校验失败，旧数据已保留');
       }
       migrated = true;
@@ -697,13 +708,13 @@ export async function saveCanvasDocument(id: string, document: CanvasDocument, e
   const key = `${CANVAS_PROJECT_PREFIX}${id}`;
   const current = canvasCache.documents[id] || normalizeDocument(null);
   const projects = readCanvasProjects();
-  if (!projects.some((project) => project.id === id) || (expectedDocument && JSON.stringify(normalizeDocument(current)) !== JSON.stringify(normalizeDocument(expectedDocument)))) {
+  if (!projects.some((project) => project.id === id) || (expectedDocument && !sameCanvasDocument(current, expectedDocument))) {
     storageConflict = true;
     onConflict?.();
     return false;
   }
   const normalized = { ...normalizeDocument(document), version: CANVAS_VERSION };
-  if (current && JSON.stringify(normalizeDocument(current)) === JSON.stringify(normalized)) return true;
+  if (current && sameCanvasDocument(current, normalized)) return true;
   // Document and identity metadata must succeed together; never acknowledge a partial save.
   const tombstones = expectedDocument
     ? updateDeletionTombstones(readCanvasDeletionTombstones(), id, normalizeDocument(expectedDocument), normalized)

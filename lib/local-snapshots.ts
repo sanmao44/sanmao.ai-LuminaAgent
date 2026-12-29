@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createBackupArchiveStream, extractBackupArchiveFile, sha256, sha256File, type BackupArchiveFileEntry, type BackupArchiveEntry } from './backup-archive';
 import { decryptBackupFile, encryptBackupFile } from './backup-crypto';
 import { collectUnreferencedSnapshotMedia, ensureSnapshotMediaBlob, hashSnapshotMedia, listSnapshotMediaBlobs, restoreSnapshotMediaBlob, withSnapshotMediaStoreLock } from './local-snapshot-media-store';
+import { recoverCanvasSnapshotImages, type SnapshotMediaReference } from './local-snapshot-canvas-images';
 import { getStorageRoots } from './image-storage';
 import { resolveMediaStoragePaths, type MediaStorageSettings } from './media-paths';
 import { getAudioStorageRoots } from './audio-storage';
@@ -49,7 +50,7 @@ export const SNAPSHOT_DURABLE_FILES = PORTABLE_TASK_FILES;
 const SNAPSHOT_MEDIA_PATTERNS = {
   videos: /\.(mp4|webm|mov|m4v|ogv)$/i,
   audio: /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|pcm|webm)$/i,
-  images: /\.(png|jpe?g|webp|gif|bmp|svg)$/i,
+  images: /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i,
 } as const;
 
 type SnapshotMediaStats = { videos: number; audio: number; images: number; skipped: number };
@@ -208,6 +209,23 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     + [...logData.values()].reduce((sum, data) => sum + data.byteLength, 0) + key.byteLength;
   const protection = reason === 'before-restore' || reason === 'before-snapshot-restore';
   const mediaBudget = reason === 'scheduled' ? Math.max(0, SNAPSHOT_TOTAL_MAX_BYTES - dataBytes - 4096) : Infinity;
+  const manifests = new Map<string, Record<string, unknown>>();
+  const retained = reason === 'scheduled' && workspace.length
+    ? await recoverCanvasSnapshotImages({
+      workspace,
+      imageRoot: resolveMediaStoragePaths(stateObject.settings).image,
+      sources: canvasRecoverySources(password, manifests),
+      restore: async (reference, outputPath) => {
+        if (!await reserveSnapshotSpace(reference.bytes + dataBytes * 2, path.dirname(outputPath))) {
+          throw new Error('磁盘剩余空间不足，已保留原图恢复点');
+        }
+        return restoreSnapshotMediaBlob({
+          blobPath: path.join(snapshotDir, reference.blob), outputPath, password,
+          bytes: reference.bytes, sha256: reference.sha256,
+        });
+      },
+    }).catch(() => { console.warn('[Snapshot] 画布原图检查未完成，继续创建快照。'); return []; })
+    : [];
   const mediaPlan = await planSnapshotMedia(stateObject.settings || {}, mediaBudget);
 
   const signature = createHash('sha256').update(JSON.stringify({
@@ -225,7 +243,7 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     const previous = await readSnapshotSignature();
     if (previous && previous.signature === signature) {
       const existing = (await listLocalSnapshots()).find((item) => item.name === previous.snapshot);
-      if (existing && (await readSnapshotManifest(existing.path, password).catch(() => null))?.signature === signature) {
+      if (existing && (manifests.get(existing.path) ?? await readSnapshotManifest(existing.path, password).catch(() => null))?.signature === signature) {
         const checkedBlobs = new Set<string>();
         for (const item of mediaPlan.items) {
           if (checkedBlobs.has(item.sha256)) continue;
@@ -298,7 +316,7 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
       + [...existingBlobs.values()].reduce((sum, bytes) => sum + bytes, 0);
     let references: Awaited<ReturnType<typeof snapshotReferenceIndex>> = null;
     if (previousSnapshots.length >= KEEP_SNAPSHOTS || projectedBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
-      references = await snapshotReferenceIndex(previousSnapshots, password);
+      references = await snapshotReferenceIndex(previousSnapshots, password, manifests);
       if (!references) {
         if (!protection && projectedBytes > SNAPSHOT_TOTAL_MAX_BYTES) {
           throw new Error('快照目录将超过容量上限，且旧恢复点无法验证；未写入新快照，也未删除旧恢复点。');
@@ -322,7 +340,7 @@ async function createLocalSnapshotInternal(reason: string, protectedSnapshotName
     if (references) {
       const current = { name: path.basename(file), path: file, bytes: encryptedInfo.size };
       references.set(current.name, new Set(blobSizes.keys()));
-      try { await pruneLocalSnapshots([current, ...previousSnapshots], references, [current.name, protectedSnapshotName]); }
+      try { await pruneLocalSnapshots([current, ...previousSnapshots], references, [current.name, protectedSnapshotName, ...retained]); }
       catch { console.warn('[Snapshot] 自动快照清理未完成；新快照已保留。'); }
     }
     await writeSnapshotSignature(signature, path.basename(file));
@@ -352,20 +370,18 @@ function mediaPlanCounts(plan: SnapshotMediaPlan) {
   };
 }
 
-async function snapshotFreeBytes() {
+async function snapshotFreeBytes(directory: string) {
   try {
-    const info = await statfs(snapshotDir);
+    const info = await statfs(directory);
     return Number(info.bavail) * Number(info.bsize);
   } catch { return null; }
 }
 
 /** Never sacrifice an existing recovery point to make room for an uncommitted snapshot. */
-async function reserveSnapshotSpace(requiredBytes: number) {
-  const available = await snapshotFreeBytes();
+async function reserveSnapshotSpace(requiredBytes: number, directory = snapshotDir) {
+  const available = await snapshotFreeBytes(directory);
   return available === null || available >= requiredBytes + SNAPSHOT_MIN_FREE_BYTES;
 }
-
-type SnapshotMediaReference = { name: string; bytes: number; sha256: string; blob: string };
 
 function validateSnapshotMediaReferences(value: unknown): SnapshotMediaReference[] {
   if (!Array.isArray(value)) throw new Error('快照媒体引用清单无效');
@@ -408,12 +424,24 @@ async function readSnapshotManifest(snapshotPath: string, password: string) {
   }
 }
 
-async function snapshotReferenceIndex(snapshots: Array<{ name: string; path: string }>, password: string) {
+/** Read each authenticated manifest once per run, including the later retention check. */
+async function* canvasRecoverySources(password: string, manifests: Map<string, Record<string, unknown>>) {
+  for (const snapshot of await listLocalSnapshots()) {
+    try {
+      const manifest = await readSnapshotManifest(snapshot.path, password);
+      manifests.set(snapshot.path, manifest);
+      if (manifest.format !== SNAPSHOT_FORMAT || manifest.version !== 2 || manifest.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) continue;
+      yield { snapshot: snapshot.name, media: validateSnapshotMediaReferences(manifest.mediaFiles) };
+    } catch { /* A damaged archive does not prevent checking older copies. */ }
+  }
+}
+
+async function snapshotReferenceIndex(snapshots: Array<{ name: string; path: string }>, password: string, manifests?: Map<string, Record<string, unknown>>) {
   // null values are authenticated, self-contained legacy restore points. Do not auto-evict them.
   const index = new Map<string, Set<string> | null>();
   try {
     for (const snapshot of snapshots) {
-      const manifest = await readSnapshotManifest(snapshot.path, password);
+      const manifest = manifests?.get(snapshot.path) ?? await readSnapshotManifest(snapshot.path, password);
       if (manifest.format !== SNAPSHOT_FORMAT) return null;
       if (manifest.version === 1 && (manifest.schemaVersion === undefined || manifest.schemaVersion === 1)) {
         index.set(snapshot.name, null);

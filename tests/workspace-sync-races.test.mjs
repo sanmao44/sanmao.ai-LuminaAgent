@@ -342,6 +342,54 @@ test('PUT acknowledgement keeps same-timestamp edits pending and reschedules a c
   assert.equal(h.remote.canvas.documents.new.nodes.length, 2);
 });
 
+test('a 409 cannot restore a stale PUT over an image already saved during the request', async (t) => {
+  const h = harness(t, { realCanvas: true });
+  await h.seedBaseline(snapshot(), 1, true);
+  const put = deferred();
+  h.setFetchHook((request) => request.method === 'PUT' ? put.promise : undefined);
+  h.start();
+  await waitFor(() => h.requests.some((request) => request.method === 'PUT'));
+
+  const previous = h.canvasStorage.loadCanvasDocument('old');
+  const image = { id: 'fresh', type: 'media', x: 0, y: 0, data: { kind: 'image', url: '/api/storage/file?name=fresh.png' } };
+  assert.equal(await h.canvasStorage.saveCanvasDocument('old', { ...previous, nodes: [image] }, previous), true);
+  h.runDebounce();
+  h.setRemote(snapshot('other-browser', 500), 2);
+  h.setFetchHook(undefined);
+  put.resolve(response({ code: 'WORKSPACE_CONFLICT' }, 409));
+  await waitFor(() => h.statuses.at(-1) !== 'syncing');
+  assert.deepEqual(h.canvasStorage.loadCanvasDocument('old').nodes.map((node) => node.id), ['fresh']);
+  assert.equal(h.restoreCount, 0);
+  assert.equal(h.meta.pending, true);
+  assert.equal(h.meta.revision, 1);
+
+  h.runDebounce();
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  assert.deepEqual(h.remote.canvas.documents.old.nodes.map((node) => node.id), ['fresh']);
+  assert.ok(h.remote.canvas.documents['other-browser']);
+  assert.equal(h.meta.revision, 3);
+});
+
+test('a 409 also protects persisted canvas edits without a workspace event', async (t) => {
+  const h = harness(t);
+  h.seedBaseline(snapshot(), 1, true);
+  const put = deferred();
+  h.setFetchHook((request) => request.method === 'PUT' ? put.promise : undefined);
+  const boot = h.workspace.bootstrapWorkspace();
+  await waitFor(() => h.requests.some((request) => request.method === 'PUT'));
+  h.mutateCanvas(false);
+  h.setRemote(snapshot('other-browser', 500), 2);
+  h.setFetchHook(undefined);
+  put.resolve(response({ code: 'WORKSPACE_CONFLICT' }, 409));
+  await boot;
+  assert.equal(h.canvas.documents.new.nodes[0].id, 'generated-image');
+  assert.equal(h.restoreCount, 0);
+  assert.equal(h.meta.pending, true);
+  await h.workspace.bootstrapWorkspace();
+  assert.equal(h.remote.canvas.documents.new.nodes[0].id, 'generated-image');
+  assert.ok(h.remote.canvas.documents['other-browser']);
+});
+
 test('a draft created during PUT remains guarded until Core autosave succeeds', async (t) => {
   const h = harness(t);
   h.seedBaseline();

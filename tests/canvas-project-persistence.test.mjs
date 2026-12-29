@@ -433,6 +433,28 @@ test('interactive save rebases a same-project conflict and retains both tab edit
   assert.equal(await session.save(result.document), true);
 });
 
+test('moving an image and repairing its file in separate tabs survive either save order', async () => {
+  for (const moveFirst of [true, false]) {
+    const { storage, CanvasProjectSession, imageDocument, empty } = await fixture();
+    const baseline = imageDocument('same-node');
+    assert.equal(await storage.saveCanvasDocument('a', baseline, empty), true);
+    const session = new CanvasProjectSession();
+    session.open('a');
+    const moved = structuredClone(baseline);
+    moved.nodes[0].x = 240;
+    const repaired = structuredClone(baseline);
+    repaired.nodes[0].data.url = '/api/storage/file?name=recovered.png';
+    repaired.nodes[0].data.storageKey = 'images/recovered.png';
+    assert.equal(await storage.saveCanvasDocument('a', moveFirst ? moved : repaired, baseline), true);
+    const result = await session.saveRecoveringConflict(moveFirst ? repaired : moved);
+    assert.equal(result.saved, true);
+    const [node] = storage.loadCanvasDocument('a').nodes;
+    assert.equal(node.x, 240);
+    assert.equal(node.data.url, repaired.nodes[0].data.url);
+    assert.equal(node.data.storageKey, repaired.nodes[0].data.storageKey);
+  }
+});
+
 test('interactive save keeps a local image deletion while retaining a concurrent image', async () => {
   const { storage, CanvasProjectSession, imageDocument, empty } = await fixture();
   const baseline = imageDocument('deleted', 'kept');
@@ -661,6 +683,100 @@ function capturedTask(h) {
   const open = (id) => core.replace(session.open(id), { clearHistory: true });
   return { scope, session, core, open };
 }
+
+test('a new image without an explicit layer finishes saving and allows navigation', async () => {
+  const h = await fixture();
+  const { session, scope, core } = capturedTask(h);
+  const image = h.model.createMedia('image', '/api/storage/file?name=test.png', 'test', { x: 0, y: 0 });
+  scope.commit((doc) => ({ ...doc, nodes: [image] }));
+  assert.equal(await session.flush(core), 'saved');
+  assert.equal(session.hasUnsavedChanges(core.document()), false);
+  scope.updateDoc((doc) => ({ ...doc, nodes: [{ ...image, x: 1 }] }));
+  assert.equal(session.hasUnsavedChanges(core.document()), true);
+  assert.equal(await session.flush(core), 'saved');
+  assert.equal(h.storage.loadCanvasDocument('a').nodes[0].x, 1);
+});
+
+test('autosave and navigation flush media arriving during the same conflict rebase', async () => {
+  const h = await fixture();
+  const { session, scope, core } = capturedTask(h);
+  await h.storage.saveCanvasDocument('a', h.imageDocument('other-tab'), h.empty);
+  scope.commit(() => h.imageDocument('local'));
+  const saving = session.flush(core);
+  scope.updateDoc(() => h.imageDocument('local', 'late-result'));
+  const leaving = session.flush(core);
+  assert.equal(leaving, saving);
+  assert.equal(await leaving, 'saved');
+  const expected = ['other-tab', 'local', 'late-result'];
+  assert.deepEqual(core.document().nodes.map((node) => node.id), expected);
+  assert.equal(session.hasUnsavedChanges(core.document()), false);
+  const reloaded = h.reloadStorage();
+  await reloaded.ensureCanvasStorage();
+  assert.deepEqual(reloaded.loadCanvasDocument('a').nodes.map((node) => node.id), expected);
+});
+
+test('edits received while flushing persist even without a cross-tab conflict', async () => {
+  const h = await fixture();
+  const { session, scope, core } = capturedTask(h);
+  scope.commit(() => h.imageDocument('old', 'kept'));
+  const saving = session.flush(core);
+  scope.updateDoc(() => h.imageDocument('kept', 'added'));
+  assert.equal(await saving, 'saved');
+  assert.deepEqual(h.storage.loadCanvasDocument('a').nodes.map((node) => node.id), ['kept', 'added']);
+  assert.equal(session.hasUnsavedChanges(core.document()), false);
+});
+
+test('a late save cannot update the document or baseline of a different opening', async () => {
+  const h = await fixture();
+  const { session, scope, core, open } = capturedTask(h);
+  await h.storage.createCanvasProject(h.project('b'), h.imageDocument('original-b'));
+  await h.storage.saveCanvasDocument('a', h.imageDocument('other-tab'), h.empty);
+  scope.commit(() => h.imageDocument('local'));
+  const saving = session.flush(core);
+  open('b');
+  assert.equal(await saving, 'superseded');
+  assert.deepEqual(core.document().nodes.map((node) => node.id), ['original-b']);
+  assert.equal(session.hasUnsavedChanges(core.document()), false);
+  assert.deepEqual(h.storage.loadCanvasDocument('a').nodes.map((node) => node.id), ['other-tab', 'local']);
+});
+
+test('continuous edits keep navigation blocked until the latest image is durable', async () => {
+  const h = await fixture();
+  const { session, scope, core } = capturedTask(h);
+  scope.commit(() => h.imageDocument('first'));
+  let change = 0;
+  const addImage = () => {
+    scope.updateDoc((doc) => ({ ...doc, nodes: [...doc.nodes, ...h.imageDocument(`late-${++change}`).nodes] }));
+    h.indexedDB.beforeNextReadWrite = addImage;
+  };
+  h.indexedDB.beforeNextReadWrite = addImage;
+  assert.equal(await session.flush(core), 'pending');
+  h.indexedDB.beforeNextReadWrite = null;
+  assert.equal(session.hasUnsavedChanges(core.document()), true);
+  assert.equal(await session.flush(core), 'saved');
+  assert.deepEqual(h.storage.loadCanvasDocument('a'), h.model.normalizeDocument(core.document()));
+  assert.equal(session.hasUnsavedChanges(core.document()), false);
+});
+
+test('exhausted save retries preserve arrivals and local deletions in the unsaved draft', async () => {
+  const h = await fixture();
+  const { session, scope, core } = capturedTask(h);
+  await h.storage.saveCanvasActiveProject('a');
+  scope.commit(() => h.imageDocument('remove-me', 'keep'));
+  let remote = 0;
+  const conflict = () => {
+    h.indexedDB.seed('canvas-state', 'canvas:document:a', h.imageDocument(`remote-${++remote}`));
+    if (remote < 4) h.indexedDB.beforeNextReadWrite = conflict;
+  };
+  h.indexedDB.beforeNextReadWrite = conflict;
+  const saving = session.flush(core);
+  scope.updateDoc(() => h.imageDocument('keep', 'late'));
+  assert.equal(await saving, 'conflict');
+  assert.equal(session.hasUnsavedChanges(core.document()), true);
+  assert.deepEqual(core.document().nodes.map((node) => node.id), ['remote-4', 'keep', 'late']);
+  assert.equal(await session.flush(core), 'saved');
+  assert.deepEqual(h.storage.loadCanvasDocument('a').nodes.map((node) => node.id), ['remote-4', 'keep', 'late']);
+});
 
 test('late generated images go to their original canvas after switching, preserving concurrent edits', async () => {
   const h = await fixture();

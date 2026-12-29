@@ -1,6 +1,31 @@
 import type { CanvasNode } from './types';
 
-const CANVAS_INLINE_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i;
+/** Only image fields are eligible for archival. Prompts and arbitrary metadata can contain URLs too. */
+export function canvasImageSourceUrls(nodes: readonly CanvasNode[]) {
+  const urls = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) urls.add(value);
+  };
+  for (const { data } of nodes) {
+    if (data.kind === 'image' || !data.kind) add(data.url);
+    if (Array.isArray(data.layerSet?.layers)) for (const layer of data.layerSet.layers) add(layer?.url);
+    add(data.mask?.url);
+    add(data.mask?.sourceUrl);
+    add(data.mask?.moveSourceMaskUrl);
+    add(data.imageOperation?.sourceCanvasUrl);
+    add(data.generation?.sourceImageUrl);
+    add(data.generation?.angle?.referenceMedia?.url);
+    add(data.angle?.referenceMedia?.url);
+    if (Array.isArray(data.videoEditor?.clips)) {
+      for (const clip of data.videoEditor.clips) {
+        if (clip?.type === 'image' || clip?.mediaKind === 'image') add(clip.url);
+      }
+    }
+  }
+  return [...urls];
+}
+
+const CANVAS_INLINE_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,/i;
 
 export function canvasInlineImageUrls(nodes: readonly CanvasNode[]) {
   const urls = new Set<string>();
@@ -74,7 +99,7 @@ function setReplaceChild(frame: ReplaceFrame, child: ReplaceChild, next: unknown
   }
 }
 
-function replaceCanvasMediaUrlsIterative(value: unknown, archived: ReadonlyMap<string, string>): unknown {
+function replaceCanvasMediaUrlsIterative(value: unknown, archived: ReadonlyMap<string, string>, urlsOnly: boolean): unknown {
   if (typeof value === 'string') return archived.get(value) || value;
   if (!value || typeof value !== 'object') return value;
 
@@ -98,7 +123,8 @@ function replaceCanvasMediaUrlsIterative(value: unknown, archived: ReadonlyMap<s
     const child = frame.children[frame.nextIndex++];
     const valueAtChild = child.value;
     if (typeof valueAtChild === 'string') {
-      setReplaceChild(frame, child, archived.get(valueAtChild) || valueAtChild);
+      if (!urlsOnly || /^(?:url|.*Url)$/.test(String(child.key)))
+        setReplaceChild(frame, child, archived.get(valueAtChild) || valueAtChild);
     } else if (!valueAtChild || typeof valueAtChild !== 'object') {
       continue;
     } else if (ancestors.has(valueAtChild)) {
@@ -115,6 +141,6 @@ function replaceCanvasMediaUrlsIterative(value: unknown, archived: ReadonlyMap<s
   return result;
 }
 
-export function replaceCanvasMediaUrls<T>(value: T, archived: ReadonlyMap<string, string>): T {
-  return replaceCanvasMediaUrlsIterative(value, archived) as T;
+export function replaceCanvasMediaUrls<T>(value: T, archived: ReadonlyMap<string, string>, urlsOnly = false): T {
+  return replaceCanvasMediaUrlsIterative(value, archived, urlsOnly) as T;
 }

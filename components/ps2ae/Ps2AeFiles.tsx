@@ -10,6 +10,8 @@ import { formatFileSize } from '@/lib/chat-file-preview';
 import { skillTriggerText } from '@/lib/skill-picker';
 import { createDesignSources, designBatchProblem, isLocalDesignHost, sendDesigns, splitDesignFiles } from '@/lib/ps2ae/client';
 import Ps2AeResult from './Ps2AeResult';
+import { PS2AE_PRESETS, type Ps2AeSettings } from '@/packages/contracts/ps2ae-motion';
+import Ps2AeSettingsPanel from './Ps2AeSettings';
 import styles from './files.module.css';
 
 // Only an explicitly opened dialog or the tool page may probe the desktop.
@@ -90,7 +92,7 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
     open();
   }
 
-  async function submit(files: File[]) {
+  async function submit(files: File[], settings: Ps2AeSettings = PS2AE_PRESETS.motion) {
     if (sending.current) return;
     const controller = new AbortController();
     sending.current = controller;
@@ -107,7 +109,7 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
       : '请在 Photoshop 选稿。默认保存在原稿旁，可切换对话查看其他任务。');
     setSelection(undefined);
     try {
-      const reply = await sendDesigns(files, controller.signal);
+      const reply = await sendDesigns(files, controller.signal, { settings });
       if (controller.signal.aborted) return;
       const receipt = { scope, reply };
       report({
@@ -156,7 +158,7 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
 }
 
 type Props = {
-  files: File[]; change: (files: File[] | null) => void; submit: (files: File[]) => void;
+  files: File[]; change: (files: File[] | null) => void; submit: (files: File[], settings: Ps2AeSettings) => void;
   busy: boolean; missing: boolean; recall?: () => void;
 };
 function DesignDialog({ files, change, submit, busy, missing, recall }: Props) {
@@ -166,6 +168,7 @@ function DesignDialog({ files, change, submit, busy, missing, recall }: Props) {
   const availability = usePs2AeAvailability();
   const { canLaunch: local, canConfigure, choosing, configureNotice, chooseExecutable } = availability;
   const [notice, setNotice] = useState('');
+  const [settings, setSettings] = useState<Ps2AeSettings>(PS2AE_PRESETS.motion);
   const problem = designBatchProblem(files);
   useEffect(() => {
     const dialog = ref.current!;
@@ -212,21 +215,22 @@ function DesignDialog({ files, change, submit, busy, missing, recall }: Props) {
         </button>}
         {missing && <p>历史附件只有摘要。如需整理，请重新添加对应原稿。</p>}
         {(problem || notice) && <p role="alert">{problem || notice}</p>}
+        <Ps2AeSettingsPanel value={settings} onChange={setSettings} compact />
       </>}
       <p role="status">{busy ? '已有整理任务，请先在 Photoshop 完成上一批。' : local === null ? '正在检查本机连接…'
-        : !local && canConfigure ? '未检测到安装路径。选择「定位 Photoshop.exe」指定一次；保存后会记住本机路径并自动直连。'
+        : !local && canConfigure ? '当前无法直连。请从本机启动器打开，或选择「定位 Photoshop.exe」指定安装路径。'
           : !local ? '未检测到可直连的 Photoshop。请下载脚本，在 Photoshop 的「文件 → 脚本 → 浏览」中运行并重新选稿。成品默认保存在原稿旁，结果以 Photoshop 报告为准。'
         : files.length ? '确认后请到 Photoshop 选择保存文件夹。仅在本机处理，文件名加 _AE，重名自动编号。'
           : '也可在 Photoshop 选稿或使用当前文档，默认另存到原稿旁。未保存的文档会提示选择位置。'}</p>
       {configureNotice && <p role="status">{configureNotice}</p>}
       <footer>
-        <a href={PS2AE.page}>使用说明</a>
+        <a href={PS2AE.page} data-ps2ae-workbench target="_blank" rel="noreferrer">打开预检工作区</a>
         <button type="button" onClick={() => change(null)}>{local === false || busy ? '关闭' : '取消'}</button>
         {canConfigure && <button type="button" disabled={choosing || busy} onClick={() => void chooseExecutable()}>
           {choosing ? '正在选择…' : local ? '更换 Photoshop 路径' : '定位 Photoshop.exe'}
         </button>}
         {!busy && (local === false ? <a className={styles.primary} href={`${PS2AE.api}?asset=photoshop`} download={PS2AE_ASSETS.photoshop}>下载 Photoshop 脚本</a>
-          : <button type="button" className={styles.primary} disabled={!local || !!problem} onClick={() => submit(files)}>
+          : <button type="button" className={styles.primary} disabled={!local || !!problem} onClick={() => submit(files, settings)}>
             {files.length ? '交给 Photoshop 整理' : '在 Photoshop 中选稿'}
           </button>)}
       </footer>

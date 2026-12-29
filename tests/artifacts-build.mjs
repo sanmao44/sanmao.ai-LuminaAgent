@@ -10,6 +10,7 @@ const MODULES = [
   'lib/media-paths',
   'lib/media-file-storage',
   'lib/svg-image',
+  'lib/avif-image',
   'lib/image-storage',
   'lib/artifacts/limits',
   'lib/artifacts/types',

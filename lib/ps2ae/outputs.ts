@@ -143,7 +143,7 @@ export async function verifyPs2AeOutputs(receipt: string): Promise<Ps2AeOutput[]
   return results;
 }
 
-async function verifiedTicketFile(value: string) {
+export async function verifiedTicketFile(value: string, acceptPath?: (file: string) => boolean) {
   if (!/^[\w-]+\.[\w-]{43}$/.test(value) || value.length > 8192) return null;
   try {
     const [payload, signature] = value.split('.');
@@ -151,7 +151,7 @@ async function verifiedTicketFile(value: string) {
     if (signature.length !== expected.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return null;
     const decoded: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (!Array.isArray(decoded) || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string'
-      || decoded[0] < Date.now() || !(await isOutput(decoded[1]))) return null;
+      || decoded[0] < Date.now() || (acceptPath && !acceptPath(decoded[1])) || !(await isOutput(decoded[1]))) return null;
     return decoded[1];
   } catch { return null; }
 }

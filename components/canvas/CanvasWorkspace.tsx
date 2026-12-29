@@ -4,6 +4,7 @@ import WorkspaceIcon from "@/components/WorkspaceIcon";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useId,
   useMemo,
@@ -109,11 +110,11 @@ import {
 } from "@/lib/canvas/asset-library";
 import type { GenerationLog } from "@/lib/generation-log";
 import { taskResultSoundPlayer } from "@/lib/task-result-audio";
+import { createCanvasImageArchiver, recoverCanvasImageCache } from "@/lib/canvas/image-recovery";
 import {
   archiveCanvasInlineImages,
   archiveCanvasImages,
   canvasInlineImageUrls,
-  canvasMediaUrlsToArchive,
   replaceCanvasMediaUrls,
   canvasImageTaskOutputImages,
   canvasImageTaskOutputUrls,
@@ -165,7 +166,7 @@ import {
   parseCanvasProjectPackage,
   restoreCanvasProjectPackageImages,
 } from "@/lib/canvas/project-package";
-import { emitWorkspaceChange, registerWorkspaceDraft, withWorkspaceRestoreSuppressed } from "@/lib/workspace-events";
+import { emitWorkspaceChange, registerWorkspaceDraft } from "@/lib/workspace-events";
 import { canvasSourceColorKey } from "@/lib/canvas/appearance";
 import { formatCanvasAudioDuration, formatCanvasVideoDuration } from "@/lib/canvas/media";
 import { downloadCanvasShareImage } from "@/lib/canvas/share";
@@ -2177,26 +2178,29 @@ export default function SuperCanvas() {
     };
   }, [notify, ready]);
 
-  const persistCurrentCanvas = useCallback(async () => {
+  const persistCurrentCanvas = useCallback(async (leaving = false) => {
     const session = canvasProjectSessionRef.current;
-    const result = await session.saveRecoveringConflict(canvasCoreRef.current.document());
-    if (result.saved) {
-      if (result.rebased) canvasCoreRef.current.sync(result.document);
+    const projectId = session.activeId;
+    const core = canvasCoreRef.current;
+    const status = await session.flush(core);
+    if (status === "superseded" || session.activeId !== projectId) return null;
+    const dirty = session.hasUnsavedChanges(core.document());
+    if (status === "saved" && !dirty) {
       pausedCanvasSaveDocumentRef.current = null;
       setSaveError(false);
       workspaceDraftRef.current?.markSaved();
-    } else if (result.reason === "conflict") {
-      const hasPendingDraft = session.hasUnsavedChanges(result.pendingDocument);
-      withWorkspaceRestoreSuppressed(() => {
-        canvasCoreRef.current.sync(result.document);
-        canvasCoreRef.current.sync(result.pendingDocument);
-      });
-      pausedCanvasSaveDocumentRef.current = hasPendingDraft ? result.pendingDocument : null;
-      if (hasPendingDraft) workspaceDraftRef.current?.markDirty();
-      setSaveError(true);
+      return true;
     }
-    return result.saved;
-  }, []);
+    if (dirty) workspaceDraftRef.current?.markDirty();
+    if (status === "pending" || status === "saved") {
+      if (leaving) notify("画布仍有新改动，保存完成后请再试。", "error");
+      return null;
+    }
+    if (status === "conflict") pausedCanvasSaveDocumentRef.current = dirty ? core.document() : null;
+    setSaveError(true);
+    if (leaving) notify(describeCanvasSaveFailure(), "error");
+    return false;
+  }, [notify]);
 
   useEffect(() => {
     const draft = registerWorkspaceDraft();
@@ -2333,37 +2337,10 @@ export default function SuperCanvas() {
     };
   }, [notify]);
 
-  /*
-   * 服务商临时地址会过期，内嵌图片会占用 localStorage。
-   * 画布打开时补一次，之后每分钟检查，将这些图片归档为本地文件地址。
-   */
-  const healedCanvasMediaRef = useRef(new Set<string>());
-  const archivingCanvasMediaRef = useRef(new Set<string>());
-  const healCanvasNodeMedia = useCallback(async () => {
-    const projectTask = captureProjectTask();
-    const { updateDoc, readDocument } = projectTask;
-    const mediaUrls = canvasMediaUrlsToArchive(readDocument().nodes)
-      .filter((url) => /^https?:\/\//i.test(url))
-      .filter((url) => !healedCanvasMediaRef.current.has(url) && !archivingCanvasMediaRef.current.has(url))
-      .slice(0, 16);
-    if (!mediaUrls.length) return;
-    mediaUrls.forEach((url) => archivingCanvasMediaRef.current.add(url));
-    try {
-      const archived = await archiveCanvasImages(mediaUrls);
-      if (!archived.size) return;
-      updateDoc((value) => ({
-        ...value,
-        nodes: value.nodes.map((node) => {
-          const data = replaceCanvasMediaUrls(node.data, archived);
-          return data === node.data ? node : { ...node, data };
-        }),
-      }));
-      archived.forEach((_local, url) => healedCanvasMediaRef.current.add(url));
-      addLog(`已把 ${archived.size} 张画布图片归档成本地文件`);
-    } finally {
-      mediaUrls.forEach((url) => archivingCanvasMediaRef.current.delete(url));
-    }
-  }, [captureProjectTask, addLog, updateDoc]);
+  const archiveProjectImages = useRef<(() => void) | null>(null);
+  // Runtime settings arrive after the document. Use the latest updater without
+  // starting another recovery or resetting the retry queue on that render.
+  const imageProjectTask = useEffectEvent((id: string) => captureProjectTask(id));
 
   // A browser refresh or a dropped Agent stream must not turn a still-running
   // provider task into a permanent canvas failure. Reconcile persisted task
@@ -2495,11 +2472,32 @@ export default function SuperCanvas() {
   }, [captureProjectTask, notify, reconcileBackgroundCanvasTasks]);
 
   useEffect(() => {
-    if (!ready) return;
-    void healCanvasNodeMedia();
-    const timer = window.setInterval(() => void healCanvasNodeMedia(), 60_000);
-    return () => window.clearInterval(timer);
-  }, [healCanvasNodeMedia, ready]);
+    if (!ready || !activeProjectId) return;
+    const scope = {
+      ...imageProjectTask(activeProjectId),
+      updateDoc: (update: Parameters<typeof updateDoc>[0]) => imageProjectTask(activeProjectId).updateDoc(update),
+    };
+    const archive = createCanvasImageArchiver(scope);
+    const run = () => void archive().then((count) => {
+      if (count) scope.ifActive(() => addLog("已将 " + count + " 张画布图片保存到本地"));
+    });
+    archiveProjectImages.current = run;
+    void recoverCanvasImageCache(scope).then((count) => {
+      if (count) scope.ifActive(() => notify("已从浏览器缓存找回 " + count + " 张画布图片"));
+    });
+    run();
+    const timer = window.setInterval(run, 60_000);
+    return () => {
+      window.clearInterval(timer);
+      archiveProjectImages.current = null;
+    };
+  }, [activeProjectId, addLog, notify, ready]);
+
+  useEffect(() => {
+    if (!ready || !activeProjectId) return;
+    const timer = window.setTimeout(() => archiveProjectImages.current?.(), 750);
+    return () => window.clearTimeout(timer);
+  }, [activeProjectId, document.nodes, ready]);
 
   useEffect(() => {
     if (!ready) return;
@@ -2626,6 +2624,7 @@ export default function SuperCanvas() {
             }
           }
           const ok = await persistCurrentCanvas();
+          if (ok === null || canvasProjectSessionRef.current.activeId !== activeProjectId) return;
           const prunedCheckpoints = takeCanvasStorageAutomaticCheckpointCleanupCount();
           setSaving(false);
           setSaveError(!ok);
@@ -4745,12 +4744,9 @@ export default function SuperCanvas() {
   );
 
   const navigateHome = useCallback(async () => {
-    if (!await persistCurrentCanvas()) {
-      notify(describeCanvasSaveFailure(), "error");
-      return;
-    }
+    if (!await persistCurrentCanvas(true)) return;
     void router.push("/");
-  }, [notify, persistCurrentCanvas, router]);
+  }, [persistCurrentCanvas, router]);
 
   const openProject = useCallback(
     async (id: string) => {
@@ -4759,7 +4755,7 @@ export default function SuperCanvas() {
         return;
       }
       if (!readCanvasProjects().some((project) => project.id === id)) return notify("这个画布已被删除，请选择其他画布", "error");
-      if (!await persistCurrentCanvas()) return notify(describeCanvasSaveFailure(), "error");
+      if (!await persistCurrentCanvas(true)) return;
       const next = canvasProjectSessionRef.current.open(id);
       replaceDoc(next);
       setActiveProjectId(id);
@@ -4772,7 +4768,9 @@ export default function SuperCanvas() {
     [addLog, clearSelection, notify, persistCurrentCanvas, projects, replaceDoc],
   );
   const newProject = useCallback(async () => {
-    if (!await persistCurrentCanvas()) return notify(describeCanvasSaveFailure(), "error");
+    const session = canvasProjectSessionRef.current;
+    const previousId = session.activeId;
+    if (!await persistCurrentCanvas(true)) return;
     const id = `canvas_${crypto.randomUUID()}`;
     const project: CanvasProject = {
       id,
@@ -4782,8 +4780,10 @@ export default function SuperCanvas() {
       updatedAt: Date.now(),
     };
     if (!await createCanvasProject(project, normalizeDocument(null))) return notify(describeCanvasSaveFailure(), "error");
-    const nextDocument = canvasProjectSessionRef.current.open(project.id);
     setProjects(readCanvasProjects());
+    if (session.activeId !== previousId) return;
+    if (session.hasUnsavedChanges(canvasCoreRef.current.document()) && !await persistCurrentCanvas(true)) return;
+    const nextDocument = session.open(project.id);
     setActiveProjectId(project.id);
     replaceDoc(nextDocument);
     clearSelection();
@@ -4993,7 +4993,7 @@ export default function SuperCanvas() {
             if (localUrl) dataUrl = await asDataUrl(localUrl);
           }
         }
-        if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(dataUrl)) {
+        if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(dataUrl)) {
           throw new Error(`图片“${manifest?.name || `素材 ${index + 1}`}”无法读取，项目包未导出。请先确认这张图仍可预览。`);
         }
         const imageBytes = canvasProjectPackageImageByteSize(dataUrl);
@@ -5063,7 +5063,7 @@ export default function SuperCanvas() {
                 }
               }
               const imageBytes = canvasProjectPackageImageByteSize(dataUrl);
-              if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(dataUrl)
+              if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,/i.test(dataUrl)
                 || imageBytes === null || imageBytes <= 0 || imageBytes > CANVAS_PROJECT_PACKAGE_MAX_IMAGE_BYTES) {
                 throw new Error(`旧版项目包图片 ${index + 1} 数据无效或超过 100MB，未导入画布。`);
               }

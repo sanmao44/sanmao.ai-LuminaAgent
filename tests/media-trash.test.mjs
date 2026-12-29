@@ -18,6 +18,8 @@ test('删除视频先移入回收站，超过保留期才清理', async () => {
   await mkdir(mediaDir, { recursive: true });
   const file = path.join(mediaDir, 'clip.mp4');
   await writeFile(file, 'video-bytes');
+  const old = new Date(Date.now() - 30 * 86400000);
+  await utimes(file, old, old);
 
   await logs.moveMediaToTrash(file, 'videos');
   const trashDir = path.join(dataDir, 'trash', 'videos');
@@ -32,4 +34,38 @@ test('删除视频先移入回收站，超过保留期才清理', async () => {
   await utimes(path.join(trashDir, trashed[0]), expired, expired);
   await logs.purgeExpiredMediaTrash();
   assert.equal((await readdir(trashDir)).length, 0, '超过保留期后必须清理');
+});
+
+test('deleting a task leaves workspace media in place, including timeline URLs and portable keys', async () => {
+  const workspace = { canvas: { documents: { a: { nodes: [
+    { data: { videoEditor: { clips: [{ url: '/api/storage/video?name=keep.mp4' }] } } },
+    { data: { storageKey: 'audio/keep.wav' } },
+    { data: { layerSet: { layers: [{ url: '/api/storage/file?name=keep.avif' }] } } },
+  ] } } } };
+  const media = createTsRequire(process.cwd(), {
+    './repositories/server-workspace-repository': { serverWorkspaceRepository: { read: async () => workspace } },
+  })('./lib/generation-log');
+  for (const [kind, name] of [['videos', 'keep.mp4'], ['audio', 'keep.wav'], ['images', 'keep.avif']]) {
+    const file = path.join(tmp, name);
+    await writeFile(file, kind);
+    assert.equal(await media.moveMediaToTrash(file, kind), false);
+    assert.equal(await readFile(file, 'utf8'), kind);
+  }
+});
+
+test('a late canvas sync protects an expired trash copy from permanent deletion', async () => {
+  let workspace = null;
+  const media = createTsRequire(process.cwd(), {
+    './repositories/server-workspace-repository': { serverWorkspaceRepository: { read: async () => workspace } },
+  })('./lib/generation-log');
+  const file = path.join(tmp, 'late.mp4');
+  await writeFile(file, 'original');
+  await media.moveMediaToTrash(file, 'videos');
+  const dir = path.join(dataDir, 'trash', 'videos');
+  const entry = (await readdir(dir)).find((name) => name.endsWith('-late.mp4'));
+  const old = new Date(Date.now() - 9 * 86400000);
+  await utimes(path.join(dir, entry), old, old);
+  workspace = { canvas: { documents: { a: { nodes: [{ data: { url: '/api/storage/video?name=late.mp4' } }] } } } };
+  await media.purgeExpiredMediaTrash();
+  assert.equal(await readFile(path.join(dir, entry), 'utf8'), 'original');
 });

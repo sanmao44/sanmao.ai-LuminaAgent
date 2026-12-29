@@ -19,7 +19,7 @@ import {
 
 /** 各媒体类型的可落库扩展名，复制旧素材时只搬运真正属于该类媒体的文件。 */
 const MEDIA_EXTENSIONS: Record<MediaKind, RegExp> = {
-  image: /\.(png|jpe?g|webp|gif|bmp)$/i,
+  image: /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i,
   video: /\.(mp4|webm|mov|m4v|ogv)$/i,
   audio: /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|weba|webm|pcm|bin)$/i,
 };

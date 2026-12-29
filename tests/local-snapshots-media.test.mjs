@@ -40,6 +40,7 @@ const mediaFiles = [
   ['images', 'sample.gif', gif],
   ['images', 'sample.bmp', bmp],
   ['images', 'sample.svg', svg],
+  ['images', 'sample.avif', Buffer.from('AVIF sample')],
   ['videos', 'sample.mp4', video],
   ['videos', 'shared.mp4', image],
   ['audio', 'sample.mp3', audio],
@@ -50,9 +51,9 @@ for (const [folder, name, data] of mediaFiles) {
   await writeFile(path.join(mediaRoot, folder, name), data);
 }
 
-test('v2 快照将媒体独立加密去重，并包含 GIF、BMP、SVG', async () => {
+test('v2 快照将媒体独立加密去重，并包含 GIF、BMP、SVG、AVIF', async () => {
   const snapshot = await snapshots.createLocalSnapshot('test');
-  assert.equal(snapshot.imageCount, 4);
+  assert.equal(snapshot.imageCount, 5);
   assert.equal(snapshot.videoCount, 2);
   assert.equal(snapshot.audioCount, 1);
 
@@ -63,10 +64,10 @@ test('v2 快照将媒体独立加密去重，并包含 GIF、BMP、SVG', async (
   assert.equal(manifest.schemaVersion, 2);
   assert.deepEqual(manifest.canonical, { workspace: 'client/client.json' });
   assert.equal(entries.some((entry) => entry.name.startsWith('images/') || entry.name.startsWith('videos/') || entry.name.startsWith('audio/')), false);
-  assert.deepEqual(manifest.media, { videos: 2, audio: 1, images: 4, skipped: 0 });
+  assert.deepEqual(manifest.media, { videos: 2, audio: 1, images: 5, skipped: 0 });
   assert.deepEqual(
     manifest.mediaFiles.map(({ name }) => name).sort(),
-    ['audio/sample.mp3', 'images/sample.bmp', 'images/sample.gif', 'images/sample.png', 'images/sample.svg', 'videos/sample.mp4', 'videos/shared.mp4'],
+    ['audio/sample.mp3', 'images/sample.avif', 'images/sample.bmp', 'images/sample.gif', 'images/sample.png', 'images/sample.svg', 'videos/sample.mp4', 'videos/shared.mp4'],
   );
   const temp = await mkdtemp(path.join(tmp, 'restore-'));
   try {
@@ -82,7 +83,7 @@ test('媒体文件丢失后可以按快照恢复回来', async () => {
   const [snapshot] = await snapshots.listLocalSnapshots();
 
   const restored = await snapshots.restoreLocalSnapshot(snapshot.path, '');
-  assert.equal(restored.restoredImages, 4);
+  assert.equal(restored.restoredImages, 5);
   assert.equal(restored.restoredVideos, 2);
   assert.equal(restored.restoredAudio, 1);
   for (const [folder, name, data] of mediaFiles) {
@@ -209,7 +210,7 @@ test('统一媒体库设置将快照中的媒体恢复到分类目录', async ()
 
   try {
     const restored = await snapshots.restoreLocalSnapshot(snapshot.path, { mediaStoragePath: restoredRoot });
-    assert.equal(restored.restoredImages, 4);
+    assert.equal(restored.restoredImages, 5);
     assert.equal(restored.restoredVideos, 2);
     assert.equal(restored.restoredAudio, 1);
     for (const [folder, name, expected] of mediaFiles) {

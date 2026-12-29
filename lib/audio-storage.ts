@@ -70,6 +70,7 @@ export function getAudioStorageRoots(configuredPath?: string, cwd = process.cwd(
   const legacySharedRoot = process.env.SANMAO_MEDIA_ROOT?.trim() ? [] : [legacyDefaultMediaDirectory('audio', cwd)];
   const localData = resolveLocalDataDir(cwd);
   const candidates = [
+    configuredRoot(cwd),
     ...legacySharedRoot,
     ...legacyCheckoutMediaDirectories('audio', cwd),
     dataProfileMediaDirectory('audio', cwd),

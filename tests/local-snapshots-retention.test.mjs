@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs/promises';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,14 @@ import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
 const limit = 300 * 1024;
-async function fixture(t) {
+const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const imageName = (id) => `1797000000000-1713555e-31a0-4c96-9929-6b278555500${id}.png`;
+const imageUrl = (name) => '/api/storage/file?name=' + name;
+const canvasWorkspace = (urls) => JSON.stringify({
+  canvas: { documents: { current: { nodes: urls.map((url) => ({ type: 'media', data: { kind: 'image', url } })) } } },
+});
+
+async function fixture(t, overrides = {}) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'sanmao-snapshot-retention-'));
   const originalCwd = process.cwd();
   process.chdir(tmp);
@@ -34,7 +42,7 @@ async function fixture(t) {
     }
     await rm(tmp, { recursive: true, force: true });
   });
-  const load = createTsRequire(new URL('..', import.meta.url).pathname);
+  const load = createTsRequire(new URL('..', import.meta.url).pathname, overrides);
   const snapshots = load('./lib/local-snapshots');
   const mediaStore = load('./lib/local-snapshot-media-store');
   const archive = load('./lib/backup-archive');
@@ -46,6 +54,100 @@ async function fixture(t) {
   const managedBytes = async () => [...await snapshots.listLocalSnapshots(), ...await blobs()].reduce((sum, item) => sum + item.bytes, 0);
   return { data, images, snapshots, writeMedia, snapshotDir, blobs, managedBytes, archive, crypto, password };
 }
+
+test('定时快照只从已有 v2 快照补回仍被当前画布引用且所有目录都找不到的原图', async (t) => {
+  const { data, images, snapshots } = await fixture(t);
+  const [upload, generated, unreferenced, remote, fallback, existing, traversal] = [
+    'canvas-' + imageName(1), ...[2, 3, 4, 5, 6, 7].map(imageName),
+  ];
+  const names = [upload, generated, unreferenced, remote, fallback, existing, traversal, 'sample.png'];
+  for (const name of names) await writeFile(path.join(images, name), image);
+  await snapshots.createLocalSnapshot('scheduled');
+  for (const name of names) await rm(path.join(images, name));
+  await mkdir(path.join(data, 'images'), { recursive: true });
+  await writeFile(path.join(data, 'images', fallback), image);
+  await writeFile(path.join(images, existing), 'kept');
+  const workspace = canvasWorkspace([
+    imageUrl(upload), imageUrl(generated), imageUrl(fallback), imageUrl(existing), imageUrl('sample.png'),
+    'https://external.invalid' + imageUrl(remote), imageUrl('..%2F' + traversal),
+  ]);
+  await writeFile(path.join(data, 'workspace.json'), workspace);
+  await snapshots.createLocalSnapshot('manual');
+  assert.deepEqual(await readdir(images), [existing]);
+  const saved = await snapshots.createLocalSnapshot('scheduled');
+  assert.equal(saved.imageCount, 4);
+  assert.deepEqual((await readdir(images)).sort(), [existing, generated, upload].sort());
+  assert.deepEqual(await readFile(path.join(images, upload)), image);
+  assert.deepEqual(await readFile(path.join(images, generated)), image);
+  assert.equal(await readFile(path.join(images, existing), 'utf8'), 'kept');
+  assert.equal(await readFile(path.join(data, 'workspace.json'), 'utf8'), workspace);
+  assert.equal((await snapshots.createLocalSnapshot('scheduled')).skipped, true);
+});
+
+test('损坏的加密图像块不会发布残缺图片或阻断定时快照', async (t) => {
+  const { data, images, snapshots, blobs } = await fixture(t);
+  const name = imageName(8);
+  await writeFile(path.join(images, name), image);
+  await snapshots.createLocalSnapshot('scheduled');
+  await writeFile((await blobs())[0].path, 'damaged');
+  await rm(path.join(images, name));
+  await writeFile(path.join(data, 'workspace.json'), canvasWorkspace([imageUrl(name)]));
+  const saved = await snapshots.createLocalSnapshot('scheduled');
+  assert.equal(saved.skipped, false);
+  assert.equal(saved.imageCount, 0);
+  assert.deepEqual(await readdir(images), []);
+});
+
+test('自动补图遇到并发写入时保留新文件，目录临时不可用时保留旧快照供下次恢复', async (t) => {
+  const racing = imageName(1);
+  const busy = imageName(2);
+  let blocked = true;
+  const { data, images, snapshots } = await fixture(t, {
+    'node:fs/promises': {
+      ...fs,
+      async link(file, target) {
+        if (path.basename(target) === racing) await writeFile(target, 'winner', { flag: 'wx' });
+        if (blocked && path.basename(target) === busy) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return fs.link(file, target);
+      },
+    },
+  });
+  for (const name of [racing, busy]) await writeFile(path.join(images, name), image);
+  const source = await snapshots.createLocalSnapshot('scheduled');
+  for (const name of [racing, busy]) await rm(path.join(images, name));
+  await writeFile(path.join(data, 'workspace.json'), canvasWorkspace([imageUrl(racing), imageUrl(busy)]));
+  await snapshots.createLocalSnapshot('manual');
+  await snapshots.createLocalSnapshot('manual');
+  await snapshots.createLocalSnapshot('scheduled');
+  assert.deepEqual(await readdir(images), [racing]);
+  assert.equal(await readFile(path.join(images, racing), 'utf8'), 'winner');
+  assert.ok((await snapshots.listLocalSnapshots()).some((item) => item.path === source.path));
+  blocked = false;
+  await snapshots.createLocalSnapshot('scheduled');
+  assert.deepEqual(await readFile(path.join(images, busy)), image);
+});
+
+test('图片盘空间不足时保留原快照，空间恢复后只补图层引用', async (t) => {
+  let full = true;
+  const { data, images, snapshots } = await fixture(t, {
+    'node:fs/promises': {
+      ...fs,
+      statfs: (directory) => full && path.basename(directory) === 'images' ? { bavail: 0, bsize: 1 } : fs.statfs(directory),
+    },
+  });
+  const name = imageName(1);
+  const ignored = imageName(2);
+  for (const file of [name, ignored]) await writeFile(path.join(images, file), image);
+  await snapshots.createLocalSnapshot('scheduled');
+  for (const file of [name, ignored]) await rm(path.join(images, file));
+  const nodes = [null, {}, { data: { prompt: imageUrl(ignored), layerSet: { layers: [{ url: imageUrl(name) }] } } }];
+  await writeFile(path.join(data, 'workspace.json'), JSON.stringify({ canvas: { documents: { current: { nodes } } } }));
+  assert.equal((await snapshots.createLocalSnapshot('scheduled')).imageCount, 0);
+  assert.deepEqual(await readdir(images), []);
+  full = false;
+  assert.equal((await snapshots.createLocalSnapshot('scheduled')).imageCount, 1);
+  assert.deepEqual(await readdir(images), [name]);
+});
 
 test('素材没有变化时不重复打包，变化后重新生成', async (t) => {
   const { snapshots, writeMedia } = await fixture(t);

@@ -1,7 +1,8 @@
 import { ps2AeApplication } from '@/apps/api/ps2ae-composition';
 import { browserBinding } from '@/apps/api/agent-project-access-transport';
 import { isLoopbackRequest, isTrustedAppRequest } from '@/lib/auth';
-import { PS2AE_ASSETS, parsePs2AeManifest, type Ps2AeBatch, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import { PS2AE_ASSETS, parsePs2AeImport, parsePs2AeManifest, type Ps2AeBatch, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import { PS2AE_PLAN_HEADER, parsePs2AePlan } from '@/packages/contracts/ps2ae-motion';
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
   if (!query.size) return Response.json(await ps2AeApplication.status(localBrowser(request)), { headers });
   const asset = query.get('asset');
-  if (query.size !== 1 || (asset !== 'photoshop' && asset !== 'navigator')) return error(400, '不支持的脚本。');
+  if (query.size !== 1 || (asset !== 'photoshop' && asset !== 'navigator' && asset !== 'importer')) return error(400, '不支持的脚本。');
   try {
     return new Response(await ps2AeApplication.script(asset), { headers: {
       ...headers, 'Content-Type': 'application/octet-stream',
@@ -41,6 +42,18 @@ export async function POST(request: Request) {
   if (new URL(request.url).search) return error(400, '不接受路径或参数。');
   const action = request.headers.get('X-Sanmao-PS2AE');
   const ticket = request.headers.get('X-Sanmao-PS2AE-Result');
+  const header = request.headers.get(PS2AE_PLAN_HEADER);
+  if (header !== null && action !== 'local-files' && action !== 'launch') return error(400, '此操作不接受分层设置。');
+  const prefs = request.headers.get('X-Sanmao-PS2AE-Import');
+  if (action === 'send') {
+    const settings = parsePs2AeImport(prefs);
+    if (!ticket || ticket.length > 8192 || !settings || request.headers.has('X-Sanmao-PS2AE-Files') || await hasPayload(request)) {
+      return error(400, '仅支持导入已生成的 PSD。');
+    }
+    const reply = await ps2AeApplication.send(true, request.signal, ticket, settings);
+    return Response.json(reply, { status: reply.status === 'blocked' ? 403 : reply.status === 'missing' ? 404 : 200, headers });
+  }
+  if (prefs !== null) return error(400, '此操作不接受 AE 导入设置。');
   if (action === 'configure') {
     if (ticket !== null || request.headers.has('X-Sanmao-PS2AE-Files') || await hasPayload(request)) {
       return error(400, '路径选择不接受文件或参数。');
@@ -67,7 +80,9 @@ export async function POST(request: Request) {
   } else if (action !== 'launch' || request.headers.has('X-Sanmao-PS2AE-Files') || await hasPayload(request)) {
     return error(400, '选稿窗口不接受文件或参数。');
   }
-  const result = ps2AeApplication.launch(true, request.signal, batch);
+  const plan = parsePs2AePlan(header, batch?.files.length ?? 0);
+  if (plan === null) return error(400, '分层设置或选稿范围无效。');
+  const result = ps2AeApplication.launch(true, request.signal, batch, plan);
   // Fast failures retain HTTP status codes. Long Photoshop saves keep the JSON response
   // alive with legal whitespace, without background jobs or a server-side results cache.
   let timer: ReturnType<typeof setTimeout> | undefined;

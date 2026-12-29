@@ -588,10 +588,10 @@ async function uploadLocalWorkspace(keepalive = false, onRestored?: () => void) 
     return await saveWorkspace(local, meta, state.generation, keepalive);
   } catch (error) {
     if (!(error instanceof WorkspaceConflictError)) throw error;
-    // saveWorkspace marks the in-flight snapshot pending before PUT. Capture
-    // that bookkeeping baseline, then let the rebase guard detect real edits
-    // made while the conflict GET and restore are in progress.
-    const conflictState = captureLocalState();
+    // saveWorkspace marked this PUT pending. Keep the generation and persisted
+    // signature of the sent snapshot so a 409 cannot rebase over newer edits.
+    const conflictState = { ...state, meta: JSON.stringify(readMeta()) };
+    if (localStateChanged(conflictState)) return false;
     const result = await rebaseWorkspaceAfterConflict(local, conflictState, keepalive);
     if (result.rebased) onRestored?.();
     return result.synced;

@@ -73,6 +73,13 @@ a bounded read-normalization adapter:
 The dated parameter/protocol audit and verification limits are recorded in
 `docs/cangyuan-video-integration-audit.md`.
 
+Canvas image recovery uses existing immutable library filenames. On opening a
+canvas, the browser can re-upload cached original bytes for missing files through
+the normal upload adapter. Scheduled local snapshots can restore a still-referenced
+missing image from a verified v2 blob without replacing existing files. Neither
+cache nor snapshot owns the live document. Retire these recovery reads only once
+a replacement protects referenced images across library loss and snapshot rotation.
+
 Canvas browser storage migration keeps a full Nova rollback snapshot in the
 `canvas-state` IndexedDB store before it attempts the optional
 `sanmao.canvas.nova-backup` localStorage compatibility projection. It may
@@ -89,6 +96,11 @@ projection is only updated after `oncomplete`, and cross-tab refresh uses a
 best-effort `BroadcastChannel`. The adapter's legacy localStorage fallback can
 be deleted after all supported browser profiles have completed migration and a
 verified Nova/workspace recovery path remains.
+
+Canvas document loading, media creation and reference reads normalize old
+absolute loopback and same-origin storage links so images, video and audio
+survive local server port changes. Retain this normalization until supported
+documents and importable snapshots all use relative storage URLs.
 
 ### Imported plugin provenance compatibility
 
@@ -118,6 +130,21 @@ validates before commit.
 Complete. See `ARCHITECTURE.md` for the final layers, ownership matrix, domain
 call chains and machine-enforced rules. Non-blocking deferred work is recorded
 in `docs/next-architecture/post-lock-improvements.md`.
+
+### PS2AE export script invocation
+
+The local Photoshop bridge reads bundled script parts at execution time. A
+running desktop build may still pass just the folders and desktop flag while
+the workbench is being updated. The existing export entry accepts that call
+without loading the optional inspection module. Both invocations use the same
+layer planner and save checks. Retire the two-argument fallback once all
+supported desktop launchers pass a validated plan and the preview resources.
+
+Earlier local importers may omit the optional PSD type-layer list and read
+the navigator without the motion modules. In that case the same navigator
+still supports search and selection, without edits or automatic type copies.
+Remove these guards and the short receipt form when all supported desktop
+builds bundle the geometry and motion modules and send the type-layer list.
 
 ### Packaged native desktop runtime discovery adapter
 

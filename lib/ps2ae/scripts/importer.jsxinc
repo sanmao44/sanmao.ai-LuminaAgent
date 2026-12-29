@@ -1,0 +1,156 @@
+// ExtendScript, AE. Only the newly imported PSD and its new child comps
+// belong to this undo group. Do not save, close, or replace an existing project.
+function importDesign(file, settings, index, textName, geometry, motion) {
+    if (!file || !file.exists || !/\.psd$/i.test(file.name)) throw Error('file');
+    var options = new ImportOptions(file);
+    if (!options.canImportAs(ImportAsType.COMP_CROPPED_LAYERS)) throw Error('flat');
+    options.importAs = ImportAsType.COMP_CROPPED_LAYERS;
+    options.sequence = false;
+    var project = app.project || app.newProject();
+    var seen = {}, fresh = {}, count = 0, layers = 0, warnings = 0, centered = 0, paths = 0, root, i;
+    var names = {}, copies = 0, candidates = [], hits = {}, requested = !!settings.typeCopies;
+    var typeList = typeof textNames === 'undefined' ? [] : textNames;
+    for (i=0;i<typeList.length && i<64;i++) names['$'+decodeURIComponent(typeList[i])] = true;
+    for (i = 1; i <= project.numItems; i++) seen[project.item(i).id] = true;
+    function configure(comp) {
+        if (!(comp instanceof CompItem) || seen[comp.id]) return;
+        seen[comp.id] = true;
+        fresh[comp.id] = true;
+        count++;
+        try {
+            comp.frameRate = settings.fps;
+            comp.duration = Math.round(settings.duration * comp.frameRate) * comp.frameDuration;
+            comp.workAreaStart = 0;
+            comp.workAreaDuration = comp.duration;
+            comp.time = 0;
+        } catch (timing) { warnings++; }
+        for (var j = 1; j <= comp.numLayers; j++) {
+            var layer = comp.layer(j), nested = layer.source instanceof CompItem;
+            layers++;
+            if (nested) configure(layer.source);
+            var locked = layer.locked;
+            try {
+                if (locked) layer.locked = false;
+                layer.outPoint = comp.duration;
+                if (!locked && settings.anchors && geometry && !layer.hasTrackMatte && !layer.isTrackMatte) {
+                    if (nested && fresh[layer.source.id] && geometry.autoCenter(layer,geometry.fromRows(index(layer.source)))) centered++;
+                    if (!nested && layer.source && geometry.autoCenter(layer,geometry.masked(layer,0))) paths++;
+                }
+                var key='$'+layer.name;
+                if (motion && !locked && names[key] && motion.psdLayer(layer)) {
+                    hits[key]=(hits[key] || 0)+1;
+                    candidates.push({owner:comp,layer:layer,key:key});
+                }
+                if (settings.labels) {
+                    // AE's label palette is user-configurable. Use indices, never change that palette.
+                    var label = 8;
+                    if (nested) label = 9;
+                    if (names[key] || textName(layer.name)) label = 11;
+                    if (/背景|background|^bg\b/i.test(layer.name)) label = 14;
+                    if (!layer.enabled) label = 0;
+                    layer.label = label;
+                }
+            } catch (layerSettings) { warnings++; }
+            finally { if (locked) layer.locked = true; }
+        }
+    }
+    app.beginUndoGroup('PS2AE · 导入分层合成');
+    try {
+        root = project.importFile(options);
+        if (!(root instanceof CompItem) || seen[root.id]) throw Error('comp');
+        configure(root);
+        if (candidates.length) {
+            var command=requested && motion.textCommand();
+            for (i=0;i<candidates.length && copies<64;i++) {
+                var c=candidates[i];
+                if (hits[c.key]!==1) continue;
+                try {
+                    if ((settings.labels || settings.navigator) && !c.layer.comment) c.layer.comment='PS2AE PSD type';
+                    if (!command) continue;
+                    var copy=motion.typeCopy(c.owner,c.layer,command,false);
+                    if (copy) { copies++; copy.selected=false; }
+                } catch (unavailable) { warnings++; }
+            }
+        }
+        try { root.openInViewer(); } catch (viewer) { warnings++; }
+    } finally { app.endUndoGroup(); }
+    return {root:root,count:count,layers:layers,warnings:warnings,centered:centered,paths:paths,copies:copies,
+        requested:requested,expected:requested ? typeList.length : 0};
+}
+
+function chooseImport(settings) {
+    var dialog = new Window('dialog', 'PS2AE · 导入分层合成');
+    dialog.alignChildren = 'left';
+    var row = dialog.add('group');
+    row.add('statictext', undefined, '帧率');
+    var list = [], i;
+    for (i = 0; i < rates.length; i++) list.push(String(rates[i]));
+    var fps = row.add('dropdownlist', undefined, list);
+    fps.selection = 2;
+    row.add('statictext', undefined, '时长（秒）');
+    var length = row.add('edittext', undefined, String(settings.duration));
+    length.characters = 5;
+    var anchors = dialog.add('checkbox', undefined, '按内容居中组合与路径锚点，补偿位置');
+    anchors.value = settings.anchors;
+    var labels = dialog.add('checkbox', undefined, '按图层类型和名称标色');
+    var navigator = dialog.add('checkbox', undefined, '打开图层导航');
+    dialog.add('statictext', undefined, '导入后可选中文字素材，在「动效工具」中转成 AE 文字。');
+    labels.value = settings.labels; navigator.value = settings.navigator;
+    var actions = dialog.add('group');
+    actions.add('button', undefined, '选择 PSD…', {name:'ok'});
+    actions.add('button', undefined, '取消', {name:'cancel'});
+    if (dialog.show() !== 1) return null;
+    settings.duration = Number(length.text);
+    if (!(settings.duration >= 1 && settings.duration <= 3600 && settings.duration % 1 === 0)) throw Error('duration');
+    settings.fps = rates[fps.selection.index];
+    settings.labels = labels.value; settings.navigator = navigator.value; settings.anchors = anchors.value;
+    var filter = File.fs === 'Macintosh' ? function (f) { return f instanceof Folder || /\.psd$/i.test(f.name); } : 'Photoshop:*.psd';
+    return File.openDialog('选择整理好的 PSD', filter, false);
+}
+
+function runImport(index, openNavigator, textName, geometry, motion) {
+    var writable = false;
+    if (rootPath) {
+        try { writable = !!app.preferences.getPrefAsLong('Main Pref Section','Pref_SCRIPTING_FILE_NETWORK_SECURITY'); }
+        catch (unknown) {}
+    }
+    function reply(line) {
+        if (!writable) return;
+        var output = new File(rootPath + '/result.txt');
+        try {
+            output.encoding = 'UTF8';
+            if (output.open('w')) { output.write(line + '\n'); output.close(); }
+        } catch (unavailable) {}
+    }
+    try {
+        var src = inputPath ? new File(inputPath) : chooseImport(settings);
+        if (!src) return;
+        var result = importDesign(src, settings, index, textName, geometry, motion), frame = 0;
+        if (writable && settings.capture && result.root.width * result.root.height <= 24000000) {
+            try {
+                result.root.saveFrameToPng(0, new File(rootPath + '/frame.png'));
+                frame = 1;
+            } catch (capture) {}
+        }
+        if (settings.navigator) {
+            if (rootPath) result.referenceFile=new File(rootPath + '/design.png');
+            try { openNavigator(result); } catch (navigator) { result.warnings++; }
+        }
+        var fields=['OK',result.count,result.layers,result.warnings,frame,result.centered];
+        if (result.paths || result.requested) fields.push(result.paths,result.requested ? result.copies : '-');
+        if (result.requested && result.expected>result.copies) fields.push(result.expected);
+        reply(fields.join('\t'));
+        if (!inputPath && result.warnings) alert('已导入，请核对时长、图层颜色与导航。');
+    } catch (e) {
+        var reason = String(e.message || '');
+        if (!/^(file|flat|comp|duration)$/.test(reason)) reason = 'failed';
+        if (writable) reply('ERROR\t' + reason);
+        else {
+            var messages = {file:'请选择可读取的 PSD。',flat:'此 PSD 无法按合成导入，请检查图层与颜色模式。',
+                comp:'没有得到分层合成。请在 AE 项目面板核对。',duration:'请输入 1 至 3600 的整数秒数。',
+                failed:'导入中断。请先检查 AE 项目面板，再手动导入 PSD。'};
+            alert(messages[reason], 'PS2AE', true);
+        }
+    }
+}
+withNavigation(runImport);

@@ -112,6 +112,24 @@ export function normalizeCanvasGroupColor(value: unknown): string | undefined {
   return /^#[0-9a-f]{6}$/iu.test(color) ? color.toLowerCase() : undefined;
 }
 
+/** Keep saved local media usable when SANMAO restarts on a different host or port. */
+export function normalizeCanvasStorageUrl(url: string): string {
+  if (!/^https?:\/\//i.test(url) || !url.includes("/api/storage/")) return url;
+  try {
+    const parsed = new URL(url);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+    const sameOrigin = typeof window !== "undefined" && parsed.origin === window.location?.origin;
+    if ((loopback || sameOrigin) && !parsed.username && !parsed.password
+      && /^\/api\/storage\/(file|video|audio)$/.test(parsed.pathname)
+      && parsed.searchParams.get("name")?.trim()) {
+      return parsed.pathname + parsed.search + parsed.hash;
+    }
+  } catch {
+    // Keep malformed references intact so callers can show the original error.
+  }
+  return url;
+}
+
 export function defaultCamera(width = 1200, height = 760): CanvasCamera {
   return { x: width / 2, y: height / 2, zoom: 1 };
 }
@@ -430,6 +448,20 @@ function normalizeVideoInputModeState(data: CanvasNodeData) {
   if (typeof data.videoInputModeAuto !== "boolean") data.videoInputModeAuto = true;
 }
 
+function cloneNodeData(data: CanvasNodeData): CanvasNodeData {
+  const json = JSON.stringify(data);
+  // Nested layers, masks and timeline clips also carry media links. Avoid the
+  // reviver on ordinary documents and never rewrite prompts containing URLs.
+  if (!json.includes("/api/storage/") || !/https?:\/\//i.test(json)) return JSON.parse(json);
+  return JSON.parse(json, (key, value: unknown) => {
+    if (typeof value === "string" && (key === "url" || key.endsWith("Url")))
+      return normalizeCanvasStorageUrl(value);
+    if (Array.isArray(value) && key.endsWith("Urls"))
+      return value.map((item: unknown) => typeof item === "string" ? normalizeCanvasStorageUrl(item) : item);
+    return value;
+  });
+}
+
 function normalizeNode(value: unknown): CanvasNode | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<CanvasNode> & { data?: unknown };
@@ -441,7 +473,7 @@ function normalizeNode(value: unknown): CanvasNode | null {
     return null;
   const data =
     raw.data && typeof raw.data === "object"
-      ? clone(raw.data as CanvasNodeData)
+      ? cloneNodeData(raw.data as CanvasNodeData)
       : {};
   const normalizedName = normalizeCanvasEntityName(data.name);
   if (normalizedName) data.name = normalizedName;
@@ -2657,7 +2689,6 @@ export function createMedia(
     ...size,
     data: {
       kind,
-      url,
       name: name || (kind === "video" ? "视频素材" : kind === "audio" ? "音频素材" : "图片素材"),
       role: "参考",
       autoFit: true,
@@ -2665,6 +2696,7 @@ export function createMedia(
         ? { videoInputModeAuto: true }
         : {}),
       ...data,
+      url: normalizeCanvasStorageUrl(data.url ?? url),
       ...(normalizedVideoParams ? { params: normalizedVideoParams } : {}),
     },
   };

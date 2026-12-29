@@ -1,0 +1,218 @@
+// Snapshot one source on explicit request. Neither the original nor the
+// temporary movement is saved as a PSD. All output paths belong to the bridge.
+var PSAEProof = (function () {
+    function walk(nodes, fn, parent, depth, hidden, chains) {
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i], chain = chains && chains[n.id];
+            var off = hidden || !n.visible || !!(chain && !chain[chain.length-1].visible);
+            fn(n, parent || 0, depth || 0, off);
+            if (n.children) walk(n.children, fn, n.id, (depth || 0) + 1, off, chains);
+        }
+    }
+    // Cheap change detector for stale layer IDs, not an authorization token.
+    function revision(doc, nodes, current) {
+        var sum = 0, count = 0;
+        function add(value) {
+            var str = String(value);
+            for (var k = 0; k < str.length; k++) sum = ((sum << 5) - sum + str.charCodeAt(k)) | 0;
+        }
+        add([doc.name, current ? doc.id : 0, doc.width.as('px'), doc.height.as('px')]);
+        if (current && doc.historyStates) add([doc.historyStates.length, doc.activeHistoryState.name]);
+        walk(nodes, function (n, parent) {
+            count++;
+            add([n.id, parent, n.kind, n.name, n.visible, n.clip, n.mode, n.opacity, n.fill, n.bounds, n.mask, n.fx,
+                n.preview, n.linked, n.filters, n.board, n.rect, n.vectorMask, n.pixelMask, !!n.lock]);
+        });
+        return (sum >>> 0).toString(36) + '-' + count.toString(36);
+    }
+    function check(doc, request, nodes) {
+        app.activeDocument = doc;
+        nodes = nodes || PSAE.scan();
+        var key = revision(doc, nodes, request.current);
+        if (request.revision && request.revision !== key)
+            throw Error('当前文档或图层结构已变化，请重新预检后再操作。');
+        var byId = {}, parents = {}, rules = request.rules || [], outer = {}, hidden = {};
+        if (rules.length) {
+            var scopes = PSAEPlan.scopes(nodes, doc.width.as('px'), doc.height.as('px'));
+            for (var i = 0; i < scopes.length; i++) PSAEPlan.partition(scopes[i]);
+        }
+        walk(nodes, function (n, parent, depth, off) { byId[n.id] = n; parents[n.id] = parent; hidden[n.id] = off; });
+        for (var j = 0; j < rules.length; j++) {
+            var n = byId[rules[j].id];
+            if (!n || n.board || n.page || n.containsPage || (rules[j].action !== 'protect' && (!n.children || hidden[n.id] || n.clip)))
+                throw Error('所选图层已变化，请重新预检。');
+            if (rules[j].action === 'protect' || rules[j].action === 'composite') outer[n.id] = true;
+        }
+        for (j = 0; j < rules.length; j++) {
+            for (var p = parents[rules[j].id]; p; p = parents[p]) {
+                if (outer[p]) throw Error('组内存在冲突的单独设置，请先取消上级组的保护或合并。');
+            }
+        }
+        return key;
+    }
+    function projection(roots, width, height, request) {
+        var labels = {}, boards = PSAEPlan.scopes(roots, width, height);
+        function tag(nodes, label) {
+            walk(nodes, function (n) { labels[n.id] = label; });
+        }
+        function apply(ops) {
+            for (var i = 0; i < ops.length; i++) {
+                var op = ops[i], label = op.dual ? 'dual' : op.type;
+                if (op.children) apply(op.children);
+                else if (op.type === 'retain') tag(op.stack, 'retain');
+                else if (op.type === 'bake' || op.type === 'split') tag(op.stack, 'inside');
+                labels[op.base.id] = label;
+            }
+        }
+        function planScope(scope) {
+            var plan = PSAEPlan.build(scope, request);
+            if (scope.id) labels[scope.id] = scope.board ? 'board' : 'page';
+            for (var i = 0; i < plan.deletes.length; i++) tag(plan.deletes[i].items, 'remove');
+            for (i = 0; i < plan.preserved.length; i++) tag(plan.preserved[i].items, 'retain');
+            apply(plan.ops);
+            walk(scope.children, function (n) { if (n.containsPage) labels[n.id] = 'boundary'; });
+            for (i = 0; i < scope.pages.length; i++) planScope(scope.pages[i]);
+        }
+        for (var i = 0; i < boards.length; i++) planScope(boards[i]);
+        return labels;
+    }
+    // A Photoshop folder can report the whole document as its bounds. Derive
+    // pick boxes from the artwork, without changing masks or the export plan.
+    function pickBounds(nodes) {
+        var boxes = {};
+        function measure(items) {
+            var area = null;
+            for (var i = 0; i < items.length; i++) {
+                var n = items[i], box = n.bounds;
+                if (n.children) box = measure(n.children) || [0,0,0,0];
+                if (n.board) box = n.rect;
+                boxes[n.id] = box;
+                // A clipped overlay cannot add pixels outside its base.
+                if (!n.visible || n.kind === 2 || n.clip || box[2] <= box[0] || box[3] <= box[1]) continue;
+                if (!area) area = box;
+                else area = [Math.min(area[0],box[0]), Math.min(area[1],box[1]),
+                    Math.max(area[2],box[2]), Math.max(area[3],box[3])];
+            }
+            return area;
+        }
+        measure(nodes);
+        return boxes;
+    }
+    // Resolve each chain from sibling order, never from a browser-supplied list
+    // of layer IDs. A base in a neighbouring folder must never be selected.
+    function clipChains(nodes) {
+        var byId = {};
+        function visit(items) {
+            var units = PSAEPlan.stacks(items);
+            for (var i = 0; i < units.length; i++) {
+                var chain = units[i], base = chain[chain.length-1];
+                for (var j = 0; j < chain.length; j++) {
+                    var layer = chain[j];
+                    if (chain.length > 1 && !base.clip) byId[layer.id] = chain;
+                    if (layer.children) visit(layer.children);
+                }
+            }
+        }
+        visit(nodes);
+        return byId;
+    }
+    function trialChange(move, chain) {
+        var ids = [], i, target;
+        if (move.stack && !chain) throw Error('剪贴关系已变化，请更新预检。');
+        if (move.stack) {
+            if (chain.length > 128) throw Error('剪贴组超过 128 层，请改为预检上级组。');
+            for (i = 0; i < chain.length; i++) {
+                var n = chain[i];
+                if (n.board || n.page || n.containsPage) throw Error('剪贴组跨越画板或独立版面，无法整体试移。');
+                if (n.visible) ids.push(n.id);
+            }
+        } else ids.push(move.id);
+        if (move.hide) {
+            for (i = 0; i < ids.length; i++) PSAE.select(ids[i]).visible = false;
+            return;
+        }
+        for (i = 0; i < ids.length; i++) {
+            target = PSAE.select(ids[i]);
+            if (target.isBackgroundLayer || target.allLocked || target.positionLocked)
+                throw Error('所选内容包含锁定层，请改为查看底图或选择上级组。');
+        }
+        if (ids.length === 1) target.translate(UnitValue(move.x, 'px'), UnitValue(move.y, 'px'));
+        else {
+            PSAE.selectMany(ids);
+            var c = charIDToTypeID, d = new ActionDescriptor(), r = new ActionReference(), delta = new ActionDescriptor();
+            r.putEnumerated(c('Lyr '), c('Ordn'), c('Trgt'));
+            d.putReference(c('null'), r);
+            delta.putUnitDouble(c('Hrzn'), c('#Pxl'), move.x);
+            delta.putUnitDouble(c('Vrtc'), c('#Pxl'), move.y);
+            d.putObject(c('T   '), c('Ofst'), delta);
+            executeAction(c('move'), d, DialogModes.NO);
+        }
+    }
+    function thumbnail(doc, target) {
+        app.activeDocument = doc;
+        var proof = doc.duplicate('PS2AE preview ' + new Date().getTime(), true);
+        try {
+            if (proof.mode == DocumentMode.BITMAP) proof.changeMode(ChangeMode.GRAYSCALE);
+            if (proof.mode != DocumentMode.RGB) proof.changeMode(ChangeMode.RGB);
+            if (proof.bitsPerChannel != BitsPerChannelType.EIGHT) proof.bitsPerChannel = BitsPerChannelType.EIGHT;
+            var w = proof.width.as('px'), h = proof.height.as('px'), scale = Math.min(1, 1500 / Math.max(w, h));
+            if (scale < 1) proof.resizeImage(UnitValue(Math.max(1, Math.round(w * scale)), 'px'),
+                UnitValue(Math.max(1, Math.round(h * scale)), 'px'), null, ResampleMethod.BICUBIC);
+            var opt = new PNGSaveOptions();
+            opt.interlaced = false; opt.compression = 3;
+            proof.saveAs(target, opt, true, Extension.LOWERCASE);
+        } finally { proof.close(SaveOptions.DONOTSAVECHANGES); app.activeDocument = doc; }
+    }
+    function safeName(name) {
+        var s = String(name).substring(0, 160);
+        if (/[\uD800-\uDBFF]$/.test(s)) s = s.substring(0, s.length-1);
+        return encodeURIComponent(s);
+    }
+    function inspect(doc, request, root, limit) {
+        var dialogs = app.displayDialogs, units = app.preferences.rulerUnits, previous = app.activeDocument, trial = null;
+        try {
+            app.displayDialogs = DialogModes.NO;
+            app.preferences.rulerUnits = Units.PIXELS;
+            app.activeDocument = doc;
+            var nodes = PSAE.scan(), key = check(doc, request, nodes);
+            var w = Math.round(doc.width.as('px')), h = Math.round(doc.height.as('px'));
+            var labels = projection(nodes, w, h, request), boxes = pickBounds(nodes), chains = clipChains(nodes);
+            var rows = [], total = 0, move = request.move, movable = false;
+            walk(nodes, function (n, parent, depth, hidden) {
+                total++;
+                if (total > limit) return;
+                var b = boxes[n.id], chain = chains[n.id], base = chain && chain[chain.length-1];
+                if (move && move.id === n.id && !hidden && !n.board && !n.page && !n.containsPage &&
+                    (move.hide || (n.kind !== 2 && b[2] > b[0] && b[3] > b[1]))) movable = true;
+                var flags = (n.children ? 1 : 0) + (hidden ? 2 : 0) + (n.clip ? 4 : 0) +
+                    ((n.mask || n.fx || n.filters) ? 8 : 0) + (n.linked ? 16 : 0) +
+                    (n.pixelMask ? 32 : 0) + (n.vectorMask ? 64 : 0) + (n.fx ? 128 : 0) +
+                    (n.filters || n.filterMask ? 256 : 0) + (n.lock ? 512 : 0);
+                rows.push([n.id, parent, depth, n.kind, flags, labels[n.id] || 'unknown',
+                    Math.round(b[0]), Math.round(b[1]), Math.round(b[2]), Math.round(b[3]), base ? base.id : 0,
+                    n.mode || 'unknown', n.opacity, n.fill, safeName(n.name)].join('\t'));
+            },0,0,false,chains);
+            if (move && !movable) throw Error('请选择可见的图层或图层组预检。');
+            thumbnail(doc, new File(root + '/original.png'));
+            if (move) {
+                trial = doc.duplicate('PS2AE move ' + new Date().getTime(), false);
+                trialChange(move, chains[move.id]);
+                thumbnail(trial, new File(root + '/moved.png'));
+            }
+            var out = new File(root + '/layers.tsv');
+            out.encoding = 'UTF8';
+            if (!out.open('w')) throw Error('无法写入临时预检数据。');
+            try {
+                out.writeln([w,h,total,key,safeName(doc.name)].join('\t'));
+                out.write(rows.join('\n'));
+            } finally { out.close(); }
+            return 'INSPECTED';
+        } finally {
+            if (trial) trial.close(SaveOptions.DONOTSAVECHANGES);
+            app.activeDocument = previous;
+            app.preferences.rulerUnits = units;
+            app.displayDialogs = dialogs;
+        }
+    }
+    return {inspect:inspect, revision:revision, check:check, projection:projection, pickBounds:pickBounds, clipChains:clipChains};
+}());

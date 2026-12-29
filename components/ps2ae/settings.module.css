@@ -1,0 +1,46 @@
+.settings { margin: 0; padding: 0; min-width: 0; border: 0; color: var(--modern-ink); font-size: 14px; }
+.settings legend { padding: 0; margin: 0 0 13px; font-size: 14px; font-weight: 650; }
+.settings:disabled { opacity: .68; }
+.modes, .compact { display: grid; gap: 8px; }
+.mode {
+  position: relative;
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  padding: 14px;
+  border: 1px solid var(--modern-line);
+  border-radius: 11px;
+  background: var(--modern-panel);
+  color: var(--modern-ink);
+  font-weight: 600;
+  line-height: 1.5;
+  transition: border-color .15s, background-color .15s;
+}
+.mode > svg { flex: none; color: var(--modern-secondary); }
+.mode small { display: block; color: var(--modern-secondary); font-size: 12px; font-weight: 400; margin-top: 4px; }
+.mode > input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.mode:has(input:focus-visible) { outline: 2px solid var(--modern-focus); outline-offset: 2px; }
+.mode i { margin-left: auto; display: grid; place-items: center; flex: none; border: 1px solid var(--modern-line-strong); width: 17px; height: 17px; border-radius: 50%; }
+.mode:hover { border-color: var(--modern-line-strong); }
+.mode[data-selected=true] { background: color-mix(in srgb, var(--modern-accent) 9%, var(--modern-panel)); border-color: var(--modern-accent); }
+.mode[data-selected=true] > svg { color: var(--modern-accent-ink); }
+.mode[data-selected=true] i { background: var(--modern-accent); color: var(--modern-panel); border-color: transparent; }
+.advanced { margin-top: 15px; }
+.advanced summary { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--modern-secondary); cursor: pointer; list-style: none; min-height: 32px; }
+.advanced summary::-webkit-details-marker { display: none; }
+.advanced summary > svg:last-child { margin-left: auto; }
+.advanced[open] summary > svg:last-child { transform: rotate(180deg); }
+.advanced summary:hover, .advanced[open] summary { color: var(--modern-ink); }
+.advanced summary b { font-size: 12px; color: var(--modern-accent-ink); font-weight: 500; }
+.options { display: grid; font-size: 13px; gap: 4px; margin-top: 6px; }
+.options label { display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 28px; }
+.options input { accent-color: var(--modern-accent); margin: 0; width: 15px; height: 15px; }
+.settings .options button { justify-self: start; color: var(--modern-accent-ink); padding: 3px 0; font-size: 12px; background: transparent; border: none; cursor: pointer; }
+.compact { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+.compact .mode { font-size: 13px; padding: 8px 2px; justify-content: center; border-radius: 8px; }
+.hint, .warning { margin-top: 7px; font-size: 12px; line-height: 1.55; color: var(--modern-secondary); }
+.warning { color: var(--modern-ink); }
+.compact ~ .advanced { margin-top: 6px; }
+@media (pointer: coarse) { .options label, .advanced summary { min-height: 40px; } }

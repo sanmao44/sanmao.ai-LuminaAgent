@@ -2,7 +2,9 @@ import { open, readFile, stat } from 'node:fs/promises';
 import { isTrustedAppRequest } from '@/lib/auth';
 import { ensureMediaLibrary } from '@/lib/media-library';
 import { getPublicState } from '@/lib/store';
-import { resolveStoredVideoFileWithFallback } from '@/lib/video-storage';
+import { getVideoStorageRoots, resolveStoredVideoFile } from '@/lib/video-storage';
+import { readMediaWithFallback } from '@/lib/media-file-storage';
+import { storageReadResponse } from '../read-response';
 
 export const runtime = 'nodejs';
 
@@ -17,10 +19,10 @@ export async function GET(request: Request) {
   await ensureMediaLibrary();
   const name = new URL(request.url).searchParams.get('name') || '';
   const state = await getPublicState();
-  const file = resolveStoredVideoFileWithFallback(state.settings.videoStoragePath || '', name);
-  if (!file) return new Response('Invalid file path', { status: 400 });
-  try {
+  const roots = getVideoStorageRoots(state.settings.videoStoragePath);
+  return storageReadResponse(await readMediaWithFallback(roots, name, resolveStoredVideoFile, async (file) => {
     const metadata = await stat(file);
+    if (!metadata.isFile() || !metadata.size) return null;
     const range = request.headers.get('range');
     const headers = {
       'Content-Type': contentType(file),
@@ -29,6 +31,7 @@ export async function GET(request: Request) {
     };
     if (!range) {
       const data = await readFile(file);
+      if (!data.byteLength) return null;
       return new Response(data, { headers: { ...headers, 'Content-Length': String(metadata.size) } });
     }
     const match = range.match(/^bytes=(\d*)-(\d*)$/i);
@@ -52,6 +55,7 @@ export async function GET(request: Request) {
     try {
       const data = Buffer.allocUnsafe(length);
       const { bytesRead } = await handle.read(data, 0, length, start);
+      if (!bytesRead) return null;
       return new Response(data.subarray(0, bytesRead), {
         status: 206,
         headers: {
@@ -63,5 +67,5 @@ export async function GET(request: Request) {
     } finally {
       await handle.close();
     }
-  } catch { return new Response('Not found', { status: 404 }); }
+  }));
 }

@@ -121,12 +121,14 @@ test('portable backup includes active media roots and excludes registered legacy
   await mkdir(path.dirname(activeImage), { recursive: true });
   await mkdir(path.dirname(legacyImage), { recursive: true });
   await writeFile(activeImage, Buffer.from('active image'));
+  await writeFile(path.join(f.root, 'images', 'active.avif'), Buffer.from('active AVIF image'));
   await writeFile(legacyImage, Buffer.from('legacy image'));
   const encrypted = await exportedArchive(t, f, 'content', 'buffer');
   const archive = f.load('./lib/backup-archive');
   const crypto = f.load('./lib/backup-crypto');
   const entries = archive.extractBackupArchive(crypto.decryptBackupPayload(encrypted, password));
   assert.equal(entries.some((entry) => entry.name === 'images/active.png'), true);
+  assert.equal(entries.some((entry) => entry.name === 'images/active.avif'), true);
   assert.equal(entries.some((entry) => entry.name === 'images/legacy.png'), false);
 });
 for (const backend of ['json', 'sqlite']) {

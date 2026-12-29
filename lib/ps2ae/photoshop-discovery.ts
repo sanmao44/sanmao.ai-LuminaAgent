@@ -90,6 +90,12 @@ function Emit([object]$value) {
   }
 }
 
+# Portable or moved installations can leave an obsolete COM registration.
+$running = Get-Process -Name Photoshop -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+if ($running -and (Test-Path -LiteralPath $running.Path -PathType Leaf)) {
+  Emit $running.Path
+  exit 0
+}
 $appPaths = @(
   'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe',
   'Registry::HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe',
@@ -135,7 +141,7 @@ foreach ($base in @($env:ProgramFiles, (Get-Item Env:'ProgramFiles(x86)' -ErrorA
 }
 
 # Bounded fallback for installations placed on another fixed drive or in common app folders.
-$relativeRoots = @('', 'Adobe', 'Apps', 'Apps\Adobe', 'Applications', 'Applications\Adobe', 'Software', 'Software\Adobe', 'Tools', 'Tools\Adobe', 'Program Files', 'Program Files (x86)', 'Program Files\Adobe', 'Program Files (x86)\Adobe')
+$relativeRoots = @('', 'Adobe', 'Apps', 'Apps\Adobe', 'Applications', 'Applications\Adobe', 'Software', 'Software\Adobe', 'ruanjian', 'ruanjian\Adobe', '软件', '软件\Adobe', 'Tools', 'Tools\Adobe', 'Program Files', 'Program Files (x86)', 'Program Files\Adobe', 'Program Files (x86)\Adobe')
 $visitedRoots = @{}
 foreach ($drive in [IO.DriveInfo]::GetDrives()) {
   if ($drive.DriveType -ne [IO.DriveType]::Fixed) { continue }
@@ -149,6 +155,7 @@ foreach ($drive in [IO.DriveInfo]::GetDrives()) {
       ForEach-Object { Emit (Join-Path $_.FullName 'Photoshop.exe') }
   }
 }
+exit 0
 `;
 
 const PHOTOSHOP_PICKER_SCRIPT = String.raw`

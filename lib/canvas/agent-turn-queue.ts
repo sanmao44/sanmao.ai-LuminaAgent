@@ -7,7 +7,7 @@ import type { AgentParallelReviewOptions } from "@/packages/contracts/agent-para
 import { normalizeCreativeProjectBrief, type CreativeProjectBrief } from "@/packages/contracts/creative";
 
 const localMedia = /^\/api\/storage\/(?:file|video)\?name=/;
-const archivableImage = /^(?:https?:\/\/|data:image\/(?:png|jpeg|webp|gif|bmp);base64,)/i;
+const archivableImage = /^(?:https?:\/\/|data:image\/(?:png|jpeg|webp|gif|bmp|avif);base64,)/i;
 const referenceSchema = z.object({
   id: z.string().min(1),
   kind: z.enum(["image", "video", "text"]),

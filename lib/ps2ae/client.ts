@@ -1,4 +1,5 @@
 import { PS2AE, PS2AE_LIMIT, isPs2AeHeader, parsePs2AeManifest, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import { PS2AE_PLAN_HEADER, parsePs2AePlan, type Ps2AePlan } from '@/packages/contracts/ps2ae-motion';
 import { isPhotoshopFile } from '@/packages/contracts/photoshop';
 import type { ChatFile } from '@/lib/client-history';
 
@@ -54,10 +55,16 @@ export function isLocalDesignHost(hostname: string) {
   return ['localhost', '127.0.0.1', '[::1]'].includes(hostname.toLowerCase());
 }
 
-export async function sendDesigns(files: File[], signal: AbortSignal): Promise<Ps2AeReply> {
+export async function sendDesigns(files: File[], signal: AbortSignal, plan?: Ps2AePlan): Promise<Ps2AeReply> {
   if (!isLocalDesignHost(window.location.hostname)) return { status: 'blocked', message: '请在本机运行 Photoshop 脚本。' };
+  const headers: Record<string, string> = {};
+  if (plan) {
+    const header = JSON.stringify(plan);
+    if (!parsePs2AePlan(header, files.length)) return { status: 'invalid', message: '分层设置与当前选稿不匹配，请重新预检。' };
+    headers[PS2AE_PLAN_HEADER] = header;
+  }
   if (!files.length) {
-    const response = await fetch(PS2AE.api, { method: 'POST', headers: { 'X-Sanmao-PS2AE': 'launch' },
+    const response = await fetch(PS2AE.api, { method: 'POST', headers: { ...headers, 'X-Sanmao-PS2AE': 'launch' },
       mode: 'same-origin', redirect: 'error', cache: 'no-store', signal });
     if (response.status === 403) return { status: 'blocked', message: '本机连接不可用，请改用 Photoshop 脚本。' };
     return response.json();
@@ -72,7 +79,7 @@ export async function sendDesigns(files: File[], signal: AbortSignal): Promise<P
   }
   const response = await fetch(PS2AE.api, {
     method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store', signal,
-    headers: { 'X-Sanmao-PS2AE': 'local-files', 'X-Sanmao-PS2AE-Files': manifest },
+    headers: { ...headers, 'X-Sanmao-PS2AE': 'local-files', 'X-Sanmao-PS2AE-Files': manifest },
     body: new Blob(files, { type: 'application/octet-stream' }),
   });
   const reply: Ps2AeReply = await response.json();

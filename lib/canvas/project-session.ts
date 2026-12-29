@@ -1,4 +1,4 @@
-import type { CanvasDocument } from './types';
+import type { CanvasDocument, CanvasNode } from './types';
 import { normalizeDocument } from './model';
 import { CanvasCore } from '../../packages/canvas-core/runtime';
 import {
@@ -6,13 +6,11 @@ import {
   loadCanvasDocument,
   readCanvasProjects,
   retainedCanvasProjectId,
+  sameCanvasDocument,
+  sameCanvasValue,
   saveCanvasActiveProject,
   saveCanvasDocument,
 } from './storage';
-
-function documentSignature(document: CanvasDocument) {
-  return JSON.stringify(normalizeDocument(document));
-}
 
 function layerOrderChanged<T extends { id: string }>(id: string, rows: readonly T[], base: readonly T[]) {
   const currentIds = new Set(rows.map((row) => row.id));
@@ -56,10 +54,27 @@ function sameRow<T extends { id: string }>(left: T, right: T, rows: readonly T[]
   return comparable(left) === comparable(right) && !layerOrderChanged(left.id, rows, base);
 }
 
+/** Moving a node must not undo a concurrent file repair. Keep URL, storage key
+ * and generation metadata together, including when the repair is the later save. */
+function mergeNodeChanges(local: CanvasNode, remote: CanvasNode, base: CanvasNode) {
+  if (local.type !== base.type || remote.type !== base.type) return local;
+  const moved = local.x !== base.x || local.y !== base.y;
+  const resized = local.w !== base.w || local.h !== base.h;
+  return {
+    ...local,
+    x: moved ? local.x : remote.x,
+    y: moved ? local.y : remote.y,
+    w: resized ? local.w : remote.w,
+    h: resized ? local.h : remote.h,
+    data: sameCanvasValue(local.data, base.data) ? remote.data : local.data,
+  };
+}
+
 function mergeCanvasRows<T extends { id: string }>(
   local: readonly T[],
   remote: readonly T[],
   base: readonly T[],
+  mergeChanges?: (local: T, remote: T, base: T) => T,
 ) {
   const localById = new Map(local.map((row) => [row.id, row] as const));
   const remoteById = new Map(remote.map((row) => [row.id, row] as const));
@@ -84,7 +99,9 @@ function mergeCanvasRows<T extends { id: string }>(
       if (!sameRow(localRow, baseRow, local, base)) rows.push(localRow);
       continue;
     }
-    rows.push(sameRow(localRow, baseRow, local, base) ? remoteRow : localRow);
+    rows.push(sameRow(localRow, baseRow, local, base)
+      ? remoteRow
+      : mergeChanges?.(localRow, remoteRow, baseRow) ?? localRow);
   }
   return rows;
 }
@@ -98,7 +115,7 @@ function mergeCanvasDocuments(local: CanvasDocument, remote: CanvasDocument, bas
   return normalizeDocument({
     ...remote,
     ...local,
-    nodes: mergeCanvasRows(local.nodes, remote.nodes, base.nodes),
+    nodes: mergeCanvasRows(local.nodes, remote.nodes, base.nodes, mergeNodeChanges),
     edges: mergeCanvasRows(local.edges, remote.edges, base.edges),
     groups: mergeCanvasRows(local.groups, remote.groups, base.groups),
   });
@@ -108,6 +125,8 @@ type CanvasDocumentSaveOutcome =
   | { saved: true; document: CanvasDocument; rebased: boolean }
   | { saved: false; reason: 'storage'; document: CanvasDocument; rebased: false }
   | { saved: false; reason: 'conflict'; document: CanvasDocument; pendingDocument: CanvasDocument; rebased: false };
+
+type CanvasFlushStatus = 'saved' | 'pending' | 'superseded' | 'storage' | 'conflict';
 
 type CapturedCanvasWrite = {
   document: CanvasDocument;
@@ -172,6 +191,8 @@ async function saveCanvasDocumentRecoveringConflict(
 export class CanvasProjectSession {
   activeId = '';
   private persisted: CanvasDocument | null = null;
+  private opening = 0;
+  private flushing?: Promise<CanvasFlushStatus>;
   private capturedWrites = new Map<string, CapturedCanvasWrite>();
 
   /** Bind late media/task callbacks to their originating project, not the displayed tab. */
@@ -222,7 +243,7 @@ export class CanvasProjectSession {
   }
 
   hasUnsavedChanges(document: CanvasDocument) {
-    return Boolean(this.activeId && this.persisted && documentSignature(document) !== documentSignature(this.persisted));
+    return Boolean(this.activeId && this.persisted && !sameCanvasDocument(document, this.persisted));
   }
 
   /** Wait for a captured background write before reporting a durable result. */
@@ -231,6 +252,8 @@ export class CanvasProjectSession {
   }
 
   open(id: string) {
+    this.opening += 1;
+    this.flushing = undefined;
     this.activeId = id;
     this.persisted = loadCanvasDocument(id);
     void Promise.resolve(saveCanvasActiveProject(id)).catch(() => {});
@@ -239,7 +262,9 @@ export class CanvasProjectSession {
 
   async save(document: CanvasDocument) {
     if (!this.activeId || !this.persisted) return true;
+    const opening = this.opening;
     if (!await saveCanvasDocument(this.activeId, document, this.persisted)) return false;
+    if (opening !== this.opening) return false;
     this.persisted = normalizeDocument(document);
     return true;
   }
@@ -250,11 +275,13 @@ export class CanvasProjectSession {
    * must not overwrite a newer tab. Rebasing returns the merged document so the
    * active CanvasCore projection can retain remote rows as well.
    */
-  async saveRecoveringConflict(document: CanvasDocument) {
+  async saveRecoveringConflict(document: CanvasDocument): Promise<CanvasDocumentSaveOutcome> {
     const normalized = normalizeDocument(document);
     if (!this.activeId || !this.persisted) return { saved: false, reason: 'storage' as const, document: normalized, rebased: false as const };
 
+    const opening = this.opening;
     const outcome = await saveCanvasDocumentRecoveringConflict(this.activeId, normalized, this.persisted);
+    if (opening !== this.opening) return outcome;
     if (!outcome.saved) {
       if (outcome.reason === 'conflict') this.persisted = outcome.document;
       return outcome;
@@ -262,10 +289,44 @@ export class CanvasProjectSession {
 
     this.persisted = outcome.document;
     const captured = this.capturedWrites.get(this.activeId);
-    if (captured && documentSignature(captured.document) === documentSignature(normalized)) {
+    if (captured && sameCanvasDocument(captured.document, normalized)) {
       this.capturedWrites.delete(this.activeId);
     }
     return outcome;
+  }
+
+  /** Autosave, page hide and navigation must flush the same live draft. */
+  flush(core: Pick<CanvasCore<CanvasDocument>, 'document' | 'sync'>) {
+    if (this.flushing) return this.flushing;
+    const opening = this.opening;
+    this.flushing = this.flushDraft(core, opening).finally(() => {
+      if (opening === this.opening) this.flushing = undefined;
+    });
+    return this.flushing;
+  }
+
+  private async flushDraft(core: Pick<CanvasCore<CanvasDocument>, 'document' | 'sync'>, opening: number): Promise<CanvasFlushStatus> {
+    // Continuous edits can keep arriving. Leave the last draft dirty for the
+    // next autosave instead of acknowledging it or allowing navigation.
+    for (let pass = 0; pass < 3; pass += 1) {
+      const submitted = core.document();
+      const result = await this.saveRecoveringConflict(submitted);
+      if (opening !== this.opening) return 'superseded';
+      if (!result.saved && result.reason === 'storage') return 'storage';
+
+      const current = core.document();
+      if (!result.saved || result.rebased) {
+        // Preserve edits and completed media received while this write awaited
+        // IndexedDB. Only the submitted snapshot is a valid merge baseline.
+        const merged = result.saved ? result.document : result.pendingDocument;
+        core.sync(current === submitted ? merged : mergeCanvasDocuments(
+          normalizeDocument(current), merged, normalizeDocument(submitted),
+        ));
+      }
+      if (!result.saved) return 'conflict';
+      if (!this.hasUnsavedChanges(core.document())) return 'saved';
+    }
+    return 'pending';
   }
 
   async refresh(document: CanvasDocument) {
@@ -274,7 +335,11 @@ export class CanvasProjectSession {
     // A refresh must not replace an editing document, nor reset its undo history.
     if (this.hasUnsavedChanges(document)) return { projects: storage.projects, activeId: this.activeId, migrated: storage.migrated };
     const stored = loadCanvasDocument(activeId);
-    const changed = activeId !== this.activeId || !this.persisted || documentSignature(stored) !== documentSignature(this.persisted);
+    const changed = activeId !== this.activeId || !this.persisted || !sameCanvasDocument(stored, this.persisted);
+    if (changed) {
+      this.opening += 1;
+      this.flushing = undefined;
+    }
     this.activeId = activeId;
     this.persisted = stored;
     return { projects: storage.projects, activeId, migrated: storage.migrated, ...(changed ? { document: stored } : {}) };

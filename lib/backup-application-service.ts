@@ -178,7 +178,7 @@ function pickStateSecrets(value: Record<string, unknown>) {
 }
 
 function isImageFile(file: string) {
-  return /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file);
+  return /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(file);
 }
 
 async function removeStaleFiles(transaction: BackupRestoreTransaction, root: string, expected: Set<string>, predicate: (file: string) => boolean) {
@@ -206,7 +206,7 @@ async function appendDirectory(entries: BackupArchiveSource[], root: string, pre
 
 function isMediaFile(file: string, kind: 'images' | 'videos' | 'audio') {
   const patterns = {
-    images: /\.(png|jpe?g|webp|gif|bmp|svg)$/i,
+    images: /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i,
     videos: /\.(mp4|webm|mov|m4v|ogv)$/i,
     audio: /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|pcm|webm)$/i,
   } as const;

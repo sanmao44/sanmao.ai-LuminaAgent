@@ -1,4 +1,4 @@
-import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { resolveStoredFileWithFallback } from './image-storage';
@@ -307,50 +307,55 @@ function storedFileFromUrl(url: string, storagePath?: string) {
   }
 }
 
-const STORED_IMAGE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}\.(?:png|jpe?g|webp|gif|bmp|svg)$/i;
-
-function addStoredImageName(value: string | null | undefined, names: Set<string>) {
-  if (value && STORED_IMAGE_NAME.test(value)) names.add(value);
-}
+type MediaReferences = Record<MediaTrashKind, Set<string>>;
 
 /** Workspace fields can contain direct URLs, chat text, or asset-index storage keys. */
-function collectStoredImageNames(value: unknown, names: Set<string>, key = '') {
+function collectStoredMediaNames(value: unknown, names: MediaReferences, key = '') {
   if (typeof value === 'string') {
     if (key === 'storageKey') {
-      const match = value.replace(/\\/g, '/').match(/^images\/([^/]+)$/i);
-      if (match) addStoredImageName(match[1], names);
+      const match = value.replace(/\\/g, '/').match(/^(images|videos|audio)\/([^/]+)$/i);
+      if (match) names[match[1].toLowerCase() as MediaTrashKind].add(match[2]);
     }
-    for (const match of value.matchAll(/\/api\/storage\/file\?[^\s"'`<>)}\]]+/g)) {
-      try { addStoredImageName(new URL(match[0].replace(/[.,!?;:]+$/, ''), 'http://sanmao.local').searchParams.get('name'), names); } catch {}
+    for (const match of value.matchAll(/\/api\/storage\/(file|video|audio)\?[^\s"'`<>)}\]]+/g)) {
+      try {
+        const name = new URL(match[0].replace(/[.,!?;:]+$/, ''), 'http://sanmao.local').searchParams.get('name');
+        const kind = match[1] === 'file' ? 'images' : match[1] === 'video' ? 'videos' : 'audio';
+        if (name && !/[\\/]/.test(name)) names[kind].add(name);
+      } catch {}
     }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) collectStoredImageNames(item, names);
+    for (const item of value) collectStoredMediaNames(item, names);
     return;
   }
   if (!value || typeof value !== 'object') return;
   for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
-    collectStoredImageNames(childValue, names, childKey);
+    collectStoredMediaNames(childValue, names, childKey);
   }
 }
 
-async function referencedImageNames(logs: readonly GenerationLog[]) {
-  const names = new Set<string>();
+async function referencedMediaNames(logs: readonly GenerationLog[] = []) {
+  const names: MediaReferences = { images: new Set(), videos: new Set(), audio: new Set() };
   const workspace = await serverWorkspaceRepository.read();
-  if (workspace) collectStoredImageNames(workspace, names);
-  for (const log of logs) collectStoredImageNames(log, names);
+  if (workspace) collectStoredMediaNames(workspace, names);
+  for (const log of logs) collectStoredMediaNames(log, names);
   return names;
 }
 
 export async function purgeExpiredMediaTrash() {
+  let references: MediaReferences | undefined;
   for (const kind of TRASH_KINDS) {
     const dir = trashDirFor(kind);
     try {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
         if (!entry.isFile()) continue;
         const file = path.join(dir, entry.name);
-        if (Date.now() - (await stat(file)).mtimeMs > TRASH_RETENTION_MS) await rm(file, { force: true });
+        if (Date.now() - (await stat(file)).mtimeMs <= TRASH_RETENTION_MS) continue;
+        // A canvas may have synced after the task was removed. Recheck before permanent removal.
+        const name = entry.name.replace(/^\d+-[a-f0-9-]{36}-/i, '');
+        references ??= await referencedMediaNames();
+        if (!references[kind].has(name)) await rm(file, { force: true });
       }
     } catch { /* 该类别还没有回收站目录时跳过。 */ }
   }
@@ -358,10 +363,8 @@ export async function purgeExpiredMediaTrash() {
 
 /** 删除素材时先进回收站（默认保留 7 天）；视频/音频此前是直接删除，删了找不回。 */
 export async function moveMediaToTrash(file: string, kind: MediaTrashKind = 'images') {
-  if (kind === 'images') {
-    const names = await referencedImageNames(await readAllGenerationLogs());
-    if (names.has(path.basename(file))) return false;
-  }
+  const references = await referencedMediaNames(kind === 'images' ? await readAllGenerationLogs() : []);
+  if (references[kind].has(path.basename(file))) return false;
   return moveMediaFileToTrash(file, kind);
 }
 
@@ -374,6 +377,9 @@ async function moveMediaFileToTrash(file: string, kind: MediaTrashKind) {
     await copyFile(file, target);
     await rm(file, { force: true });
   }
+  // A rename preserves an old file's mtime. Start the retention window at removal.
+  const movedAt = new Date();
+  await utimes(target, movedAt, movedAt);
   return true;
 }
 
@@ -386,7 +392,7 @@ export async function cleanupGenerationLogs(options: { before?: Date; deleteImag
   let preservedImages = 0;
 
   if (options.deleteImages) {
-    const referencedNames = await referencedImageNames(keptLogs);
+    const referencedNames = (await referencedMediaNames(keptLogs)).images;
     const files = new Set<string>();
     for (const log of removedLogs) for (const url of log.imageUrls || []) {
       const file = storedFileFromUrl(url, log.storagePath);

@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { ensureMediaLibrary } from '@/lib/media-library';
 import { getPublicState } from '@/lib/store';
-import { audioContentType, resolveStoredAudioFileWithFallback } from '@/lib/audio-storage';
+import { audioContentType, getAudioStorageRoots, resolveStoredAudioFile } from '@/lib/audio-storage';
+import { readMediaWithFallback } from '@/lib/media-file-storage';
+import { storageReadResponse } from '../read-response';
 import { isTrustedAppRequest } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -12,10 +14,10 @@ export async function GET(request: Request) {
   await ensureMediaLibrary();
   const name = new URL(request.url).searchParams.get('name') || '';
   const state = await getPublicState();
-  const file = resolveStoredAudioFileWithFallback(state.settings.audioStoragePath || '', name);
-  if (!file) return new Response('Invalid file path', { status: 400 });
-  try {
+  const roots = getAudioStorageRoots(state.settings.audioStoragePath);
+  return storageReadResponse(await readMediaWithFallback(roots, name, resolveStoredAudioFile, async (file) => {
     const data = await readFile(file);
+    if (!data.byteLength) return null;
     return new Response(data, { headers: { 'Content-Type': audioContentType(file), 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=31536000, immutable' } });
-  } catch { return new Response('Not found', { status: 404 }); }
+  }));
 }

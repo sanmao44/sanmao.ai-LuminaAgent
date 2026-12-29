@@ -111,6 +111,29 @@ var PSAEPlan = (function () {
         }
         return false;
     }
+    // A protected descendant must survive every ancestor decision, including
+    // shared masks and clip stacks. Do not mark the source tree itself.
+    function constraints(plan, nodes) {
+        var needed = false, hard = false, settings = plan.settings;
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i], inside = n.children && constraints(plan, n.children);
+            if (inside && inside.needed) plan.ancestor[n.id] = true;
+            if (inside && inside.hard) plan.protectedChild[n.id] = true;
+            if (isText(n) && settings.keepText) needed = true;
+            if (plan.protectedChild[n.id] || plan.rules[n.id] || (!n.visible && settings.keepHidden) ||
+                n.page || n.containsPage) hard = true;
+            if (plan.ancestor[n.id] || (n.clip && settings.keepClips) || (isText(n) && settings.dualText)) needed = true;
+        }
+        return {needed:needed || hard, hard:hard};
+    }
+    function untouched(plan, stack) {
+        for (var i = 0; i < stack.length; i++) {
+            var n = stack[i];
+            if (plan.rules[n.id] === 'protect' || (!n.visible && (plan.settings.keepHidden || plan.protectedChild[n.id] || plan.rules[n.id])) ||
+                (stack.length > 1 && (plan.ancestor[n.id] || plan.rules[n.id]))) return true;
+        }
+        return false;
+    }
     function cleanup(nodes, plan, ancestors) {
         var result = [], units = stacks(nodes);
         function discard(items, parents) {
@@ -126,6 +149,11 @@ var PSAEPlan = (function () {
                 continue;
             }
             if (base.page) { result.push(base); continue; }
+            if (untouched(plan, stack)) {
+                for (var u = 0; u < stack.length; u++) plan.untouched[stack[u].id] = true;
+                result = result.concat(stack);
+                continue;
+            }
             if (!base.visible) { discard(stack, ancestors); continue; }
             for (var j = 0; j < stack.length; j++) {
                 var n = stack[j], parents = ancestors.concat([base.id]);
@@ -149,7 +177,7 @@ var PSAEPlan = (function () {
         return result;
     }
     function neutral(n) {
-        return !n.fx && !n.mask && n.opacity === 255 && n.fill === 255 &&
+        return !n.fx && !n.mask && !n.filters && n.opacity === 255 && n.fill === 255 &&
             (n.mode === 'passThrough' || n.mode === 'normal');
     }
     function hasBackdrop(nodes) {
@@ -276,24 +304,55 @@ var PSAEPlan = (function () {
             // A previous export contains editable text AND rendered smart text.
             // Do not eject its rendered titles on a second pass.
             var op = {base: n, stack: stack, text: allText(n) || (!!textGroup && n.kind === 5)};
-            if (stack.length > 1) op.type = 'bake';
+            var settings = plan.settings, rule = plan.rules[n.id];
+            var fine = settings.mode === 'detail', motion = settings.mode === 'motion';
+            var keepUnit = rule === 'group' || (!rule && /^\[留组\]/.test(n.name));
+            var ungroup = rule === 'ungroup' || (!rule && /^\[拆组\]/.test(n.name));
+            op.keepName = settings.keepNames;
+            if (plan.untouched[n.id] || (stack.length > 1 && settings.keepClips)) {
+                op.type = 'retain';
+                for (var s = 0; s < stack.length; s++) plan.intact[stack[s].id] = true;
+            } else if (stack.length > 1) op.type = 'bake';
             else if (n.children) {
-                if (!n.containsPage) op.split = sharedParts(n, rect, plan, textGroup || n.name === '文字');
-                if (op.split) {
+                // A request to unwrap permits only a neutral wrapper to go.
+                // If it changes the artwork, keep it as a panel in every preset.
+                var protect = keepUnit || ungroup || plan.ancestor[n.id] || fine || motion;
+                if (!n.containsPage && !protect && rule !== 'composite') op.split = sharedParts(n, rect, plan, textGroup || n.name === '文字');
+                // An explicit component may contain labels and clips. Keep them
+                // inside the embedded source, but never consume a protected child.
+                if (rule === 'composite' && !n.containsPage && !plan.protectedChild[n.id]) {
+                    op.type = 'bake';
+                    op.holdText = true;
+                }
+                else if (op.split) {
                     op.type = 'split';
                     op.keepPanel = op.split.graphics >= 2 && !inPanel && large(n, rect, units.length);
-                } else if (!n.containsPage && !neutral(n)) op.type = 'bake';
+                } else if (!protect && !n.containsPage && !neutral(n)) op.type = 'bake';
                 else {
                     var isolated = n.mode === 'normal' && hasBackdrop(n.children);
-                    var keep = isolated || !neutral(n) || (!n.containsPage && !inPanel && large(n, rect, units.length));
+                    var animated = motion && n.children.length > 1 && (!generic(n.name) || plan.ancestor[n.id]);
+                    var keep = isolated || !neutral(n) || keepUnit || (!ungroup && (fine || animated ||
+                        (settings.keepText && plan.ancestor[n.id]) ||
+                        (!n.containsPage && !inPanel && large(n, rect, units.length))));
                     op.type = keep ? 'panel' : 'unwrap';
+                    op.holdText = keepUnit;
                     op.children = compile(n.children, rect, inPanel || keep, plan, textGroup || n.name === '文字');
                 }
             } else if (isAdjustment(n)) op.type = 'adjustment';
+            else if (isText(n) && settings.dualText && (n.fx || n.mask || n.filters)) {
+                op.type = 'bake';
+                op.dual = true;
+            }
+            else if (fine) op.type = isText(n) ? 'text' : 'keep';
+            // Keep PSD vector masks as paths for AE. A plain bitmap already has
+            // its own layer bounds; embedding it again only inflates the PSD.
+            else if (motion && !n.fx && !n.filters && !n.pixelMask && !n.filterMask &&
+                     n.vectorMask && (n.kind === 4 || n.kind === 1)) op.type = 'keep';
             else if (n.fx || n.mask || n.filters || n.kind === 4 || n.kind === 9 || n.kind === 10 || n.kind === 11) op.type = 'bake';
             else if (isText(n)) op.type = 'text';
             else if (n.kind === 5 && !n.linked) op.type = 'keep';
             else if (n.kind === 1 && (!n.bounds || n.bounds[2] <= n.bounds[0] || n.bounds[3] <= n.bounds[1])) op.type = 'empty';
+            else if (motion && n.kind === 1) op.type = 'keep';
             else op.type = 'smart';
             // Keep the base and all overlays INSIDE one SO, but composite that
             // SO against the real backdrop. A cover can hide a wrong Normal
@@ -307,7 +366,7 @@ var PSAEPlan = (function () {
                 (n.mode !== 'normal' || n.opacity !== 255 || n.fill !== 255);
             // AE 24 can ignore Photoshop Fill on a standalone layer. Only
             // fold it into opacity where Fill has no special blending math.
-            op.foldFill = single && n.fill < 255 && /^(normal|multiply|screen|darken|lighten|overlay|softLight|hardLight|pinLight|exclusion|subtract|divide|hue|saturation|color|luminosity)$/.test(n.mode);
+            op.foldFill = !fine && single && n.fill < 255 && /^(normal|multiply|screen|darken|lighten|overlay|softLight|hardLight|pinLight|exclusion|subtract|divide|hue|saturation|color|luminosity)$/.test(n.mode);
             if (op.foldFill && (op.type === 'text' || op.type === 'keep')) op.type = 'opacity';
             result.push(op);
             plan.steps++;
@@ -493,9 +552,40 @@ var PSAEPlan = (function () {
         }
         return changes;
     }
-    function build(scope) {
+    // Pixels cannot prove that a hidden alternate or a clipping base survived
+    // the save. Compare the actual protected subtree again on reopening.
+    function retained(ops, rules, notes) {
+        var expected = {};
+        function collect(items) {
+            for (var i = 0; i < items.length; i++) {
+                var op = items[i], rule = rules[op.base.id];
+                if (op.type === 'retain') {
+                    for (var j = 0; j < op.stack.length; j++) expected[op.stack[j].id] = op.stack[j];
+                }
+                if ((rule === 'composite' && op.type !== 'bake') || (rule === 'ungroup' && op.type !== 'unwrap'))
+                    notes.push('「' + op.base.name + '」涉及保护项、剪贴或混合效果，已保留分组。');
+                if (op.children) collect(op.children);
+            }
+        }
+        collect(ops);
+        return expected;
+    }
+    function verifyRetained(before, after) {
+        if (!after || before.id !== after.id || before.kind !== after.kind || before.visible !== after.visible ||
+            before.clip !== after.clip || before.name !== after.name || !!before.children !== !!after.children ||
+            !!before.pixelMask !== !!after.pixelMask || !!before.vectorMask !== !!after.vectorMask ||
+            (before.children && before.children.length !== after.children.length))
+            throw Error('保护图层的结构或显隐发生变化：' + before.name);
+        if (before.children) for (var i = 0; i < before.children.length; i++)
+            verifyRetained(before.children[i], after.children[i]);
+    }
+    function build(scope, request) {
         if (!scope.pages) partition(scope);
-        var plan = {scope: scope, deletes: [], preserved: [], remove: [], removed: 0, steps: 0};
+        var plan = {scope: scope, deletes: [], preserved: [], remove: [], removed: 0, steps: 0,
+            settings: request && request.settings || {}, rules:{}, ancestor:{}, protectedChild:{}, untouched:{}, intact:{}};
+        var rules = request && request.rules || [];
+        for (var r = 0; r < rules.length; r++) plan.rules[rules[r].id] = rules[r].action;
+        constraints(plan, scope.children);
         var visible = cleanup(scope.children, plan, []);
         for (var i = 0; i < plan.deletes.length; i++) {
             var batch = plan.deletes[i];
@@ -506,5 +596,6 @@ var PSAEPlan = (function () {
         plan.ops = compile(visible, scope.rect, false, plan);
         return plan;
     }
-    return {scopes: scopes, partition: partition, build: build, hints: hints, names: names, generic: generic, allText: allText, shortText: shortText};
+    return {scopes: scopes, partition: partition, stacks: stacks, build: build, hints: hints, names: names, generic: generic,
+        allText: allText, shortText: shortText, retained: retained, verifyRetained: verifyRetained};
 }());

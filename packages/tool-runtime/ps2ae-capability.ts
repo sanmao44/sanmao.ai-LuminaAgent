@@ -7,6 +7,7 @@ import { ToolRuntime } from './runtime';
 // bound UI action can supply it. The chat action returns a link and nothing else.
 type Action = { kind: 'prepare' }
   | { kind: 'launch'; port: Pick<Ps2AePort, 'launch'> }
+  | { kind: 'send'; send: () => Promise<Ps2AeReply> }
   | { kind: 'reveal'; reveal: () => Promise<boolean> };
 type Input = Action & {
   runId: string;
@@ -48,7 +49,7 @@ function summarize(outputs: Ps2AeOutput[]): Ps2AeReply {
 }
 
 type ToolReply = Ps2AeReply | { status: 'prepared'; message: string };
-export function runPs2AeTool(input: Input & { kind: 'launch' | 'reveal' }): Promise<Ps2AeReply>;
+export function runPs2AeTool(input: Input & { kind: 'launch' | 'reveal' | 'send' }): Promise<Ps2AeReply>;
 export function runPs2AeTool(input: Input & { kind: 'prepare' }): Promise<ToolReply>;
 export async function runPs2AeTool(input: Input): Promise<ToolReply> {
   input.signal.throwIfAborted();
@@ -56,8 +57,9 @@ export async function runPs2AeTool(input: Input): Promise<ToolReply> {
   const name = PS2AE[input.kind];
   const tool: ToolDefinition = {
     id: 'native:' + name, name, source: 'native', tags: ['skill'],
-    description: input.kind === 'reveal' ? '在文件管理器中定位已生成的 PSD' : desktop ? '在本机 Photoshop 打开 PS2AE 选稿窗口' : `提供「${PS2AE.name}」工具入口`,
-    risk: desktop ? 'external_side_effect' : 'read', permissions: desktop ? ['process', input.kind === 'launch' ? 'fs:write' : 'fs:read'] : [],
+    description: input.kind === 'reveal' ? '在文件管理器中定位已生成的 PSD' : input.kind === 'send' ? '将已核验的 PSD 导入本机 After Effects' :
+      desktop ? '在本机 Photoshop 打开 PS2AE 选稿窗口' : `提供「${PS2AE.name}」工具入口`,
+    risk: desktop ? 'external_side_effect' : 'read', permissions: desktop ? ['process', input.kind === 'reveal' ? 'fs:read' : 'fs:write'] : [],
     schema: { type: 'object', properties: {}, additionalProperties: false },
     gating: (context) => desktop ? context.commandExecution === true : context.skillsEnabled,
   };
@@ -70,16 +72,19 @@ export async function runPs2AeTool(input: Input): Promise<ToolReply> {
     execute: async ({ call }) => {
       input.signal.throwIfAborted();
       if (input.kind === 'prepare') {
-        state.reply = { status: 'prepared', message: '[打开 ' + PS2AE.name + '](' + PS2AE.page + ')\n\n选择或拖入 PSD / PSB，确认后在 Photoshop 选择保存文件夹。若直接在 Photoshop 选稿，默认另存到原稿旁。每份原稿生成一份 **_AE.psd**，保留隐藏画板与独立大版面。\n\n在 AE 导入时选择「合成 - 保持图层大小」。[下载 AE 图层导航脚本](' + PS2AE.api + '?asset=navigator)。' };
+        state.reply = { status: 'prepared', message: '[打开 ' + PS2AE.name + '](' + PS2AE.page + ')\n\n拖入 PSD / PSB 或读取 Photoshop 当前文档。单份可先预检，点选部件试移，再另存 **_AE.psd**。批量整理使用同一套分层设置，隐藏画板始终保留。\n\n整理后点「发送到 AE」，或手动选择「合成 - 保持图层大小」。[下载 AE 图层导航脚本](' + PS2AE.api + '?asset=navigator)。' };
+      } else if (input.kind === 'send') {
+        state.reply = await input.send();
       } else if (input.kind === 'reveal') {
         state.reply = await input.reveal() ? { status: 'revealed', message: '已请求在资源管理器中定位成品。' }
           : { status: 'missing', message: '文件已移动或定位凭据已过期，请复制路径查找。' };
       } else {
         const result = await input.port.launch(input.signal);
-        state.reply = Array.isArray(result) ? summarize(result) : { status: result, message: feedback[result] };
+        state.reply = Array.isArray(result) ? summarize(result) : typeof result === 'string'
+          ? { status: result, message: feedback[result] } : result;
       }
       const { status, message } = state.reply;
-      const ok = status === 'prepared' || status === 'completed' || status === 'revealed';
+      const ok = ['prepared', 'completed', 'revealed', 'inspected', 'imported', 'sent'].includes(status);
       return { results: [{ role: 'tool', tool_call_id: call.id, content: JSON.stringify(ok ? { ok, status } : { ok, status, error: message }) }] };
     },
   });

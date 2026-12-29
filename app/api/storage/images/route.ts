@@ -6,7 +6,7 @@ import type { GeneratedImage } from '@/lib/types';
 export const runtime = 'nodejs';
 
 function isAllowedImageReference(value: string) {
-  if (value.startsWith('data:image/')) return /^data:image\/(png|jpeg|webp|gif|bmp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(value) && value.length <= 140 * 1024 * 1024;
+  if (value.startsWith('data:image/')) return /^data:image\/(png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(value) && value.length <= 140 * 1024 * 1024;
   try {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
@@ -28,7 +28,7 @@ function isAllowedImageLayerSet(value: unknown): value is NonNullable<GeneratedI
       && typeof layer.name === 'string' && layer.name.length <= 200
       && typeof layer.url === 'string' && isAllowedImageReference(layer.url)
       && typeof layer.mimeType === 'string'
-      && /^image\/(?:png|jpeg|webp|gif|bmp|svg\+xml)$/i.test(layer.mimeType);
+      && /^image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml)$/i.test(layer.mimeType);
   });
 }
 

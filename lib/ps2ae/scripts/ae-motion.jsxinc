@@ -1,0 +1,283 @@
+// Explicit edits only. All inputs come from AE's current timeline; no file
+// requests, expressions or commands are derived from artwork or layer names.
+var PSAEMotion = (function (g) {
+    function fail(message) { throw Error(message); }
+    function only(comp,list) {
+        var was=comp.selectedLayers, i;
+        for (i=0;i<was.length;i++) was[i].selected=false;
+        for (i=0;i<list.length;i++) list[i].selected=true;
+    }
+    function extent(layer,comp,index) {
+        var t=comp.time, src=layer.source, masks=layer.property('ADBE Mask Parade');
+        if (masks && masks.numProperties) {
+            var shape=src && !(src instanceof CompItem) && g.masked(layer,t);
+            if (!shape) fail('蒙版范围不确定。带羽化、反相、动画或复合遮罩时，请改选上级预合成。');
+            return shape;
+        }
+        if (src instanceof CompItem) {
+            var local=layer.timeRemapEnabled ? layer.property('ADBE Time Remapping').valueAtTime(t,false) :
+                (t-layer.startTime)*100/layer.stretch;
+            return g.fromRows(index(src,local));
+        }
+        var r=src ? {left:0,top:0,width:layer.width,height:layer.height} : layer.sourceRectAtTime(t,false);
+        return r && r.width>0 && r.height>0 ? [r.left,r.top,r.left+r.width,r.top+r.height] : null;
+    }
+    function targets(comp,selected,index) {
+        var all=[],area=null;
+        for (var i=0;i<selected.length;i++) {
+            var layer=selected[i];
+            if (layer.parent || !layer.enabled || layer.nullLayer || layer.adjustmentLayer || layer.guideLayer ||
+                comp.time<Math.min(layer.inPoint,layer.outPoint) || comp.time>=Math.max(layer.inPoint,layer.outPoint) ||
+                layer.hasTrackMatte || layer.isTrackMatte || layer.preserveTransparency)
+                fail('请选择独立可见的图层或上级预合成，避开父级、遮罩和调整层。');
+            var c=g.controls(layer);
+            if (!c || !c.scale[0] || !c.scale[1]) fail('变换已有动画、表达式、分离维度或零缩放，已保留原设置。');
+            var b=extent(layer,comp,index);
+            if (!b) fail('无法确认可见范围，请检查时间指针和图层显隐。');
+            for (var j=0;j<4;j++) {
+                var p=g.world(c,[b[j%2 ? 2 : 0],b[j<2 ? 1 : 3]]);
+                if (!isFinite(p[0]) || !isFinite(p[1])) fail('无法计算图层位置。');
+                area=g.union(area,[p[0],p[1],p[0],p[1]]);
+            }
+            all.push({layer:layer,box:b,ctrl:c,anchor:c.anchor.value,position:c.position.value});
+        }
+        return {all:all,area:area};
+    }
+    function pivots(items,slot) {
+        var i=0, n=0;
+        try {
+            for (;i<items.length;i++) if (g.change(items[i].ctrl,g.point(items[i].box,slot))) n++;
+        } catch(e) {
+            for (var k=i-1;k>=0;k--) {
+                items[k].ctrl.anchor.setValue(items[k].anchor);
+                items[k].ctrl.position.setValue(items[k].position);
+            }
+            throw e;
+        }
+        return n ? '已调整 '+n+' 个锚点，图层位置已补偿' : '锚点已在所选位置';
+    }
+    function controller(comp,data,slot) {
+        var list=data.all, p=g.point(data.area,slot), ctrl=null;
+        try {
+            ctrl=comp.layers.addNull(comp.duration);
+            ctrl.startTime=0; ctrl.inPoint=0; ctrl.outPoint=comp.duration;
+            ctrl.name='总控 · '+list[0].layer.name+(list.length>1 ? ' 等 '+list.length+' 层' : '');
+            ctrl.label=10;
+            var t=ctrl.property('ADBE Transform Group');
+            t.property('ADBE Anchor Point').setValue([50,50]);
+            t.property('ADBE Position').setValue(p);
+            for (var i=0;i<list.length;i++) list[i].layer.parent=ctrl;
+            only(comp,[ctrl]);
+            return '已创建总控 · '+list.length+' 层保持原有叠放顺序';
+        } catch(e) {
+            if (ctrl) {
+                for (var k=0;k<list.length;k++) if (list[k].layer.parent===ctrl) list[k].layer.parent=null;
+                ctrl.remove();
+            }
+            throw e;
+        }
+    }
+    function textCommand() {
+        var names=['转换为可编辑文字','转换为可编辑文本','Convert to Editable Text','轉換為可編輯文字'];
+        if (typeof app.findMenuCommandId!=='function') return 0;
+        for (var i=0;i<names.length;i++) {
+            var id=app.findMenuCommandId(names[i]);
+            if (id>0) return id;
+        }
+        return 0;
+    }
+    function psdLayer(layer) {
+        if (!layer || !(layer.id>0) || layer.locked || layer.threeDLayer || layer instanceof TextLayer || layer.source instanceof CompItem ||
+            layer.hasTrackMatte || layer.isTrackMatte || layer.preserveTransparency || layer.adjustmentLayer || layer.guideLayer) return false;
+        var file=layer.source && layer.source.file;
+        return !!(file && /\.ps[db]$/i.test(file.name));
+    }
+    // A name alone cannot identify a pair after an animator renames the layers.
+    function paired(comp,layer) {
+        var match=layer instanceof TextLayer && /^PS2AE type ([1-9]\d*)$/.exec(layer.comment);
+        if (!match && !psdLayer(layer)) return null;
+        var id=match ? Number(match[1]) : layer.id, tag='PS2AE type '+id, source=null, copy=null;
+        for (var i=1;i<=comp.numLayers;i++) {
+            var other=comp.layer(i);
+            if (other.id===id) source=other;
+            if (other instanceof TextLayer && other.comment===tag) {
+                if (copy) return {ambiguous:true};
+                copy=other;
+            }
+        }
+        return source && copy ? {source:source,copy:copy} : null;
+    }
+    function switchType(comp,layer,selectOnly) {
+        var pair=paired(comp,layer);
+        if (!pair || pair.ambiguous || !psdLayer(pair.source) || pair.copy.locked || pair.copy.threeDLayer ||
+            pair.copy.hasTrackMatte || pair.copy.isTrackMatte || pair.copy.preserveTransparency)
+            fail('无法唯一匹配原素材与文字副本，请在当前时间线检查。');
+        if (selectOnly) { only(comp,[pair.copy]); return '已选中 AE 文字副本 · 显隐未改'; }
+        if (pair.source.enabled===pair.copy.enabled) fail('请先只打开其中一层，再切换文字显示。');
+        var from=pair.source.enabled ? pair.source : pair.copy, to=from===pair.source ? pair.copy : pair.source;
+        to.enabled=true;
+        try { from.enabled=false; only(comp,[to]); }
+        catch (e) { from.enabled=true; to.enabled=false; throw e; }
+        return to===pair.copy ? '正在显示 AE 文字 · 请核对字距和换行' : '已切回 PSD 原素材';
+    }
+    function typeCopy(comp,layer,command,display) {
+        if (!command || !psdLayer(layer) || paired(comp,layer)) return null;
+        var before=comp.numLayers, id=layer.id, tag='PS2AE type '+id, copy=null;
+        var visible=layer.enabled, success=false, idx=0;
+        try {
+            comp.openInViewer();
+            if (app.project.activeItem!==comp) return null;
+            copy=layer.duplicate(); idx=copy.index;
+            copy.enabled=true;
+            only(comp,[copy]);
+            var sel=comp.selectedLayers;
+            if (sel.length!==1 || sel[0].id!==copy.id || app.project.activeItem!==comp) return null;
+            app.executeCommand(command);
+            // Conversion can invalidate the old AVLayer reference. Only accept
+            // one replacement at the duplicate's index with the original intact.
+            if (comp.numLayers!==before+1 || layer.id!==id) return null;
+            var converted=comp.layer(idx);
+            if (converted.id===id || !(converted instanceof TextLayer)) return null;
+            copy=converted;
+            copy.enabled=!!(visible && display);
+            copy.name=layer.name+' · AE 文字'; copy.comment=tag; copy.label=11;
+            if (display && visible) layer.enabled=false;
+            success=true;
+            return copy;
+        } finally {
+            if (copy && !success) {
+                try { if (copy.id!==id) copy.remove(); } catch (invalidCopy) {}
+            }
+        }
+    }
+    function outline(comp,layer,width,frames) {
+        if (layer.isTrackMatte || layer.hasTrackMatte || layer.preserveTransparency || layer.guideLayer || layer.nullLayer)
+            fail('请选取不参与轨道遮罩或剪贴的蒙版层。');
+        var masks=layer.property('ADBE Mask Parade'), shapes=[], created=null, i;
+        if (!masks || !masks.numProperties || masks.numProperties>64) fail('请选择带有 1 至 64 条蒙版路径的图层。');
+        var start=comp.time, end=start+frames*comp.frameDuration;
+        if (start<layer.inPoint || start>=layer.outPoint || end>Math.min(comp.duration,layer.outPoint)+0.00001)
+            fail('时间指针需在图层内，并为描边预留足够帧数。');
+        for (i=1;i<=masks.numProperties;i++) {
+            var mask=masks.property(i),path=mask.property('ADBE Mask Shape').valueAtTime(start,false);
+            if (mask.rotoBezier || !path || !path.vertices || path.vertices.length<2 || path.vertices.length>4096 ||
+                !path.inTangents || !path.outTangents || path.inTangents.length!==path.vertices.length || path.outTangents.length!==path.vertices.length)
+                fail('蒙版路径为空、过长或为 RotoBezier，请先转为普通贝塞尔路径。');
+            shapes.push(path);
+        }
+        try {
+            created=comp.layers.addShape();
+            created.name=layer.name+' · 描边'; created.label=13;
+            created.moveBefore(layer);
+            created.startTime=0; created.inPoint=layer.inPoint; created.outPoint=layer.outPoint;
+            created.setParentWithJump(layer);
+            var transform=created.property('ADBE Transform Group');
+            transform.property('ADBE Anchor Point').setValue([0,0]);
+            transform.property('ADBE Position').setValue([0,0]);
+            var contents=created.property('ADBE Root Vectors Group');
+            for (i=0;i<shapes.length;i++) {
+                contents.addProperty('ADBE Vector Shape - Group').property('ADBE Vector Shape').setValue(shapes[i]);
+            }
+            var stroke=contents.addProperty('ADBE Vector Graphic - Stroke');
+            stroke.property('ADBE Vector Stroke Width').setValue(width);
+            stroke.property('ADBE Vector Stroke Color').setValue([1,1,1]);
+            var trim=contents.addProperty('ADBE Vector Filter - Trim').property('ADBE Vector Trim End');
+            if (frames) { trim.setValueAtTime(start,0); trim.setValueAtTime(end,100); }
+            only(comp,[created]);
+            return '已生成 '+shapes.length+' 条形状路径 · '+(frames ? frames+' 帧描边' : '可直接设置修剪路径');
+        } catch(e) {
+            if (created) created.remove();
+            throw e;
+        }
+    }
+    function run(comp,list,index,op,slot,width,frames,display) {
+        if (!comp || !(comp instanceof CompItem) || app.project.activeItem!==comp || !list.length || list.length>128)
+            fail('先在当前时间线选择 1 至 128 个图层。');
+        if (slot%1!==0 || slot<0 || slot>8) fail('请选择锚点位置。');
+        if (op==='stroke' && (list.length!==1 || !(width>=0.1 && width<=256) || frames%1!==0 || frames<0 || frames>600))
+            fail('描边需单选一层。线宽 0.1 至 256 px，时长 0 至 600 整帧。');
+        if ((op==='switch' || op==='find') && list.length!==1) fail('请选择一层文字或其 PSD 原素材。');
+        for (var i=0;i<list.length;i++) {
+            var item=list[i];
+            if (!item || item.containingComp!==comp || item.locked || item.threeDLayer || !item.selected)
+                fail('所选图层包含锁定层、3D 层或选择已变化，请重新选择。');
+        }
+        var data=(op==='anchor' || op==='parent') && targets(comp,list,index);
+        var cmd=op==='text' && textCommand();
+        if (op==='text' && !cmd) fail('当前语言未找到文字转换命令，请使用 AE 的「图层 → 创建」菜单。');
+        app.beginUndoGroup('PS2AE · 动效工具');
+        try {
+            if (op==='anchor') return pivots(data.all,slot);
+            if (op==='parent') return controller(comp,data,slot);
+            if (op==='stroke') return outline(comp,list[0],width,frames);
+            if (op==='find' || op==='switch') return switchType(comp,list[0],op==='find');
+            if (op==='text') {
+                var done=[];
+                for (i=0;i<list.length;i++) {
+                    try {
+                        var result=typeCopy(comp,list[i],cmd,display);
+                        if (result) done.push(result);
+                    } catch (notText) {}
+                }
+                only(comp,done.length ? done : list);
+                if (!done.length) return '没有新建文字。请选 PSD 文字素材，或检查是否已有副本。';
+                return '已建 '+done.length+' 层 AE 文字 · '+(display ? '请复核字形和排版' : '副本已关闭显示')+
+                    (done.length<list.length ? ' · 跳过 '+(list.length-done.length)+' 层' : '');
+            }
+            fail('请选择动效工具。');
+        } catch (e) {
+            try { only(comp,list); } catch (staleSelection) {}
+            throw e;
+        } finally { app.endUndoGroup(); }
+    }
+    function open(index) {
+        var comp=app.project && app.project.activeItem;
+        if (!(comp instanceof CompItem) || !comp.selectedLayers.length) fail('请先双击列表定位部件，或在时间线选中要处理的图层。');
+        var list=comp.selectedLayers, dlg=new Window('dialog','PS2AE · 动效工具'), op='',slot=4,dots=[];
+        dlg.alignChildren=['fill','top']; dlg.spacing=10;
+        dlg.add('statictext',undefined,comp.name+'  /  已选 '+list.length+' 层',{truncate:'middle'}).preferredSize.width=340;
+        function section(title) {
+            var panel=dlg.add('panel',undefined,title); panel.alignChildren=['fill','top'];
+            panel.margins=[12,18,12,12]; return panel;
+        }
+        function action(parent,label,key,tip) {
+            var b=parent.add('button',undefined,label); b.helpTip=tip;
+            b.onClick=function(){ op=key;dlg.close(1); };
+            return b;
+        }
+        var transform=section('从哪里开始做动作'), grid=transform.add('group'),rows=grid.add('group');
+        rows.orientation='column';rows.spacing=4;
+        function dot(row,n) {
+            var b=row.add('radiobutton',undefined,''); b.value=n===slot; dots.push(b);
+            b.preferredSize=[24,20];b.helpTip=['左上','上中','右上','左中','中心','右中','左下','底部中心','右下'][n];
+            b.onClick=function(){slot=n;for(var k=0;k<dots.length;k++)dots[k].value=k===n;};
+        }
+        for (var i=0;i<3;i++) {var row=rows.add('group');row.spacing=5;for(var j=0;j<3;j++)dot(row,3*i+j);}
+        var actions=grid.add('group');actions.orientation='column';actions.alignChildren='fill';
+        action(actions,'各层设置锚点','anchor','按各自的内容边界设置锚点，同时补偿位置。').preferredSize.width=185;
+        action(actions,'创建一个空对象总控','parent','在整体边界的所选位置建空对象。保留原图层顺序。');
+        transform.add('statictext',undefined,'适用于未绑定父级、变换无动画的独立 2D 层。');
+        var type=section('PS 文字'), pair=list.length===1 && paired(comp,list[0]), show=null;
+        if (pair && !pair.ambiguous) {
+            action(type,'选中 AE 文字副本','find','定位可编辑文字，原稿显隐不变。');
+            var swap=action(type,pair.source.enabled ? '切换到 AE 文字' : '切回 PSD 原素材','switch','只切换这对文字的显隐。');
+            if (pair.source.enabled===pair.copy.enabled) { swap.enabled=false; swap.text='请先只打开其中一层'; }
+        } else {
+            show=type.add('checkbox',undefined,'替换可见文字，保留原素材层');
+            show.value=false;
+            var make=action(type,'创建 AE 文字副本','text','默认创建隐藏的可编辑文字副本。跳过不支持的图层。');
+            if (list.length===1 && (!psdLayer(list[0]) || pair)) { make.enabled=false; make.text=pair ? '已有多个文字副本' : '请选择 PSD 文字素材'; }
+        }
+        var paths=section('蒙版路径 · 取当前帧'), fields=paths.add('group');
+        fields.add('statictext',undefined,'线宽');var width=fields.add('edittext',undefined,'3');width.characters=4;
+        fields.add('statictext',undefined,'px    修剪');var frames=fields.add('edittext',undefined,'12');frames.characters=4;
+        fields.add('statictext',undefined,'帧');
+        var outlineBtn=action(paths,'生成白色形状描边','stroke','取全部蒙版的当前轮廓，跟随原层。设为 0 帧可只生成静态描边。');
+        outlineBtn.enabled=list.length===1;
+        paths.add('statictext',undefined,list.length===1 ? '修剪从时间指针开始，0 帧保留静态路径。':'描边需单选一层。');
+        dlg.add('button',undefined,'取消',{name:'cancel'});
+        if (dlg.show()!==1 || !op) return '';
+        return run(comp,list,index,op,slot,Number(width.text),frames.text.match(/\S/) ? Number(frames.text) : -1,show && show.value);
+    }
+    return {open:open,run:run,typeCopy:typeCopy,textCommand:textCommand,psdLayer:psdLayer};
+}(PSAEBounds));

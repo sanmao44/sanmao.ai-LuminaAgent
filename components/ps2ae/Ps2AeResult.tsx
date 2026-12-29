@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { downloadChatBlob } from '@/lib/agent/chat-file-download';
 import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { PS2AE, PS2AE_ASSETS, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import Ps2AeImport from './Ps2AeImport';
 import styles from './files.module.css';
 
 const labels = { optimized: '整理完成', cleanup: '仅安全清理', backup: '保底副本，未优化' };
@@ -20,7 +21,9 @@ export function deliveryList(reply: Ps2AeReply) {
   ].join('\n\n').replace(/\r?\n/g, '\r\n');
 }
 
-export default function Ps2AeResult({ reply, dismiss, inline = false }: { reply: Ps2AeReply; dismiss?: () => void; inline?: boolean }) {
+export default function Ps2AeResult({ reply, dismiss, inline = false, original }: {
+  reply: Ps2AeReply; dismiss?: () => void; inline?: boolean; original?: string;
+}) {
   const [notice, setNotice] = useState('');
   const [opening, setOpening] = useState(false);
   const saved = reply.outputs?.some(row => row.status !== 'failed');
@@ -62,7 +65,7 @@ export default function Ps2AeResult({ reply, dismiss, inline = false }: { reply:
             <button type="button" onClick={() => copy(item.path!)}>复制路径</button>
           </div>}
         </div>
-        : <div className={styles.output} key={index}>
+        : <div className={styles.output} key={item.ticket || index}>
           <div className={styles.fileHeading}>
             <strong><bdi>{item.path.split(/[\\/]/).pop()}</bdi></strong>
             {item.status !== 'optimized' && <strong>{labels[item.status]}</strong>}
@@ -79,6 +82,7 @@ export default function Ps2AeResult({ reply, dismiss, inline = false }: { reply:
             </a>}
             <button type="button" onClick={() => copy(item.path)}>复制路径</button>
           </div>
+          {item.ticket && item.status !== 'backup' && <Ps2AeImport ticket={item.ticket} original={original} />}
           {item.detail && <details><summary>查看处理报告</summary><div>{item.detail}</div></details>}
         </div>)}
       {notice && <div role="status">{notice}</div>}

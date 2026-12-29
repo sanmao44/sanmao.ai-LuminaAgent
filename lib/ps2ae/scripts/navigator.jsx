@@ -1,7 +1,10 @@
 ﻿#target aftereffects
-// Standalone ScriptUI palette or dockable panel. No writes to the project:
-// only open viewers and select existing layers, never edit their switches.
+// Navigation only selects layers and opens viewers. Editing is confined to
+// explicit actions on the active timeline in the separate motion dialog.
 (function (host) {
+    // @ps2ae-bundled
+    var geometry=typeof PSAEBounds==='undefined' ? null : PSAEBounds;
+    var motion=typeof PSAEMotion==='undefined' ? null : PSAEMotion;
     // [a,b,c,d,x,y] maps a layer's 2D source coordinates into the root comp.
     function mul(m,n) {
         return [m[0]*n[0]+m[2]*n[1], m[1]*n[0]+m[3]*n[1],
@@ -39,7 +42,12 @@
         right = Math.min(right,clip[2]); b = Math.min(b,clip[3]);
         return right>l && b>u ? [l,u,right,b] : null;
     }
-    function index(root) {
+    // PSD text can arrive in AE as footage. These are search and color
+    // hints only. Never treat a matching layer as an editable TextLayer.
+    function textName(name) {
+        return /文字|字稿|标题|文案|字幕|小字|正文|标语|(?:^|[^a-z])(?:text|title|subtitle|headline|caption|label|tagline)(?:[^a-z]|$)/i.test(name);
+    }
+    function index(root, atTime) {
         var items = [], blocks = {}, limit = 20000, skipped = 0;
         // Reused precomps repeat all layer IDs and block codes. Resolve within
         // the closest actual instance, not by name or a global code lookup.
@@ -69,21 +77,33 @@
                     var group=source instanceof CompItem, tag=/^#\d{2,}(?= )/.exec(name);
                     var hidden=(parent && parent.hidden) || !layer.enabled || (solo && !layer.solo) ||
                         time<Math.min(layer.inPoint,layer.outPoint) || time>=Math.max(layer.inPoint,layer.outPoint);
-                    var text=layer instanceof TextLayer || (parent && (parent.text || parent.name==='文字'));
+                    var nativeType=layer instanceof TextLayer;
+                    var text=nativeType || (!group && (layer.comment==='PS2AE PSD type' || textName(name))) ||
+                        (parent && (parent.text || parent.name==='文字'));
                     var item={layer:layer, id:layer.id, owner:comp.id, parent:parent, name:name, order:items.length,
                         path:parent ? (parent.path ? parent.path+' / ' : '')+parent.name : '', code:tag ? tag[0] : '',
-                        group:group, text:!!text, hidden:!!hidden, locked:layer.locked, box:null};
+                        group:group, text:!!text, nativeType:nativeType, hidden:!!hidden, locked:layer.locked, box:null,
+                        clipped:!!layer.preserveTransparency, guide:!!layer.guideLayer, mask:false};
                     items.push(item);
                     if (group && item.code) {
                         var blockKey=key(parent,item.code);
                         blocks[blockKey]=blocks.hasOwnProperty(blockKey) ? false : item;
                     }
                     var m=null;
+                    try {
+                        var masks=layer.property('ADBE Mask Parade');
+                        item.mask=!!(masks && masks.numProperties);
+                    } catch (noMasks) {}
                     if (outer && clip && !layer.nullLayer && !layer.adjustmentLayer) try {
                         var local=transform(layer,time,cache);
                         if (local) {
                             m=mul(outer,local);
                             var rect=source ? {left:0,top:0,width:layer.width,height:layer.height} : layer.sourceRectAtTime(time,false);
+                            var mask=geometry && item.mask && !group && source && geometry.masked(layer,time);
+                            item.uncertain=item.mask && !mask;
+                            if (mask) {
+                                rect={left:mask[0],top:mask[1],width:mask[2]-mask[0],height:mask[3]-mask[1]};
+                            }
                             item.box=bounds(m,rect,clip);
                         }
                     } catch (unsupported) { /* Non-2D layers remain searchable. */ }
@@ -96,13 +116,14 @@
                 } catch (unsupportedLayer) { skipped++; }
             }
         }
-        walk(root,null,[1,0,0,1,0,0],[0,0,root.width,root.height],root.time,0);
+        walk(root,null,[1,0,0,1,0,0],[0,0,root.width,root.height],typeof atTime==='number' ? atTime : root.time,0);
         // AE often imports folders as full-frame precomps. For picking, use
         // their actual contents instead, not an invisible screen-sized hit box.
         for (var j=items.length-1;j>=0;j--) {
             var a=items[j], box=a.box, up=a.parent;
             if (a.group && a.content) box=a.box=a.content;
-            if (up && box && (!a.hidden || up.hidden)) {
+            if (up && box && !a.clipped && !a.guide && (!a.hidden || up.hidden)) {
+                if (a.uncertain) up.uncertain=true;
                 var u=up.content;
                 up.content=u ? [Math.min(u[0],box[0]),Math.min(u[1],box[1]),
                     Math.max(u[2],box[2]),Math.max(u[3],box[3])] : box;
@@ -125,7 +146,8 @@
                 if (!ancestor && (!r.block || r.block.order!==scope.order)) continue;
             }
             if ((!hidden && r.hidden) || (mode===1 && !r.group) || (mode===2 && (r.group || !r.text)) ||
-                (mode===3 && (r.group || r.text))) continue;
+                (mode===3 && (r.group || r.text)) || (mode===4 && !r.mask) || (mode===5 && !r.clipped) ||
+                (mode===6 && !r.nativeType)) continue;
             var matches=true;
             for (var j=0;j<words.length;j++) if (words[j] && r.search.indexOf(words[j])<0) { matches=false; break; }
             if (!matches) continue;
@@ -217,8 +239,28 @@
         }
         return total;
     }
+    // Never import a reference into the project. Read only the PNG signature
+    // and dimensions before handing an explicitly selected file to ScriptUI.
+    function referenceImage(file,w,h) {
+        if (!file || !file.exists || !/\.png$/i.test(file.name) || file.length<33 || file.length>24*1024*1024)
+            throw Error('请选择 24 MB 以内的 PNG 参考图。');
+        file.encoding='BINARY';
+        if (!file.open('r')) throw Error('无法读取参考图。');
+        var bytes;
+        try { bytes=file.read(24); } finally { file.close(); }
+        function size(i) { return ((bytes.charCodeAt(i)*256+bytes.charCodeAt(i+1))*256+bytes.charCodeAt(i+2))*256+bytes.charCodeAt(i+3); }
+        if (!bytes || bytes.length!==24 || bytes.substring(0,8)!=='\x89PNG\r\n\x1a\n' || size(8)!==13 || bytes.substring(12,16)!=='IHDR')
+            throw Error('参考图不是有效的 PNG。');
+        var x=size(16),y=size(20);
+        if (x<1 || y<1 || x>8192 || y>8192 || x*y>16000000) throw Error('参考图需在 1600 万像素以内，最长边不超过 8192 px。');
+        if (Math.abs(w*y-h*x)>Math.max(w,h)*1.5) throw Error('请选择与总合成宽高比相同的参考图。');
+        var pic=ScriptUI.newImage(file);
+        if (!pic || pic.size[0]!==x || pic.size[1]!==y) throw Error('无法显示参考图。');
+        return pic;
+    }
     // Node tests exercise exactly the same traversal, geometry and selection.
-    if (typeof app==='undefined') return {index:index,filter:filter,select:select,frame:frame,fromTimeline:fromTimeline,view:view,zoomAt:zoomAt,pan:pan,focusBox:focusBox};
+    if (typeof app==='undefined') return {index:index,filter:filter,select:select,frame:frame,referenceImage:referenceImage,
+        fromTimeline:fromTimeline,view:view,zoomAt:zoomAt,pan:pan,focusBox:focusBox,geometry:geometry,motion:motion};
 
     // Preview is opt-in. Wait for the PNG end marker; saveFrameToPng starts
     // asynchronously and a partial image is unsafe to hand to ScriptUI.
@@ -260,7 +302,24 @@
         try { comp.saveFrameToPng(comp.time,file); next(); }
         catch (e) { finish(null,'无法读取当前帧，仍可用线框与搜索'); }
     }
-    function buildUI() {
+    function positionPalette(win) {
+        win.center();
+        try {
+            var displays = $.screens, at = win.location, size = win.size;
+            var x = at[0] + size[0]/2, y = at[1] + size[1]/2;
+            for (var i=0; i<displays.length; i++) {
+                var d = displays[i];
+                if (x < d.left || x >= d.right || y < d.top || y >= d.bottom) continue;
+                if (d.bottom-d.top < size[1]+100) win.size = [size[0],Math.max(510,d.bottom-d.top-108)];
+                // Some high-DPI hosts report physical display dimensions and
+                // logical window coordinates. Clamp to the centered window too.
+                var side = Math.min(d.right-win.size[0]-44,2*at[0]-d.left-42);
+                win.location = [Math.max(d.left+12,side),Math.max(d.top+44,Math.min(at[1],d.bottom-win.size[1]-58))];
+                break;
+            }
+        } catch (noScreen) { /* Hosts without screen bounds retain their default position. */ }
+    }
+    function buildUI(imported) {
         var docked=host instanceof Panel;
         var win=docked ? host : new Window('palette','PS2AE  ·  图层导航',undefined,{resizeable:true});
         win.orientation='column'; win.alignChildren=['fill','top']; win.spacing=6; win.margins=10;
@@ -287,13 +346,14 @@
         var canvas=win.add('slider',undefined,50,0,100);
         canvas.preferredSize=[376,244]; canvas.minimumSize=[240,105]; canvas.alignment=['fill','fill'];
         canvas.helpTip='滚轮缩放 · 按住左键拖动画面 · 单击找部件，重复点轮选。高亮框为近似边界。';
-        var tools=line(), capture=button(tools,'取当前帧','读取总合成当前帧并保留查看位置。默认用线框，无需写文件。');
+        var tools=line(), capture=button(tools,'取当前帧','读取总合成当前帧，需 AE 脚本写入权限。静态参考图与线框均可只读使用。');
         var zoom=button(tools,'聚焦所选','将当前部件居中并放大到合适大小。');
         var reset=button(tools,'清除定位','取消点选范围，保留当前视野和关键词。');
         var off=tools.add('checkbox',undefined,'含隐藏'); off.alignment=['right','center'];
         var scopes=win.add('dropdownlist',undefined,['全部板块']); scopes.selection=0;
         scopes.preferredSize.width=300; scopes.helpTip='只看此板块及其关联文字。勾选含隐藏可查看关闭的版本。';
-        var find=line(), mode=find.add('dropdownlist',undefined,['全部','板块','文字','图形']);
+        var find=line(), mode=find.add('dropdownlist',undefined,['全部','板块','文字','图形','路径','剪贴','AE 文字']);
+        mode.helpTip='文字包含文字组和文字素材。AE 文字仅列原生文字层，含关闭的副本。';
         mode.selection=0; mode.alignment=['left','center']; mode.preferredSize.width=74;
         var query=find.add('edittext',undefined,''); query.preferredSize.width=160;
         query.helpTip='输入图层名、#编号、所在合成名或多个关键词，用空格分开。回车跳转。';
@@ -307,7 +367,43 @@
         list.alignment=['fill','fill']; list.preferredSize=[376,176]; list.minimumSize=[230,76];
         list.helpTip='双击跳转并选中。搜索路径包括所在的各级预合成。';
         var path=win.add('statictext',undefined,' ',{truncate:'middle'});path.preferredSize.width=300;
+        var edits=motion ? line() : null, toggleReference=null, loadReference=null;
+        if (edits) {
+            var toolsButton=button(edits,'动效工具…','对时间线所选图层设置锚点、建总控、转文字或生成形状描边。');
+            toggleReference=button(edits,'显示线框','在静态设计参考和线框之间切换。参考图不随时间线刷新。');
+            loadReference=button(edits,'载入参考图…','选择与当前总合成同宽高比的 PNG。只用作定位，不添加到工程。');
+            toggleReference.enabled=false;
+            toggleReference.onClick=function () { epoch++; image=image===reference ? null : reference; syncPicture(); redraw(); };
+            loadReference.onClick=function () { run(function () {
+                if (!root) throw Error('请先读取总合成。');
+                var filter=File.fs==='Macintosh' ? function (f) { return f instanceof Folder || /\.png$/i.test(f.name); } : 'PNG:*.png';
+                var file=File.openDialog('选择 PNG 参考图',filter,false);
+                if (!file) return;
+                setReference(file,'PNG 参考'); message('仅供定位 · 不随时间线变化');
+            }); };
+            toolsButton.onClick=function () { run(function () {
+                var summary=motion.open(index);
+                if (!summary) return;
+                if (root) try { read(root,true); } catch (stale) { root=null; }
+                message(summary);
+            }); };
+        }
         var root=null, rows=[], matches=[], hit=null, image=null, skipped=0, changing=false;
+        var reference=null, referenceName='';
+        function syncPicture() {
+            if (!root) return;
+            title.text=(image ? (image===reference ? referenceName : 'AE 取帧') : '线框')+' · '+root.name+' · '+width+' × '+height;
+            title.helpTip=title.text+(image && image===reference ? ' · 静态定位图，不随时间线变化' : '');
+            if (toggleReference) {
+                toggleReference.enabled=!!reference || !!image;
+                toggleReference.text=(reference && image!==reference) ? '显示参考图' : '显示线框';
+            }
+        }
+        function setReference(file,name) {
+            var next=referenceImage(file,width,height);
+            epoch++; reference=next; referenceName=name; image=reference;
+            syncPicture(); redraw();
+        }
         var width=1,height=1, showMax=300, groups=[], epoch=0, focus=null, related=null;
         var drag=null, pointer=null, wheelValue=50, painting=false;
         function resetZoom() { focus=null; drag=null; pointer=null; }
@@ -396,7 +492,7 @@
                 list.removeAll();
                 for (var i=0;i<matches.length && i<showMax;i++) {
                     var r=matches[i];
-                    list.add('item',(r.hidden?'[关] ':'')+(r.locked?'[锁] ':'')+(r.group?'▸ ':r.text?'T   ':'    ')+r.name+
+                    list.add('item',(r.hidden?'[关] ':'')+(r.locked?'[锁] ':'')+(r.group?'▸ ':r.nativeType?'T   ':r.text?'[字] ':r.clipped?'↳ ':r.mask?'◇ ':'    ')+r.name+
                         (related && r.path ? '  ·  '+r.path : ''));
                 }
                 if (matches.length) { list.selection=picked; if (picked) list.revealItem(list.selection); }
@@ -414,8 +510,9 @@
             if (!data) data=index(comp);
             var same=keep && root===comp && width===comp.width && height===comp.height;
             var prior=same && current(), preferred=null;
+            if (root!==comp || width!==comp.width || height!==comp.height) reference=null;
             root=comp; width=root.width; height=root.height; rows=data.items; skipped=data.skipped;
-            drag=null; pointer=null; image=null; related=null; epoch++;
+            drag=null; pointer=null; image=reference && (image || !same) ? reference : null; related=null; epoch++;
             if (!same) { hit=null; resetZoom(); }
             changing=true;
             try {
@@ -432,7 +529,7 @@
                 scopes.selection=picked;
             } finally { changing=false; }
             if (!keep) { query.text=''; mode.selection=0; off.value=false; }
-            title.text=comp.name+'   ·   '+width+' × '+height; title.helpTip=title.text;
+            syncPicture();
             render(preferred);
         }
         function choose(action) {
@@ -528,7 +625,8 @@
             capture.enabled=false; try { frame(root,function (img,reason) {
                 capture.enabled=true;
                 if (request!==epoch) return;
-                image=img; redraw();
+                if (img) image=img;
+                syncPicture(); redraw();
                 message(reason || '滚轮缩放 · 拖动平移 · 单击选点，双击列表定位');
             }); } catch (err) { capture.enabled=true; throw err; }
         }); };
@@ -541,7 +639,11 @@
             if (group && group.hidden) off.value=true;
             hit=null; render();
         };
-        query.onChanging=mode.onChange=off.onClick=function () { render(); };
+        query.onChanging=off.onClick=function () { render(); };
+        mode.onChange=function () {
+            if (mode.selection && mode.selection.index===6) off.value=true;
+            render();
+        };
         query.addEventListener('keydown',function(e) { if (e.keyName==='Enter') choose('one'); });
         list.onChange=details; list.onDoubleClick=jump.onClick=function () { choose('one'); };
         block.onClick=function () { choose('block'); };
@@ -554,11 +656,26 @@
         // Give extra height to the preview and results rather than stretching
         // the search and toolbar rows on a tall second monitor.
         var fixed=[top,header,tools,scopes,find,status,actions,path];
+        if (edits) fixed.push(edits);
         for (var i=0;i<fixed.length;i++) if (fixed[i].size[1]>0)
             fixed[i].maximumSize.height=fixed[i].size[1];
-        if (!docked) { win.center(); win.show(); }
-        if (app.project && app.project.activeItem instanceof CompItem) load.onClick();
+        if (!docked) { positionPalette(win); win.show(); }
+        if (imported) run(function () {
+            read(imported.root, false);
+            if (imported.referenceFile && imported.referenceFile.exists) {
+                try { setReference(imported.referenceFile,'PSD 参考'); } catch (noImage) {}
+            }
+            message((imported.warnings ? '请复核 '+imported.warnings+' 项 · ' : '') +
+                imported.count + ' 合成 · ' + imported.layers + ' 层' +
+                (imported.requested ? ' · AE 文字 ' + imported.copies +
+                    (imported.expected>imported.copies ? '/' + imported.expected : '') : '') +
+                (imported.centered ? ' · 组锚点 ' + imported.centered : '') +
+                (imported.paths ? ' · 路径锚点 ' + imported.paths : ''));
+        });
+        else if (app.project && app.project.activeItem instanceof CompItem) load.onClick();
         return win;
     }
+    // The importer uses the same content bounds without opening a second UI.
+    if (typeof ps2aeImportReady === 'function') return ps2aeImportReady(index, buildUI, textName, geometry, motion);
     return buildUI();
 })(this);

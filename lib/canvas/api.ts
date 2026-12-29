@@ -1,4 +1,5 @@
 import type { CanvasRuntimeState } from "./types";
+import { isAvifImageBytes } from "../avif-image";
 import type { AngleCameraState } from "../angle-control";
 import type { AgentDeliverable } from "../agent-intent";
 import type { CanvasAgentTarget } from "./run-context";
@@ -8,7 +9,8 @@ import type { ImageLayerSet } from "@/packages/contracts/creative";
 import { parseVideoModelParameterValues, type VideoModelParameterValues, type VideoTaskSnapshot } from "@/packages/contracts/video-generation";
 import type { WorkspaceContext } from "../workspace-context";
 import type { CanvasDocument, CanvasNode } from "./types";
-import { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
+import { normalizeCanvasStorageUrl } from "./model";
+import { canvasImageSourceUrls, canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
 export { canvasInlineImageUrls, replaceCanvasMediaUrls } from './inline-images';
 import {
   requestAgent,
@@ -393,24 +395,6 @@ export async function loadCanvasRuntime() {
   return request<CanvasRuntimeState>("/api/state");
 }
 
-function normalizeCanvasReferenceUrl(url: string) {
-  if (!/^https?:\/\//i.test(url)) return url;
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.toLowerCase();
-    const loopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
-    const sameOrigin = typeof window !== "undefined" && parsed.origin === window.location.origin;
-    // Older canvas nodes can retain an absolute localhost URL. The image can
-    // still render in <img>, while fetching that URL from another loopback
-    // hostname is rejected by the storage route's cross-site guard.
-    if ((loopback || sameOrigin) && parsed.pathname === "/api/storage/file")
-      return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    // Keep the original URL; the caller reports the normal read failure.
-  }
-  return url;
-}
-
 function isLocalCanvasStorageUrl(url: string) {
   return url.startsWith("/api/storage/file?");
 }
@@ -443,7 +427,7 @@ function readCachedCanvasImage(url: string) {
   const existing = Array.from(document.images || []).find((image) => {
     if (!image.complete || !(image.naturalWidth || image.width)) return false;
     const current = image.currentSrc || image.src;
-    return current === url || normalizeCanvasReferenceUrl(current) === url;
+    return current === url || normalizeCanvasStorageUrl(current) === url;
   });
   if (existing) {
     try {
@@ -469,7 +453,7 @@ function readCachedCanvasImage(url: string) {
 
 export async function asDataUrl(url: string) {
   if (!url || url.startsWith("data:")) return url;
-  const normalizedUrl = normalizeCanvasReferenceUrl(url);
+  const normalizedUrl = normalizeCanvasStorageUrl(url);
   let response: Response;
   try {
     response = await fetch(normalizedUrl, { cache: "no-store" });
@@ -534,15 +518,13 @@ async function cachedCanvasAgentReference(url: string) {
  * 画布文档里需要补归档的图片地址：本地地址跳过，同一地址只留一次。
  * 临时远端地址会过期，内嵌图片数据会撑大 localStorage；两者都归档为本地文件。
  */
+export function remoteCanvasImageUrls(nodes: readonly CanvasNode[]) {
+  return canvasImageSourceUrls(nodes)
+    .filter((url) => /^https?:\/\//i.test(normalizeCanvasStorageUrl(url)));
+}
+
 export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
-  const remoteUrls = nodes
-    .filter((node) => node.data.kind !== "video" && node.data.kind !== "audio")
-    .flatMap((node) => [
-      String(node.data.url || "").trim(),
-      ...(node.data.layerSet?.layers.map((layer) => String(layer.url || "").trim()) || []),
-    ])
-    .filter((url) => /^https?:\/\//i.test(url) && !/\/api\/(?:storage|media)\//i.test(url));
-  return Array.from(new Set([...remoteUrls, ...canvasInlineImageUrls(nodes)]));
+  return [...remoteCanvasImageUrls(nodes), ...canvasInlineImageUrls(nodes)];
 }
 
 /**
@@ -553,10 +535,11 @@ export function canvasMediaUrlsToArchive(nodes: readonly CanvasNode[]) {
 export async function archiveCanvasImages(urls: readonly string[]) {
   const archived = new Map<string, string>();
   for (const url of Array.from(new Set(urls))) {
-    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(url)) continue;
+    if (!/^https?:\/\//i.test(url) && !/^data:image\/(?:png|jpeg|webp|gif|bmp|avif|svg\+xml);base64,/i.test(url)) continue;
     try {
       const response = await fetch("/api/storage/images", {
         cache: "no-store",
+        signal: AbortSignal.timeout(130_000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ images: [{ url }] }),
@@ -659,7 +642,7 @@ export async function uploadCanvasProjectPackageImages(
           : mime === "image/gif" ? hasSignature(0, 0x47, 0x49, 0x46, 0x38) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
             : mime === "image/bmp" ? hasSignature(0, 0x42, 0x4d)
               : mime === "image/svg+xml" ? /<svg(?:\s|>)/i.test(new TextDecoder().decode(bytes.subarray(0, 64 * 1024)))
-                : false;
+                : mime === "image/avif" && isAvifImageBytes(bytes);
     if (!matchesMime || blob.size <= 0)
       throw new Error(`项目包图片 ${image.id} 的 MIME 类型与文件内容不匹配。`);
     if (blob.size > 100 * 1024 * 1024)
@@ -668,7 +651,7 @@ export async function uploadCanvasProjectPackageImages(
       : mime === "image/webp" ? "webp"
         : mime === "image/gif" ? "gif"
           : mime === "image/bmp" ? "bmp"
-            : mime === "image/svg+xml" ? "svg" : "png";
+            : mime === "image/svg+xml" ? "svg" : mime === "image/avif" ? "avif" : "png";
     prepared.push({ id: image.id, blob, extension });
   }
 
