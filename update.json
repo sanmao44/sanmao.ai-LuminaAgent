@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "latestVersion": "0.7.116",
-  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.116",
+  "latestVersion": "0.7.117",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.117",
   "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
-  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.116/SANMAO.AI-0.7.116.zip",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
   "mirrorUrls": [
-    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.116/SANMAO.AI-0.7.116.zip",
-    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.116/SANMAO.AI-0.7.116.zip",
-    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.116/SANMAO.AI-0.7.116.zip"
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip"
   ],
-  "sha256": "289c358ea4c8187d5cb992ceec1ca3f7ae7b132fa189e3c332097d4b7bf7cab4",
+  "sha256": "511d43786b2b22aff0396af6a5cbbe21793b6a1bbe087a4cd38a05551651ceca",
   "notes": [
-    "新增内置技能「ps图层整理」。选择技能后再添加 PSD，普通附件不会自动触发整理。",
-    "在 Windows 本机调用已安装的 Photoshop，保留全部画板（含隐藏画板），按画板整理文字和动画部件，输出一份分层 PSD。",
-    "结果卡可定位成品并下载 AE 图层导航脚本。远程或非 Windows 用户可下载 Photoshop 脚本手动处理。"
+    "增强画布图片归档、恢复和多浏览器同步保护，降低素材缺失及并发保存造成的数据丢失。",
+    "扩展 PS2AE 导入、图层检查和 AE 动效流程，支持更完整的结构检查、定位与运动处理。",
+    "改进 Agent 请求路由、项目隔离开发、定时任务与搜索，并增强执行失败后的恢复能力。"
   ]
 }
