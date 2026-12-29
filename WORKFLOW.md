@@ -111,9 +111,11 @@ git push origin main                 # 这样别人 pull main 才能拿到
 
 1. 核对本地与远端的 `main`，从最新正式版递增。更新 `package.json`、`package-lock.json`、`update.json` 里的版本和下载地址，并更新发布说明。
 2. 暂存本次发布源文件，用 `git write-tree` 得到源码树，再用 `npm run build:release-zip -- --ref <源码树> --output "<ZIP 路径>"` 打包。ZIP 使用固定归档时间，不包含保存其 SHA-256 的根目录 `update.json`。脚本检查中文文件名的 UTF-8 标志和 `relay/default-config.json`。
-3. 用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --write` 填入实际 SHA-256，再运行一次同一命令（去掉 `--write`）确认校验通过。暂存 `update.json`，运行 `npm run check`，提交发布源码。用这个提交重新打 ZIP，确认校验值相同。
+3. 用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --write` 填入实际 SHA-256，再运行一次同一命令（去掉 `--write`）确认校验通过。暂存 `update.json`，运行 `npm run check`，提交发布源码。用这个提交重新打 ZIP，确认校验值相同。先将该提交推到临时发布分支供 CI 使用，**暂不推送远端 `main`**，避免旧客户端提前读到尚无下载包的清单。
 4. 在 GitHub Actions 中运行 **Build macOS DMG**，将 `ref` 设为同一提交的完整 SHA，`version` 设为不带 `v` 的版本号。确认 DMG 复制到「应用程序」后能独立启动。
-5. 为同一提交创建发布标签，上传 ZIP 和 DMG，核对两份资产的 SHA-256 与大小，再公开发布。公开后用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --repo sanmao44/sanmao.ai-LuminaAgent --tag "<vX.Y.Z>"` 核对 GitHub 上的 ZIP。
+5. 为同一提交创建发布标签，上传 ZIP 和 DMG，核对两份资产的 SHA-256 与大小。
+6. 公开前必须执行 `gh api repos/sanmao44/sanmao.ai-LuminaAgent/releases/<草稿数字ID> | node scripts/validate-update-manifest.mjs --strict --release-stdin`，确认草稿中存在清单指定的 `SANMAO.AI-X.Y.Z.zip`，文件名、标签、摘要任一不符或接口不可用均停止发布。禁止临时加 `-verified` 等后缀。检查通过后再公开发布。
+7. 公开后用 `node scripts/verify-release.mjs --file "<ZIP 路径>" --repo sanmao44/sanmao.ai-LuminaAgent --tag "<vX.Y.Z>"` 核对 GitHub 上的 ZIP。校验通过后才将远端 `main` 快进到同一提交；若远端已分叉则停止，不强推。
 
 最终 `main`、发布标签与两个安装包的源码提交一致。应用内更新使用远端 `update.json`，其中的版本号、下载地址和 SHA-256 需与已上传的 ZIP 一致。
 

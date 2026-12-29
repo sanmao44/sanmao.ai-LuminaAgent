@@ -34,6 +34,19 @@ export function validSha256(value) {
   return /^[a-f0-9]{64}$/i.test(String(value || '')) && !/^0{64}$/i.test(String(value || ''));
 }
 
+export function releaseZipName(version) {
+  return `SANMAO.AI-${version}.zip`;
+}
+
+export function validateReleaseAsset(manifest, release) {
+  const name = releaseZipName(manifest.latestVersion);
+  if (release.tag_name !== `v${manifest.latestVersion}`) return ['Release tag 与更新清单不一致'];
+  const asset = release.assets?.find((item) => item.name === name && item.state === 'uploaded');
+  if (!asset) return [`GitHub Release 缺少更新清单指定的文件：${name}`];
+  if (asset.digest !== `sha256:${manifest.sha256.toLowerCase()}`) return [`${name} 的 GitHub SHA-256 缺失或与清单不一致`];
+  return [];
+}
+
 export function validateUpdateManifest(raw, { currentVersion = '', strict = false } = {}) {
   const manifest = raw && typeof raw === 'object' ? raw : {};
   const errors = [];
@@ -53,6 +66,24 @@ export function validateUpdateManifest(raw, { currentVersion = '', strict = fals
   const packageVersion = extractVersion(packageUrl);
   if (releaseVersion && latestVersion && releaseVersion !== latestVersion) errors.push('releaseUrl 的版本与 latestVersion 不一致');
   if (packageVersion && latestVersion && packageVersion !== latestVersion) errors.push('packageUrl 的版本与 latestVersion 不一致');
+
+  if (strict && latestVersion) {
+    const name = releaseZipName(latestVersion);
+    const mirrors = manifest.mirrorUrls ?? [];
+    if (!Array.isArray(mirrors)) errors.push('mirrorUrls 必须是数组');
+    for (const [index, url] of [packageUrl, ...(Array.isArray(mirrors) ? mirrors : [])].entries()) {
+      const field = index === 0 ? 'packageUrl' : `mirrorUrls[${index - 1}]`;
+      if (!validHttpsUrl(url)) {
+        errors.push(`${field} 必须是 HTTPS 地址`);
+        continue;
+      }
+      const path = new URL(url).pathname;
+      if ((index === 0 && !path.endsWith(`/${name}`)) ||
+          (path.includes('/releases/download/') && !path.endsWith(`/releases/download/v${latestVersion}/${name}`))) {
+        errors.push(`${field} 必须指向 v${latestVersion} 的 ${name}`);
+      }
+    }
+  }
 
   const checksumRequired = strict || Boolean(packageUrl) || hasUpdate;
   if (checksumRequired && !packageUrl) errors.push('packageUrl 缺失');
@@ -79,8 +110,15 @@ function main() {
 
   const errors = validateUpdateManifest(manifest, {
     currentVersion: packageInfo.version,
-    strict: process.argv.includes('--strict'),
+    strict: process.argv.includes('--strict') || process.argv.includes('--release-stdin'),
   });
+  if (!errors.length && process.argv.includes('--release-stdin')) {
+    try {
+      errors.push(...validateReleaseAsset(manifest, JSON.parse(readFileSync(0, 'utf8'))));
+    } catch {
+      errors.push('无法从标准输入读取 GitHub Release 数据');
+    }
+  }
   if (errors.length) {
     console.error(`更新清单校验失败：${manifestPath}`);
     for (const error of errors) console.error(`- ${error}`);

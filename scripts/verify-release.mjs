@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
-import { validateUpdateManifest, validSha256 } from './validate-update-manifest.mjs';
+import { validateUpdateManifest, validSha256, releaseZipName, validateReleaseAsset } from './validate-update-manifest.mjs';
 
 function usage() {
   console.log('用法: node scripts/verify-release.mjs --file <zip路径> [--write] [--repo <owner/repo>] [--tag <vX.Y.Z>]');
@@ -43,8 +43,12 @@ const manifestPath = join(process.cwd(), 'update.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 const expectedSha256 = (manifest.sha256 || '').toLowerCase();
 const packageInfo = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'));
-const fileVersionMatch = basename(filePath).match(/^SANMAO\.AI-(\d+\.\d+\.\d+)\.zip$/i);
-const fileVersion = fileVersionMatch?.[1] || '';
+const expectedName = releaseZipName(manifest.latestVersion);
+if (basename(filePath) !== expectedName) {
+  console.error(`发布 ZIP 文件名必须为 ${expectedName}，实际为 ${basename(filePath)}`);
+  process.exit(1);
+}
+if (hasFlag('--write')) manifest.sha256 = actualSha256;
 
 console.log('---------------------------------------------------------------');
 console.log('文件      : ' + basename(filePath));
@@ -54,7 +58,9 @@ console.log('update.json: ' + (expectedSha256 || '(未填写)'));
 console.log('---------------------------------------------------------------');
 
 let mismatch = false;
-if (!validSha256(expectedSha256)) {
+if (hasFlag('--write')) {
+  console.log('准备写入实际 SHA-256。');
+} else if (!validSha256(expectedSha256)) {
   console.log('⚠ update.json 未记录 sha256，请确认版本号与文件名一致。');
   mismatch = true;
 } else if (actualSha256 !== expectedSha256) {
@@ -70,48 +76,30 @@ for (const error of manifestErrors) {
   console.log('✗ 更新清单校验失败：' + error);
   mismatch = true;
 }
-if (fileVersion && manifest.latestVersion !== fileVersion) {
-  console.log(`✗ 压缩包版本 v${fileVersion} 与 update.json 的 v${manifest.latestVersion} 不一致。`);
-  mismatch = true;
-}
-
 const repo = argValue('--repo');
 const tag = argValue('--tag');
-if (tag && fileVersion && tag.replace(/^v/i, '') !== fileVersion) {
-  console.log(`✗ tag ${tag} 与压缩包版本 v${fileVersion} 不一致。`);
-  mismatch = true;
-}
-if (repo && tag) {
+if (hasFlag('--repo') || hasFlag('--tag')) {
+  if (!repo || tag !== `v${manifest.latestVersion}`) {
+    console.error('远端校验必须同时提供 --repo 和与清单一致的 --tag');
+    process.exit(1);
+  }
   try {
-    const apiUrl = 'https://api.github.com/repos/' + repo + '/releases/tags/' + tag;
-    const response = await fetch(apiUrl, { headers: { Accept: 'application/json', 'User-Agent': 'SANMAO.AI release verify' } });
-    if (response.ok) {
-      const release = await response.json();
-      const asset = (release.assets || []).find((item) => item.name === basename(filePath));
-      if (asset) {
-        const digest = String(asset.digest || '');
-        const githubHash = digest.startsWith('sha256:') ? digest.slice(7).toLowerCase() : digest.toLowerCase();
-        console.log('GitHub digest : ' + githubHash);
-        if (githubHash && githubHash !== actualSha256) {
-          console.log('✗ GitHub Release 上的资产 digest 与本地压缩包不一致（请确认上传的是同一个文件）。');
-          mismatch = true;
-        } else if (githubHash) {
-          console.log('✓ 与 GitHub Release 资产 digest 一致。');
-        }
-      } else {
-        console.log('⚠ GitHub Release 未找到资产 ' + basename(filePath) + '（可能还没上传，需重新上传）。');
-        mismatch = true;
-      }
-    } else {
-      console.log('⚠ 无法读取 GitHub Release（HTTP ' + response.status + '），跳过 API 交叉核对。');
-    }
-  } catch {
-    console.log('⚠ 网络异常，跳过 GitHub API 交叉核对。');
+    const apiUrl = `https://api.github.com/repos/${repo}/releases/tags/${tag}`;
+    const response = await fetch(apiUrl, {
+      headers: { Accept: 'application/json', 'User-Agent': 'SANMAO.AI release verify' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const errors = validateReleaseAsset(manifest, await response.json());
+    if (errors.length) throw new Error(errors.join('; '));
+    console.log('✓ GitHub Release 资产名称和 SHA-256 与更新清单一致。');
+  } catch (error) {
+    console.error('GitHub Release 校验失败：', error.message);
+    mismatch = true;
   }
 }
 
-if (hasFlag('--write')) {
-  manifest.sha256 = actualSha256;
+if (hasFlag('--write') && !mismatch) {
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   console.log('已把正确 SHA-256 写回 update.json。');
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { afterEach } from 'node:test';
 import ts from 'typescript';
-import { validateUpdateManifest, validSha256 } from '../scripts/validate-update-manifest.mjs';
+import { validateReleaseAsset, validateUpdateManifest, validSha256 } from '../scripts/validate-update-manifest.mjs';
 
 async function loadTs(fileUrl, replacements = []) {
   let source = await readFile(fileUrl, 'utf8');
@@ -364,4 +364,50 @@ test('package download rejects a mirror whose bytes do not match SHA-256', async
     globalThis.fetch = originalFetch;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+const releaseUrl = 'https://github.com/o/r/releases/tag/v0.7.117';
+const packageUrl = 'https://github.com/o/r/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip';
+const packageBytes = 'verified package';
+const digest = createHash('sha256').update(packageBytes).digest('hex');
+const renamedAsset = { name: 'SANMAO.AI-0.7.117-verified.zip', state: 'uploaded', id: 42, digest: `sha256:${digest}` };
+
+test('release gate rejects a renamed ZIP even with the correct digest and checks mirror paths', () => {
+  const manifest = { schemaVersion: 1, latestVersion: '0.7.117', releaseUrl, packageUrl, sha256: digest };
+  const release = { tag_name: 'v0.7.117', assets: [renamedAsset] };
+  assert.match(validateReleaseAsset(manifest, release).join(), /SANMAO\.AI-0\.7\.117\.zip/);
+  const correct = { ...renamedAsset, name: 'SANMAO.AI-0.7.117.zip' };
+  assert.deepEqual(validateReleaseAsset(manifest, { ...release, assets: [correct] }), []);
+  assert.ok(validateReleaseAsset(manifest, { ...release, assets: [{ ...correct, digest: null }] }).length);
+  const mirrorUrls = ['https://proxy.example/' + packageUrl.replace('.zip', '-verified.zip')];
+  assert.match(validateUpdateManifest({ ...manifest, mirrorUrls }, { strict: true }).join(), /mirrorUrls/);
+});
+
+test('404 on proxy resolves only the pinned release ZIP and rechecks its actual bytes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sanmao-rename-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'app.zip');
+  const proxy = `https://proxy.example/${packageUrl}`;
+  const lookup = 'https://api.github.com/repos/o/r/releases/tags/v0.7.117';
+  const binary = 'https://api.github.com/repos/o/r/releases/assets/42';
+  const calls = [];
+  let bytes = packageBytes;
+  let assets = [{ ...renamedAsset, digest: null, id: 41 }, renamedAsset];
+  globalThis.fetch = async (url, init) => {
+    calls.push(url);
+    if (url === lookup) return Response.json({ tag_name: 'v0.7.117', assets });
+    if (url === binary && init.headers.Accept === 'application/octet-stream') return new Response(bytes);
+    return new Response(null, { status: 404 });
+  };
+  const run = () => local.downloadFromSources([proxy], file, digest, () => {});
+  await run();
+  assert.deepEqual(calls, [proxy, lookup, binary]);
+  assert.equal(await readFile(file, 'utf8'), packageBytes);
+  bytes = 'invalid';
+  await assert.rejects(run(), /SHA-256/);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  assets = [{ ...renamedAsset, digest: 'sha256:' + 'b'.repeat(64) }];
+  calls.length = 0;
+  await assert.rejects(run(), /404/);
+  assert.deepEqual(calls, [proxy, lookup]);
 });

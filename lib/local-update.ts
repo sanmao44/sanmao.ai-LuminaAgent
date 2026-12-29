@@ -305,6 +305,38 @@ async function waitForUpdaterHandshake(logPath: string) {
   throw new Error('更新程序已创建，但没有开始执行；请查看更新日志后重试');
 }
 
+class UpdateIntegrityError extends Error {}
+class MissingUpdatePackage extends Error {}
+
+// Resolve a renamed asset only within the original release. Never substitute
+// the latest tag, a source archive, or a checksum supplied by the lookup.
+async function resolveReleaseAsset(source: string, sha256: string) {
+  const github = unwrapGithubUrl(source);
+  if (!github) return [];
+  const match = github.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/(v?\d+\.\d+\.\d+)\/[^/?#]+\.zip$/i);
+  if (!match) return [];
+  const [, repo, tag] = match;
+  const response = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${tag}`, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'SANMAO.AI local updater' },
+    signal: AbortSignal.timeout(8000),
+    redirect: 'error',
+  });
+  if (!response.ok) return [];
+  const release = await response.json();
+  if (release.tag_name !== tag || release.draft || !Array.isArray(release.assets)) return [];
+  for (const asset of release.assets) {
+    if (asset?.state !== 'uploaded' || typeof asset.name !== 'string' || !/^[\w.-]+\.zip$/i.test(asset.name)) continue;
+    if (asset.digest !== `sha256:${sha256.toLowerCase()}` || !Number.isSafeInteger(asset.id) || asset.id <= 0) continue;
+    const url = `https://github.com/${repo}/releases/download/${tag}/${asset.name}`;
+    return [
+      `https://api.github.com/repos/${repo}/releases/assets/${asset.id}`,
+      ...githubProxyVariants(url),
+      url,
+    ].filter(isValidPackageSource);
+  }
+  return [];
+}
+
 async function downloadToFile(
   url: string,
   destination: string,
@@ -312,11 +344,16 @@ async function downloadToFile(
   onProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
   timeoutMs = OFFICIAL_DOWNLOAD_TIMEOUT_MS,
 ) {
+  const accept = url.startsWith('https://api.github.com/') ? 'application/octet-stream' : 'application/zip, application/octet-stream';
   const response = await fetch(url, {
     redirect: 'follow',
-    headers: { Accept: 'application/zip, application/octet-stream', 'User-Agent': 'SANMAO.AI local updater' },
+    headers: { Accept: accept, 'User-Agent': 'SANMAO.AI local updater' },
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MissingUpdatePackage('更新包下载失败：HTTP 404');
+  }
   if (!response.ok || !response.body) throw new Error(`更新包下载失败：HTTP ${response.status}`);
 
   const contentLength = Number(response.headers.get('content-length') || 0);
@@ -346,7 +383,7 @@ async function downloadToFile(
   const actualSha256 = hash.digest('hex');
   const expectedSha256Normalized = expectedSha256.toLowerCase();
   if (actualSha256 !== expectedSha256Normalized) {
-    throw new Error(
+    throw new UpdateIntegrityError(
       '更新包 SHA-256 校验失败：更新清单记录 ' + expectedSha256Normalized + '，下载包实际为 ' + actualSha256 + '。' +
       '请确认发布时 update.json 的 sha256 与 Release 压缩包一致，或稍后重试。',
     );
@@ -364,22 +401,43 @@ export async function downloadFromSources(
   officialUrls: ReadonlySet<string> = new Set<string>(),
 ) {
   let lastError: unknown;
-  const totalAttempts = sources.length * 2;
+  let missingSource: string | undefined;
+  let integrityError: Error | undefined;
+  const candidates = [...sources];
   let attemptIndex = 0;
-  for (const source of sources) {
-    const timeoutMs = officialUrls.has(source) ? OFFICIAL_DOWNLOAD_TIMEOUT_MS : MIRROR_DOWNLOAD_TIMEOUT_MS;
+  const initialCount = candidates.length;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const source = candidates[i];
+    const official = officialUrls.has(source) || source.startsWith('https://api.github.com/');
+    const timeoutMs = official ? OFFICIAL_DOWNLOAD_TIMEOUT_MS : MIRROR_DOWNLOAD_TIMEOUT_MS;
     for (let retry = 0; retry < 2; retry += 1) {
-      onAttempt(attemptIndex, totalAttempts);
+      onAttempt(attemptIndex, candidates.length * 2);
       attemptIndex += 1;
       try {
         return await downloadToFile(source, destination, expectedSha256, onProgress, timeoutMs);
       } catch (error) {
         lastError = error;
         await rm(destination, { force: true }).catch(() => undefined);
+        if (error instanceof MissingUpdatePackage) {
+          if (unwrapGithubUrl(source)) missingSource ??= source;
+          break;
+        }
+        if (error instanceof UpdateIntegrityError) {
+          integrityError = error;
+          break;
+        }
         if (retry === 0) await new Promise((resolve) => setTimeout(resolve, 600));
       }
     }
+    if (i + 1 === initialCount && missingSource) {
+      const resolved = await resolveReleaseAsset(missingSource, expectedSha256).catch(() => []);
+      for (const url of resolved.slice(0, MAX_PACKAGE_SOURCES)) {
+        if (!candidates.includes(url)) candidates.push(url);
+      }
+    }
   }
+  if (integrityError) throw integrityError;
+  if (missingSource) throw new Error('更新包下载失败：HTTP 404，未能获取与清单匹配的发布包。请稍后重新检查更新，或联系发布者核对 ZIP 文件名。');
   throw lastError instanceof Error ? lastError : new Error('更新包下载失败，已尝试多个更新源，请检查网络后重试');
 }
 
