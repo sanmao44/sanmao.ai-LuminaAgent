@@ -85,6 +85,12 @@ var PSAE = (function () {
             filterMask:bool(d, 'hasFilterMask'),
             bounds: rect(d.getObjectValue(s('bounds')))};
         n.mask = n.pixelMask || n.vectorMask || n.filterMask;
+        if (n.pixelMask) {
+            n.maskEnabled = bool(d, 'userMaskEnabled');
+            n.maskLinked = bool(d, 'userMaskLinked');
+            n.maskDensity = integer(d, 'userMaskDensity', 255);
+            n.maskFeather = d.hasKey(s('userMaskFeather')) ? d.getUnitDoubleValue(s('userMaskFeather')) : 0;
+        }
         if (isFolder) n.children = [];
         if (n.kind === 3 && d.hasKey(s('textKey')) && d.getType(s('textKey')) == DescValueType.OBJECTTYPE) {
             var text = d.getObjectValue(s('textKey'));
@@ -420,8 +426,11 @@ var PSAE = (function () {
     function change(op, alternative) {
         var n = op.base, ids = [], i, id = n.id;
         for (i = 0; i < op.stack.length; i++) ids.push(op.stack[i].id);
+        if (op.type === 'matte' && !alternative) {
+            return [PSAEMaskExport.prepare(n, select, layerGroup, blend, applyBlend, op.renderSource ? smart : null)];
+        }
         if (op.type === 'unwrap') { select(n.id); action('ungroupLayersEvent', target('layer')); return []; }
-        if (op.type === 'split' && !alternative) return splitShared(op);
+        if (op.type === 'split' && !alternative) return splitShared(op, op.split.maskEnds);
         // Keep the original opacity control on new SOs; weight their inner
         // alpha by Fill. For editable type/existing SOs avoid an extra shell.
         if (op.type === 'opacity') {
@@ -441,9 +450,13 @@ var PSAE = (function () {
         }
         var transfer = (op.outer || op.composite) && !alternative;
         if (transfer) blend(n.id, 'normal', 255, op.foldFill && n.fill ? n.fill : 255);
-        var name = op.keepName ? n.name : partName(n);
-        if (op.type === 'smart' || alternative === 'wrap') {
+        var name = op.decoration ? op.decoration + ' × ' + ids.length : (op.keepName ? n.name : partName(n));
+        if (op.type === 'smart' || alternative === 'wrap' || (op.directClip && !alternative)) {
             selectMany(ids); id = smart(name);
+            if (op.directClip) {
+                var box = rect(executeActionGet(byId(id)).getObjectValue(s('bounds')));
+                if (box.join(',') !== n.bounds.join(',')) fail('剪贴部件边界变化。');
+            }
         } else id = bake(ids, name);
         var part = {id:id, text:op.text};
         if (editable) part.editable = editable.id;
@@ -456,7 +469,7 @@ var PSAE = (function () {
             op.holdText = holdText || op.holdText;
             ordered.push(op);
             op.out = [{id: op.base.id, text: op.text && !op.children}];
-            if (/^(unwrap|smart|bake|split|opacity)$/.test(op.type)) work.push(op);
+            if (/^(unwrap|smart|bake|split|opacity|matte)$/.test(op.type)) work.push(op);
             if (op.children) flatten(op.children, ordered, work, op.holdText);
         }
     }
@@ -606,16 +619,41 @@ var PSAE = (function () {
         });
         if (embedded) st.notes.push('「' + scope.name + '」已嵌入 ' + embedded + ' 个链接智能对象。');
     }
+    // One history state per batch on a disposable working copy. Never wrap
+    // view switching, pixel comparisons or the user's original document.
+    function batchHistory(st, count, apply) {
+        if (count < 2 || typeof st.doc.suspendHistory !== 'function') return apply();
+        var done = false, result, problem;
+        function applyBatch() {
+            try { result = apply(); done = true; }
+            catch (e) { problem = e; }
+        }
+        app.activeDocument = st.doc;
+        st.doc.suspendHistory('PS2AE · 整理副本', 'applyBatch()');
+        // Some hosts swallow exceptions inside the history callback.
+        if (problem) throw problem;
+        if (!done) fail('未能完成副本整理。');
+        return result;
+    }
     function processParts(st, scope, work) {
         ranges(st, work, function (begin, end) {
-            var results = [];
-            for (var k = begin; k < end; k++) results.push(change(work[k]));
-            return results;
+            return batchHistory(st, end - begin, function () {
+                var results = [];
+                for (var k = begin; k < end; k++) results.push(change(work[k]));
+                return results;
+            });
         }, function (begin, end, results) {
             for (var i = begin; i < end; i++) work[i].out = results[i - begin];
         }, function (op) {
             var name = op.base.name, alt;
-            if (op.outer && attempt(st, function () { alt = change(op, 'original'); })) {
+            if (op.type === 'matte') {
+                // Never retry as a partial pair. Keep the intact original in
+                // the verified document if a channel or its appearance failed.
+                st.notes.push('「' + name + '」保留原蒙版，未生成 Alpha 遮罩：' + st.reason);
+                op.out = [{id:op.base.id, text:false, preservedMask:true}];
+            } else if (op.directClip && attempt(st, function () { alt = change(op, 'bake'); })) {
+                op.out = alt;
+            } else if (op.outer && attempt(st, function () { alt = change(op, 'original'); })) {
                 op.out = alt;
                 st.notes.push('为保留外观，混合属性保存在智能对象内部：' + name);
             } else if (op.split && op.split.clusters && attempt(st, function () { alt = splitShared(op, op.split.clusters); })) {
@@ -624,7 +662,7 @@ var PSAE = (function () {
             } else if (op.type === 'split' && attempt(st, function () { alt = change(op, 'bake'); })) {
                 op.out = alt;
                 st.notes.push((op.split.fadeEnds ? '半透明组' : '共用蒙版') + '不能无损拆开，已保存在一个可编辑智能对象中：' + name);
-            } else if (!op.composite && (op.type === 'bake' || op.type === 'split') && attempt(st, function () { alt = change(op, 'wrap'); })) {
+            } else if (!op.directClip && !op.composite && (op.type === 'bake' || op.type === 'split') && attempt(st, function () { alt = change(op, 'wrap'); })) {
                 op.out = alt;
                 st.notes.push('为保留外观，使用含原始效果的智能对象：' + name);
             } else {
@@ -663,6 +701,13 @@ var PSAE = (function () {
             for (j = 0; j < ordered[i].out.length; j++) {
                 var part = ordered[i].out[j];
                 if (part.blend) scope.blends[part.id] = part.blend;
+                if (part.matte || part.preservedMask) {
+                    scope.retained[part.id] = true;
+                    if (part.matte) {
+                        if (!scope.mattes) scope.mattes = {};
+                        scope.mattes[part.id] = part.matte;
+                    }
+                }
                 if (part.editable) {
                     scope.retained[part.editable] = true;
                     scope.copies[part.editable] = true;
@@ -673,7 +718,9 @@ var PSAE = (function () {
         }
         scope.textIds = [];
         ranges(st, texts, function (begin, end) {
-            return addTextFolder(scope, texts, begin, end);
+            return batchHistory(st, end - begin, function () {
+                return addTextFolder(scope, texts, begin, end);
+            });
         }, function (begin, end, folder) {
             scope.folder = folder;
             scope.textIds = texts.slice(begin, end).concat(scope.textIds);
@@ -695,6 +742,12 @@ var PSAE = (function () {
         scope.blends = {};
         scope.placed = {};
         scope.copies = {};
+        // A single canvas already has a full rollback in runPass. Only a
+        // multi-view file needs another copy to preserve earlier pages.
+        if (!scope.id && !scope.pages.length && st.boards.length === 1) {
+            processScope(st, scope);
+            return;
+        }
         try {
             checkpoint = copy(st.doc);
             processScope(st, scope);
@@ -714,7 +767,7 @@ var PSAE = (function () {
     }
     function validate(st, planNames) {
         var finalScopes = scopes(st.doc), parts = 0, texts = 0, groups = 0, versions = 0, folders = 0, copies = 0, hidden = 0, clips = 0;
-        var vectors = 0, pixels = 0, adjustments = 0, masks = 0, effects = 0;
+        var vectors = 0, pixels = 0, adjustments = 0, masks = 0, effects = 0, mattes = 0;
         // Match source IDs rather than re-inferring pages from flattened content.
         function check(a, b) {
             if (!b || !b.children || a.id !== b.id || a.visible !== b.visible || a.name !== b.name ||
@@ -728,7 +781,7 @@ var PSAE = (function () {
                 for (var j = 0; j < a.textIds.length; j++) if (f.children[j].id !== a.textIds[j])
                     fail('文字归属或顺序变化：' + a.name);
             }
-            var pageIndex = 0, fixed = {}, verified = {}, originals = {}, kept = {}, i;
+            var pageIndex = 0, fixed = {}, verified = {}, originals = {}, kept = {}, paired = {}, i;
             for (i = 0; i < a.pages.length; i++) fixed[a.pages[i].id] = true;
             if (a.folder) fixed[a.folder] = true;
             for (var id in a.retained) if (a.retained.hasOwnProperty(id)) fixed[id] = true;
@@ -770,6 +823,11 @@ var PSAE = (function () {
                     if (n.clip) clips++;
                     if (n.vectorMask) vectors++;
                     if (n.pixelMask) masks++;
+                    if (!a.unchanged && a.mattes && a.mattes[n.id]) {
+                        PSAEMaskExport.verify(n, a.mattes[n.id]);
+                        paired[n.id] = true;
+                    }
+                    if (typeof PSAEMatteLayout !== 'undefined' && PSAEMatteLayout.group(n)) mattes++;
                     if (n.kind === 1) pixels++;
                     if (n.kind === 2) adjustments++;
                     if (n.fx || n.filters || (n.mode !== 'normal' && n.mode !== 'passThrough')) effects++;
@@ -791,6 +849,8 @@ var PSAE = (function () {
             walk(b.children, false, a.unchanged);
             if (!a.unchanged) for (id in a.expected) if (a.expected.hasOwnProperty(id) && !kept[id])
                 fail('保护图层丢失：' + a.expected[id].name);
+            if (!a.unchanged && a.mattes) for (id in a.mattes) if (a.mattes.hasOwnProperty(id) && !paired[id])
+                fail('独立蒙版组丢失或跨页：' + a.name);
             if (!a.unchanged) for (id in a.copies) if (a.copies.hasOwnProperty(id) && !originals[id])
                 fail('可编辑字稿副本丢失：' + a.name);
             if (!a.unchanged) for (id in a.blends) if (a.blends.hasOwnProperty(id) && !verified[id])
@@ -801,7 +861,7 @@ var PSAE = (function () {
         for (var i = 0; i < finalScopes.length; i++) check(st.boards[i], finalScopes[i]);
         return {boards: st.boards[0].id ? st.boards.length : 0, versions: versions, folders: folders, smart: parts, texts: texts,
             copies: copies, hidden: hidden, clips: clips, groups: groups, removed: st.removed, notes: st.notes,
-            vectors:vectors, pixels:pixels, adjustments:adjustments, masks:masks, effects:effects};
+            vectors:vectors, pixels:pixels, adjustments:adjustments, masks:masks, mattes:mattes, effects:effects};
     }
     function renameParts(st) {
         var changed = 0;
@@ -910,7 +970,7 @@ var PSAE = (function () {
         if (st.doc.bitsPerChannel == BitsPerChannelType.THIRTYTWO) st.notes.push('保留 32 位，画面校验使用 16 位预览。');
         eachView(st.boards, function (v) { guardedScope(st, v); });
         validate(st, true);
-        return renameParts(st);
+        return batchHistory(st, st.renames.length, function () { return renameParts(st); });
     }
     function runPass(src, folder, logger, level, request) {
         var oldDialog = app.displayDialogs, units = app.preferences.rulerUnits;

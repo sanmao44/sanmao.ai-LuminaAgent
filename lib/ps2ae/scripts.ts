@@ -1,15 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PS2AE_FPS, PS2AE_IMPORT, type Ps2AeAsset, type Ps2AeImportSettings } from '@/packages/contracts/ps2ae';
-import { PS2AE_LAYER_LIMIT, PS2AE_PRESETS, type Ps2AePlan } from '@/packages/contracts/ps2ae-motion';
+import { PS2AE_DEFAULT, PS2AE_LAYER_LIMIT, PS2AE_PRESETS, type Ps2AePlan } from '@/packages/contracts/ps2ae-motion';
 
 // Only bundled resources; never load paths supplied by the model, client or a skill.
 const readPart = (name: string) => readFile(path.join(process.cwd(), 'lib', 'ps2ae', 'scripts', name), 'utf8');
 
 export async function photoshopProgram(localFolders?: string[], desktop = false, plan?: Ps2AePlan, proofRoot?: string): Promise<string> {
-  const parts = await Promise.all(['plan.jsxinc', 'photoshop.jsxinc', 'proof.jsxinc', 'entry.jsxinc'].map(readPart));
+  const parts = await Promise.all([
+    'matte-layout.jsxinc', 'plan.jsxinc', 'ps-matte.jsxinc', 'photoshop.jsxinc', 'proof.jsxinc', 'entry.jsxinc',
+  ].map(readPart));
   // Only server-generated scratch directories and validated enums/numbers enter the fixed program.
-  const args = [localFolders ?? null, desktop, plan ?? { settings: PS2AE_PRESETS.motion },
+  const args = [localFolders ?? null, desktop, plan ?? { settings: PS2AE_DEFAULT },
     PS2AE_PRESETS, proofRoot ?? null, PS2AE_LAYER_LIMIT];
   return '(function (localFolders, desktop, request, presets, proofRoot, layerLimit) {\n' + parts.join('\n') +
     '\n}(' + args.map(value => JSON.stringify(value)).join(',') + '));';
@@ -20,8 +22,10 @@ export async function photoshopProgram(localFolders?: string[], desktop = false,
 const fileUri = (file: string) => encodeURI(file.replace(/\\/g, '/')).replace(/#/g, '%23');
 
 async function navigatorProgram() {
-  const [navigator, geometry, motion] = await Promise.all(['navigator.jsx', 'ae-bounds.jsxinc', 'ae-motion.jsxinc'].map(readPart));
-  return navigator.replace('// @ps2ae-bundled', () => geometry + '\n' + motion);
+  const [navigator, ...modules] = await Promise.all([
+    'navigator.jsx', 'ae-bounds.jsxinc', 'matte-layout.jsxinc', 'ae-matte.jsxinc', 'ae-motion.jsxinc',
+  ].map(readPart));
+  return navigator.replace('// @ps2ae-bundled', () => modules.join('\n'));
 }
 
 export async function afterEffectsProgram(job?: { file: string; root: string; settings: Ps2AeImportSettings; textNames?: string[] }) {

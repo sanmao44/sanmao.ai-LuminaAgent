@@ -25,6 +25,8 @@ type Props<T extends string | number> = {
   className?: string;
   menuClassName?: string;
   menuWidth?: number;
+  menuAlign?: 'start' | 'end';
+  menuMaxHeight?: number;
   portalZIndex?: number;
   disabled?: boolean;
   onDelete?: (value: T) => void;
@@ -32,14 +34,14 @@ type Props<T extends string | number> = {
 
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-export default function SelectMenu<T extends string | number>({ value, options, onChange, ariaLabel, triggerLabel, className = '', menuClassName = '', menuWidth, portalZIndex = CANVAS_Z_INDEX.portalPopover, disabled = false, onDelete }: Props<T>) {
+export default function SelectMenu<T extends string | number>({ value, options, onChange, ariaLabel, triggerLabel, className = '', menuClassName = '', menuWidth, menuAlign = 'start', menuMaxHeight = 310, portalZIndex = CANVAS_Z_INDEX.portalPopover, disabled = false, onDelete }: Props<T>) {
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(value);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const highlightedIndex = open ? options.findIndex(option => option.value === highlighted) : -1;
+  const activeIndex = open ? options.findIndex(option => option.value === highlighted) : -1;
   const revealHighlight = useRef(false);
   const [menuStyle, setMenuStyle] = useState<Record<string, string | number>>({
     position: 'fixed',
@@ -58,20 +60,25 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     function positionMenu() {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (!rect) return;
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth) {
+        setOpen(false);
+        return;
+      }
       const viewportPadding = 8;
       const gap = 8;
-      const maxHeight = 310;
+      const maxHeight = menuMaxHeight;
       const width = Math.min(
         Math.round(menuWidth ?? rect.width),
         Math.max(64, window.innerWidth - viewportPadding * 2),
       );
       const left = Math.max(
         viewportPadding,
-        Math.min(Math.round(rect.left), window.innerWidth - width - viewportPadding),
+        Math.min(Math.round(menuAlign === 'end' ? rect.right - width : rect.left), window.innerWidth - width - viewportPadding),
       );
       const below = window.innerHeight - rect.bottom - gap - viewportPadding;
       const above = rect.top - gap - viewportPadding;
-      const openAbove = above > below && below < maxHeight && below < (menuRef.current?.scrollHeight ?? maxHeight);
+      const contentHeight = (menuRef.current?.scrollHeight || maxHeight) + 2;
+      const openAbove = below < Math.min(contentHeight, maxHeight) && above > below;
       const available = Math.max(64, Math.min(maxHeight, openAbove ? above : below));
       setMenuStyle({
         position: 'fixed',
@@ -119,23 +126,22 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       window.removeEventListener('scroll', positionMenu, true);
       window.removeEventListener(CANVAS_NODE_EDITOR_OVERLAY_POSITION_EVENT, positionMenu);
     };
-  }, [menuWidth, open, value]);
+  }, [menuWidth, menuAlign, menuMaxHeight, open, value]);
 
-  // Keep keyboard navigation local to the popover, without scrolling the settings page or canvas.
   useIsomorphicLayoutEffect(() => {
     const menu = menuRef.current;
-    if (!menu || !revealHighlight.current || menuStyle.visibility !== 'visible') return;
+    if (!open || !menu || !revealHighlight.current || menuStyle.visibility !== 'visible') return;
     revealHighlight.current = false;
-    const item = menu.children[highlightedIndex];
-    if (!(item instanceof HTMLElement)) return;
+    const option = menu.children[activeIndex];
+    if (!(option instanceof HTMLElement)) return;
     const padding = menu.firstElementChild instanceof HTMLElement ? menu.firstElementChild.offsetTop : 0;
-    const bottom = item.offsetTop + item.offsetHeight + padding;
-    if (item.offsetTop - padding < menu.scrollTop) menu.scrollTop = item.offsetTop - padding;
+    const top = option.offsetTop - padding;
+    const bottom = option.offsetTop + option.offsetHeight + padding;
+    if (top < menu.scrollTop) menu.scrollTop = top;
     else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
-  }, [highlightedIndex, menuStyle.visibility]);
+  }, [activeIndex, menuStyle.visibility, open]);
 
   function openMenu(initialHighlight: T = value) {
-    revealHighlight.current = true;
     setMenuStyle({
       position: 'fixed',
       visibility: 'hidden',
@@ -145,6 +151,7 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       bottom: 'auto',
       width: 0,
     });
+    revealHighlight.current = true;
     setHighlighted(initialHighlight);
     setOpen(true);
   }
@@ -195,7 +202,11 @@ export default function SelectMenu<T extends string | number>({ value, options, 
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       choose(highlighted);
-    } else if (event.key === 'Tab' && !options.some(option => option.action || option.deletable)) {
+    } else if ((event.key === 'Home' || event.key === 'End') && enabledOptions.length) {
+      event.preventDefault();
+      revealHighlight.current = true;
+      setHighlighted(enabledOptions[event.key === 'Home' ? 0 : enabledOptions.length - 1].value);
+    } else if (event.key === 'Tab' && !options.some(option => option.action || (option.deletable && onDelete))) {
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
     } else if (event.key === 'Escape') {
@@ -213,7 +224,7 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       aria-label={ariaLabel}
       aria-haspopup="listbox"
       aria-expanded={open}
-      aria-controls={menuId}
+      aria-controls={open ? menuId : undefined}
       disabled={disabled || !selected}
       onClick={toggleMenu}
       onKeyDown={handleTriggerKeyDown}
@@ -222,11 +233,9 @@ export default function SelectMenu<T extends string | number>({ value, options, 
       <span className="select-menu-trigger-copy">{triggerLabel ?? (selected?.label || '请选择')}</span>
       <span className="select-menu-chevron" aria-hidden="true"><WorkspaceIcon name="chevron" size={16} /></span>
     </button>
-    {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel}
-      aria-activedescendant={highlightedIndex >= 0 ? menuId + '-' + highlightedIndex : undefined}
-      tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>
+    {open && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} style={{ ...menuStyle, zIndex: portalZIndex }} className={`select-menu-popover ${menuClassName}`.trim()} role="listbox" aria-label={ariaLabel} aria-activedescendant={activeIndex < 0 ? undefined : `${menuId}-option-${activeIndex}`} tabIndex={-1} onPointerDown={(event) => event.stopPropagation()} onPointerMove={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onPointerCancel={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()} onKeyDown={handleMenuKeyDown}>
       {options.map((option, index) => <button
-        id={menuId + '-' + index}
+        id={`${menuId}-option-${index}`}
         type="button"
         role="option"
         aria-selected={option.value === value}
@@ -267,6 +276,6 @@ export default function SelectMenu<T extends string | number>({ value, options, 
         )}
         {option.value === value && <span className="select-menu-check" aria-hidden="true"><WorkspaceIcon name="check" size={15} /></span>}
       </button>)}
-    </div>, document.body)}
+    </div>, triggerRef.current?.closest('dialog[open]') ?? document.body)}
   </div>;
 }

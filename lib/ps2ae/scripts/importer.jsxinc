@@ -8,6 +8,7 @@ function importDesign(file, settings, index, textName, geometry, motion) {
     options.sequence = false;
     var project = app.project || app.newProject();
     var seen = {}, fresh = {}, count = 0, layers = 0, warnings = 0, centered = 0, paths = 0, root, i;
+    var alpha=motion && motion.alpha, pairs=[], connected=0;
     var names = {}, copies = 0, candidates = [], hits = {}, requested = !!settings.typeCopies;
     var typeList = typeof textNames === 'undefined' ? [] : textNames;
     for (i=0;i<typeList.length && i<64;i++) names['$'+decodeURIComponent(typeList[i])] = true;
@@ -17,6 +18,8 @@ function importDesign(file, settings, index, textName, geometry, motion) {
         seen[comp.id] = true;
         fresh[comp.id] = true;
         count++;
+        var pair=alpha && comp!==root && alpha.read(comp,file);
+        if (pair) pairs.push(pair);
         try {
             comp.frameRate = settings.fps;
             comp.duration = Math.round(settings.duration * comp.frameRate) * comp.frameDuration;
@@ -45,7 +48,7 @@ function importDesign(file, settings, index, textName, geometry, motion) {
                     // AE's label palette is user-configurable. Use indices, never change that palette.
                     var label = 8;
                     if (nested) label = 9;
-                    if (names[key] || textName(layer.name)) label = 11;
+                    if (!nested && (names[key] || comp.name==='文字' || textName(layer.name))) label = 11;
                     if (/背景|background|^bg\b/i.test(layer.name)) label = 14;
                     if (!layer.enabled) label = 0;
                     layer.label = label;
@@ -59,6 +62,17 @@ function importDesign(file, settings, index, textName, geometry, motion) {
         root = project.importFile(options);
         if (!(root instanceof CompItem) || seen[root.id]) throw Error('comp');
         configure(root);
+        // Compute every ancestor pivot with the still visible. A soft or
+        // reduced-density matte can cover the whole canvas.
+        for (i=0;i<pairs.length;i++) {
+            var pair=pairs[i];
+            if (pair.art.enabled || !pair.view.enabled || (pair.art.source instanceof CompItem && !fresh[pair.art.source.id])) continue;
+            try {
+                alpha.show(pair,true);
+                connected++;
+                if (settings.labels) { pair.mask.label=10; pair.art.label=8; pair.view.label=0; }
+            } catch (unsupported) { if (pair.art.enabled) warnings++; }
+        }
         if (candidates.length) {
             var command=requested && motion.textCommand();
             for (i=0;i<candidates.length && copies<64;i++) {
@@ -75,7 +89,7 @@ function importDesign(file, settings, index, textName, geometry, motion) {
         try { root.openInViewer(); } catch (viewer) { warnings++; }
     } finally { app.endUndoGroup(); }
     return {root:root,count:count,layers:layers,warnings:warnings,centered:centered,paths:paths,copies:copies,
-        requested:requested,expected:requested ? typeList.length : 0};
+        mattes:pairs.length,connected:connected,requested:requested,expected:requested ? typeList.length : 0};
 }
 
 function chooseImport(settings) {
@@ -139,7 +153,10 @@ function runImport(index, openNavigator, textName, geometry, motion) {
         var fields=['OK',result.count,result.layers,result.warnings,frame,result.centered];
         if (result.paths || result.requested) fields.push(result.paths,result.requested ? result.copies : '-');
         if (result.requested && result.expected>result.copies) fields.push(result.expected);
+        if (result.mattes) fields.push('A'+result.connected+'/'+result.mattes);
         reply(fields.join('\t'));
+        if (!writable && !settings.navigator && result.connected<result.mattes)
+            alert('有 '+(result.mattes-result.connected)+' 组未连接 Alpha 遮罩，请核对原外观。');
         if (!inputPath && result.warnings) alert('已导入，请核对时长、图层颜色与导航。');
     } catch (e) {
         var reason = String(e.message || '');

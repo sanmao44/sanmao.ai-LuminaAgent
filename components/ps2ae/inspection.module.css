@@ -8,7 +8,7 @@
   color: var(--modern-secondary);
 }
 .art { flex: 1; }
-.bar, .views, .zoom, .caption, .move, .selection, .pin, .plan, .search, .search label {
+.bar, .views, .zoom, .caption, .move, .selection, .pin, .plan, .search, .query, .search label {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -40,14 +40,14 @@
 .selection b { font-size: 13px; font-weight: 600; color: var(--modern-ink); min-width: 0; flex: 1; }
 .move { flex-wrap: wrap; font-size: 12px; }
 .move label { display: flex; align-items: center; gap: 6px; }
-.move input, .layerSettings select, .search select, .search label {
+.move input, .query {
   font: inherit;
   font-size: 13px;
   border: 1px solid var(--modern-line-strong);
   background: var(--modern-panel-2);
   color: var(--modern-ink);
   padding: 5px 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   min-height: 34px;
 }
 .move input { width: 84px; font-variant-numeric: tabular-nums; }
@@ -58,15 +58,30 @@
 .clip input { margin: 0; accent-color: var(--modern-accent); }
 .clip button, .selection b, .selection span { overflow-wrap: anywhere; }
 .clip button { min-width: 0; max-width: 100%; }
-.layers .review { padding: 3px 7px; border-radius: 5px; background: color-mix(in srgb, var(--modern-accent) 10%, transparent); }
+.selection button[aria-expanded=true] svg { transform: rotate(180deg); }
 .tip { color: var(--modern-secondary); line-height: 1.55; }
 .layerSettings .selection b { flex: 1 1 110px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .layerSettings .selection span { color: var(--modern-secondary); }
 .pin { margin-top: 3px; }
 .pin span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search label { flex: 1; }
-.search label:focus-within { border-color: var(--modern-accent); }
-.search input { min-width: 0; flex: 1; color: inherit; font: inherit; background: none; border: none; padding: 0; }
+.search > :global(.select-menu) { flex: none; width: clamp(101px, 36%, 132px); }
+.query, .query label, .query input { flex: 1; }
+.query { padding: 0 6px 0 9px; gap: 3px; color: var(--modern-secondary); }
+.query label { cursor: text; gap: 6px; }
+.query svg { flex: none; }
+.query:hover { border-color: var(--modern-accent); }
+.query:focus-within {
+  color: var(--modern-accent-ink);
+  border-color: var(--modern-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--modern-focus) 18%, transparent);
+}
+.query input { min-width: 0; padding: 0; font: inherit; color: var(--modern-ink); background: none; border: none; text-overflow: ellipsis; }
+.query input:focus, .query input:focus-visible { outline: none; box-shadow: none; }
+.query input::placeholder { color: var(--modern-muted); }
+.query input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.query button { width: 22px; height: 22px; border-radius: 5px; color: var(--modern-secondary); justify-content: center; }
+.query button:hover { background: var(--modern-line); }
+@media (forced-colors: active) { .query:focus-within { outline: 2px solid Highlight; } }
 .tree { display: grid; align-content: start; gap: 1px; overflow-y: auto; scrollbar-width: thin; max-height: clamp(220px, 40vh, 540px); scrollbar-color: var(--modern-line-strong) transparent; }
 .tree button { text-align: left; width: 100%; display: flex; min-width: 0; padding: 7px 8px; color: var(--modern-ink); border-radius: 7px; font-size: 13px; }
 .tree button:hover { background: var(--modern-panel-2); }
@@ -77,18 +92,18 @@
 .tree small { color: var(--modern-secondary); font-size: 11px; max-width: 41%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .tree small[data-flagged=true] { color: var(--modern-accent-ink); }
 .layerSettings { display: grid; gap: 8px; border-top: 1px solid var(--modern-line); padding-top: 12px; font-size: 12px; }
-.layerSettings select { width: 100%; }
 .changes, .tree p { font-size: 12px; color: var(--modern-secondary); }
 .changes summary { color: var(--modern-accent-ink); cursor: pointer; }
 .layers .clear { justify-content: center; }
 @media (min-width: 811px) {
-  .layers:has(.layerSettings) .tree { max-height: clamp(160px, 100dvh - 570px, 490px); }
+  .layers:has(.layerSettings) .tree { max-height: clamp(140px, 100dvh - 630px, 490px); }
   .inspector { min-height: 76px; }
 }
 @media (min-width: 811px) and (max-height: 840px) {
   .art, .layers { gap: 8px; }
   .canvas > svg { height: clamp(250px, 100dvh - 408px, 430px); }
   .layerSettings { padding-top: 8px; gap: 6px; }
+  .layers:has(.layerSettings) .tree { max-height: clamp(122px, 100dvh - 570px, 290px); }
   .tree button { padding-block: 5px; }
 }
 @media (max-width: 600px) {
@@ -101,5 +116,6 @@
   .dragHint { display: none; }
   .touchHint { display: inline; }
   .art button, .layers button { min-height: 36px; }
-  .search select, .move input, .layerSettings select, .search input { font-size: 16px; }
+  .query { min-height: 40px; }
+  .move input, .search input { font-size: 16px; }
 }

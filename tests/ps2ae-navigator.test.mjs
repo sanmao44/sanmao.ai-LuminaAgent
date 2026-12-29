@@ -41,7 +41,7 @@ test('focus selected fits a small layer without cropping and does not drift on r
 
 // Run the actual downloadable palette against a small ScriptUI/AE host. As in AE
 // 24.6, the same native wheel step calls both onChanging and onChange.
-function palette() {
+function palette(setup) {
   const controls = [];
   class Control {
     constructor(type, data) {
@@ -81,7 +81,9 @@ function palette() {
     layer(i) { return this.layers[i - 1]; }
   }
   const project = { activeItem: new CompItem() };
-  const win = program.runInNewContext({ Window: Control, Panel: class {}, TextLayer: class {}, CompItem, app: { project } });
+  if (setup) setup(project.activeItem);
+  const win = program.runInNewContext({ Window: Control, Panel: class {}, TextLayer: class {}, CompItem,
+    TrackMatteType: { ALPHA: 1 }, app: { project } });
   const button = label => controls.find(c => c.type === 'button' && c.text.startsWith(label));
   const canvas = controls.find(c => c.type === 'slider');
   const list = controls.find(c => c.type === 'listbox');
@@ -90,8 +92,43 @@ function palette() {
     send('mousemove', x, y); canvas.value -= steps; canvas.onChanging(); canvas.onChange();
   }
   function click(x, y) { send('mousedown', x, y); send('mouseup', x, y); }
-  return { button, canvas, list, send, click, wheel, win };
+  const mode = controls.find(c => c.type === 'dropdownlist' && c.items.some(i => i.text === '独立遮罩'));
+  return { button, canvas, list, send, click, wheel, win, mode, comp: project.activeItem };
 }
+
+test('the matte filter jumps straight to either member without changing visibility or selecting a stale pair', () => {
+  const { button, list, mode, comp } = palette(root => {
+    const file = { name:'Lab.psd', fsName:'C:/Lab.psd', exists:true };
+    root.layers = ['蒙版 · Alpha', '原图', '外观'].map((role, i) => ({
+      ...root.layers[0], name:role+' [PS2AE 52]', id:i+10, enabled:i===1, source:{ file },
+    }));
+    root.numLayers = root.layers.length;
+    root.openInViewer = () => {};
+    Object.defineProperty(root, 'selectedLayers', {get: () => root.layers.filter(layer => layer.selected)});
+    Object.assign(root.layers[1], {hasTrackMatte:true, trackMatteLayer:root.layers[0], trackMatteType:1});
+  });
+  const [mask, art, view] = comp.layers;
+  mode.selection=7;
+  mode.onChange();
+  assert.equal(list.items.length,1);
+  assert.match(list.selection.text,/遮罩/);
+  button('选中蒙版').onClick();
+  assert.equal(comp.selectedLayers[0],mask);
+  button('选中原图').onClick();
+  assert.deepEqual(comp.selectedLayers,[art]);
+  assert.deepEqual(comp.layers.map(layer => layer.enabled),[false,true,false]);
+  button('选中蒙版').onClick();
+  art.enabled=false; view.enabled=true;
+  button('选中原图').onClick();
+  assert.deepEqual(comp.selectedLayers,[mask]);
+  button('刷新').onClick();
+  assert.equal(button('选中原图').enabled,false);
+  assert.match(list.selection.text,/原外观/);
+  mode.selection=0;
+  mode.onChange();
+  assert.ok(button('定位图层'));
+  assert.equal(button('同合成多选').enabled,false);
+});
 
 test('native wheel is counted once; pan does not pick, and a subsequent click selects the moved layer', () => {
   const { button, list, send, click, wheel } = palette();

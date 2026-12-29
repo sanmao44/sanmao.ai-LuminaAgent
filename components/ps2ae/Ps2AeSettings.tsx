@@ -16,6 +16,7 @@ const flags: [Exclude<keyof Ps2AeSettings, 'mode'>, string][] = [
   ['keepClips', '保留剪贴关系'],
   ['dualText', '为特效文字保留隐藏字稿'],
   ['keepNames', '保留图层原名'],
+  ['splitMasks', '把可拆的像素蒙版转为独立遮罩'],
 ];
 
 export default function Ps2AeSettingsPanel({ value, onChange, disabled, compact }: {
@@ -46,11 +47,12 @@ export default function Ps2AeSettingsPanel({ value, onChange, disabled, compact 
             <input type="checkbox" checked={value[key]} onChange={e => onChange({ ...value, [key]: e.target.checked })} />
             {label}
           </label>)}
-          <div className={styles.hint}>隐藏画板始终保留。特效文字的字稿默认隐藏，到 AE 再转换。投影、蒙版和混合效果请核对首帧。</div>
+          <div className={styles.hint}>像素蒙版默认随画面保留。要让照片在相框里移动，可将蒙版拆出。成品会包含被遮住的原图。</div>
           {customized && <button type="button" onClick={() => onChange(preset)}>恢复本模式默认值</button>}
         </div>
       </details>
-      {!value.keepHidden && <div className={styles.warning}>副本将清理普通隐藏层，原稿保持不变。</div>}
+      {value.splitMasks && <div className={styles.warning}>将拆出所有符合条件的蒙版，副本包含被遮住的原图。</div>}
+      {!value.keepHidden && <div className={styles.warning}>副本清理普通隐藏层，保留隐藏画板。</div>}
     </fieldset>
   );
 }

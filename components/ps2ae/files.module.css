@@ -15,6 +15,21 @@
   overflow-wrap: anywhere;
 }
 .dialog::backdrop { background: rgb(8 10 18 / .53); }
+.workspace {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: var(--modern-bg);
+  color: var(--modern-ink);
+}
+.workspace > p { padding: 24px; text-align: center; }
 .dialog h2 { margin: 0; font-size: 18px; font-weight: 650; }
 .dialog ul { margin: 4px 0 12px; padding: 0; max-height: 33dvh; overflow: auto; scrollbar-color: var(--modern-line-strong) transparent; }
 .dialog li { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 6px 12px; background: var(--modern-panel-2); }
@@ -31,6 +46,7 @@
 .dialog button { background: transparent; color: var(--modern-secondary); padding: 0 12px; border: 0; }
 .dialog li button { padding: 0 4px; }
 .dialog a:not(.primary) { color: var(--modern-accent-ink); margin-right: auto; text-underline-offset: 3px; text-decoration: none; }
+.dialog .row a:not(.primary) { margin-right: 0; }
 .dialog a:not(.primary):hover { text-decoration: underline; }
 .dialog button:not(.primary):hover { background: var(--modern-panel-2); color: var(--modern-ink); }
 .dialog .primary { padding: 0 14px; background: var(--modern-accent); color: var(--modern-panel); font-weight: 600; text-decoration: none; }

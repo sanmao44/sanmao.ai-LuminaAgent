@@ -230,7 +230,7 @@ function dispatch(signal: AbortSignal, photoshopPath: string | null | undefined,
       const record = /(?:^|\n)RESULT:([A-Za-z0-9+/= \t]*)\r?\n/.exec(output);
       if (!record && !ended && !/(?:^|\n)ERROR\r?\n/.test(output)) return;
       if (!record) return finish(plan?.inspect
-        ? [{ status: 'failed', detail: '预检未收到 Photoshop 回执。请确认 Photoshop 启动完毕、没有待处理的弹窗后再试。' }]
+        ? [{ status: 'failed', detail: '读取图层时未收到 Photoshop 回执。请确认 Photoshop 启动完毕、没有待处理的弹窗后再试。' }]
         : 'failed');
       reading = true;
       const encodedResult = record[1].replace(/\s/gu, '');
@@ -238,7 +238,7 @@ function dispatch(signal: AbortSignal, photoshopPath: string | null | undefined,
       const report = Buffer.from(encodedResult, 'base64').toString('utf8');
       if (report === 'INSPECTED' && plan?.inspect) {
         void readPs2AeInspection(path.dirname(script), plan.move).then(finish, () =>
-          finish([{ status: 'failed', detail: '未能读取预检画面或图层列表，请重试或直接整理。' }]));
+          finish([{ status: 'failed', detail: '未能读取原稿画面或图层，请重试或直接另存分层 PSD。' }]));
         return;
       }
       void verifyPs2AeOutputs(report).then(rows => finish(rows.length ? rows : 'cancelled'), () => finish('failed'));

@@ -1,0 +1,77 @@
+// A prepared PSD shows only the original appearance until both sources and
+// the host's selectable Alpha track matte API have been verified.
+var PSAEAlpha = (function (layout) {
+    function fileOf(layer) {
+        var file=layer.source && layer.source.file;
+        return file && file.exists && /\.psd$/i.test(file.name) ? file.fsName : null;
+    }
+    function belongs(layer,file,limit,depth) {
+        if (++limit.seen>3000 || depth>64) return false;
+        var src=layer.source;
+        if (!(src instanceof CompItem)) return fileOf(layer)===file;
+        if (!src.numLayers) return false;
+        for (var i=1;i<=src.numLayers;i++)
+            if (!belongs(src.layer(i),file,limit,depth+1)) return false;
+        return true;
+    }
+    function read(comp,expected) {
+        try {
+            if (!(comp instanceof CompItem) || comp.numLayers!==3) return null;
+            var m=comp.layer(1),a=comp.layer(2),v=comp.layer(3);
+            if (!layout.match(m.name,a.name,v.name)) return null;
+            var file=fileOf(m);
+            if (!file || (expected && file!==expected.fsName) || fileOf(v)!==file ||
+                !belongs(a,file,{seen:0},0)) return null;
+            return {comp:comp,mask:m,art:a,view:v};
+        } catch (unreadable) { return null; }
+    }
+    function find(comp,layer) {
+        return layer && layer.containingComp===comp ? read(layer.source) || read(comp) : null;
+    }
+    function linked(p) {
+        return !!p.art.hasTrackMatte && p.art.trackMatteLayer===p.mask &&
+            p.art.trackMatteType===TrackMatteType.ALPHA;
+    }
+    function available(p) {
+        if (!p || p.mask.enabled || p.art.enabled===p.view.enabled ||
+            p.mask.hasTrackMatte || p.art.isTrackMatte || p.view.hasTrackMatte || p.view.isTrackMatte)
+            return false;
+        var existing=linked(p);
+        if (!existing && (p.mask.isTrackMatte || p.art.hasTrackMatte || p.art.enabled)) return false;
+        for (var i=1;i<=3;i++) {
+            var layer=p.comp.layer(i);
+            if (layer.locked || layer.solo || layer.guideLayer || layer.adjustmentLayer ||
+                layer.parent || layer.threeDLayer || layer.nullLayer || layer.preserveTransparency) return false;
+            if (!existing) {
+                if (layer.timeRemapEnabled || !PSAEBounds.controls(layer)) return false;
+                var group=layer.property('ADBE Transform Group'), opacity=group.property('ADBE Opacity');
+                if (opacity && (opacity.isTimeVarying || opacity.expressionEnabled || opacity.value!==100)) return false;
+            }
+        }
+        return existing || (typeof p.art.setTrackMatte==='function' && typeof p.art.removeTrackMatte==='function');
+    }
+    function show(p,useMask) {
+        if (!available(p)) throw Error('无法安全切换。请检查锁定、显隐、已有遮罩和 AE 版本。');
+        var prior=linked(p),wasArt=p.art.enabled;
+        if (useMask===wasArt) return;
+        try {
+            if (!prior && useMask) {
+                p.art.setTrackMatte(p.mask,TrackMatteType.ALPHA);
+                if (!linked(p)) throw Error('Alpha 遮罩未连接。');
+            }
+            // Switching back never removes a user's matte or animation.
+            p.mask.enabled=false;
+            p.art.enabled=useMask;
+            p.view.enabled=!useMask;
+            if (p.mask.enabled || p.art.enabled!==useMask || p.view.enabled===useMask)
+                throw Error('显隐未生效。');
+        } catch (error) {
+            if (!prior && p.art.hasTrackMatte) try { p.art.removeTrackMatte(); } catch (ignored) {}
+            try { p.art.enabled=wasArt; } catch (noArt) {}
+            try { p.view.enabled=!wasArt; } catch (noView) {}
+            try { p.mask.enabled=false; } catch (noMask) {}
+            throw error;
+        }
+    }
+    return {read:read,find:find,linked:linked,available:available,show:show};
+}(PSAEMatteLayout));

@@ -44,8 +44,16 @@
     }
     // PSD text can arrive in AE as footage. These are search and color
     // hints only. Never treat a matching layer as an editable TextLayer.
+    // AE 24's ExtendScript regexp engine can match unrelated numbered
+    // artwork when CJK alternatives and English boundaries share a regexp.
+    var typeHints=['文字','字稿','标题','文案','字幕','小字','正文','标语'];
+    var typeWords=' text title subtitle headline caption label tagline ';
     function textName(name) {
-        return /文字|字稿|标题|文案|字幕|小字|正文|标语|(?:^|[^a-z])(?:text|title|subtitle|headline|caption|label|tagline)(?:[^a-z]|$)/i.test(name);
+        var i;
+        for (i=0;i<typeHints.length;i++) if (name.indexOf(typeHints[i])>=0) return true;
+        var words=name.toLowerCase().split(/[^a-z]+/);
+        for (i=0;i<words.length;i++) if (words[i] && typeWords.indexOf(' '+words[i]+' ')>=0) return true;
+        return false;
     }
     function index(root, atTime) {
         var items = [], blocks = {}, limit = 20000, skipped = 0;
@@ -68,6 +76,9 @@
         }
         function walk(comp, parent, outer, clip, time, depth) {
             if (depth>100 || items.length>=limit) { skipped++; return; }
+            // undefined means unsupported geometry. A measured null is offscreen.
+            var pair=motion && motion.alpha && motion.alpha.read(comp), matteBox, matteRow;
+            var activeAlpha=pair && pair.art.enabled && motion.alpha.linked(pair);
             var cache = {}, solo = false, i, count = comp.numLayers;
             for (i=1; i<=count; i++) if (comp.layer(i).solo) { solo=true; break; }
             for (i=1; i<=count; i++) {
@@ -83,7 +94,9 @@
                     var item={layer:layer, id:layer.id, owner:comp.id, parent:parent, name:name, order:items.length,
                         path:parent ? (parent.path ? parent.path+' / ' : '')+parent.name : '', code:tag ? tag[0] : '',
                         group:group, text:!!text, nativeType:nativeType, hidden:!!hidden, locked:layer.locked, box:null,
-                        clipped:!!layer.preserveTransparency, guide:!!layer.guideLayer, mask:false};
+                        clipped:!!layer.preserveTransparency, guide:!!layer.guideLayer, mask:false, alpha:!!pair && layer===pair.mask};
+                    if (item.alpha) { item.alphaActive=!!activeAlpha; matteRow=item; }
+                    if (matteRow && activeAlpha && layer===pair.art) matteRow.art=item;
                     items.push(item);
                     if (group && item.code) {
                         var blockKey=key(parent,item.code);
@@ -104,14 +117,20 @@
                             if (mask) {
                                 rect={left:mask[0],top:mask[1],width:mask[2]-mask[0],height:mask[3]-mask[1]};
                             }
-                            item.box=bounds(m,rect,clip);
+                            // An unmasked source can span the full design. In
+                            // Alpha mode pick only where the moving matte overlaps.
+                            var crop=activeAlpha && layer===pair.art && matteBox!==undefined;
+                            if (!crop || matteBox) item.box=bounds(m,rect,crop ? matteBox : clip);
+                            if (item.alpha && !item.uncertain) matteBox=item.box;
+                            if (crop && !item.box && parent && !pair.view.enabled && !pair.mask.enabled)
+                                parent.box=null;
                         }
                     } catch (unsupported) { /* Non-2D layers remain searchable. */ }
                     if (group) {
                         var localTime=layer.timeRemapEnabled ? layer.property('ADBE Time Remapping').valueAtTime(time,false) :
                             (time-layer.startTime)*100/layer.stretch;
                         // A collapsed comp does not clip its contents at its own edges.
-                        walk(source,item,m,layer.collapseTransformation ? clip : item.box,localTime,depth+1);
+                        walk(source,item,m,layer.collapseTransformation && !(activeAlpha && layer===pair.art) ? clip : item.box,localTime,depth+1);
                     }
                 } catch (unsupportedLayer) { skipped++; }
             }
@@ -145,9 +164,9 @@
                 while (ancestor && ancestor.order!==scope.order) ancestor=ancestor.parent;
                 if (!ancestor && (!r.block || r.block.order!==scope.order)) continue;
             }
-            if ((!hidden && r.hidden) || (mode===1 && !r.group) || (mode===2 && (r.group || !r.text)) ||
+            if ((!hidden && r.hidden && !(mode===7 && r.alpha && (!r.parent || !r.parent.hidden))) || (mode===1 && !r.group) || (mode===2 && (r.group || !r.text)) ||
                 (mode===3 && (r.group || r.text)) || (mode===4 && !r.mask) || (mode===5 && !r.clipped) ||
-                (mode===6 && !r.nativeType)) continue;
+                (mode===6 && !r.nativeType) || (mode===7 && !r.alpha)) continue;
             var matches=true;
             for (var j=0;j<words.length;j++) if (words[j] && r.search.indexOf(words[j])<0) { matches=false; break; }
             if (!matches) continue;
@@ -352,10 +371,11 @@
         var off=tools.add('checkbox',undefined,'含隐藏'); off.alignment=['right','center'];
         var scopes=win.add('dropdownlist',undefined,['全部板块']); scopes.selection=0;
         scopes.preferredSize.width=300; scopes.helpTip='只看此板块及其关联文字。勾选含隐藏可查看关闭的版本。';
-        var find=line(), mode=find.add('dropdownlist',undefined,['全部','板块','文字','图形','路径','剪贴','AE 文字']);
-        mode.helpTip='文字包含文字组和文字素材。AE 文字仅列原生文字层，含关闭的副本。';
-        mode.selection=0; mode.alignment=['left','center']; mode.preferredSize.width=74;
-        var query=find.add('edittext',undefined,''); query.preferredSize.width=160;
+        var find=line(), mode=find.add('dropdownlist',undefined,['全部','板块','文字','图形','路径','剪贴','AE 文字','独立遮罩']);
+        mode.helpTip='独立遮罩可直接选中蒙版或原图。AE 文字仅列原生文字层，含关闭的副本。';
+        mode.selection=0; mode.alignment=['left','center']; mode.preferredSize.width=106;
+        var query=find.add('edittext',undefined,''); query.preferredSize.width=128;
+        function matteFilter() { return mode.selection && mode.selection.index===7; }
         query.helpTip='输入图层名、#编号、所在合成名或多个关键词，用空格分开。回车跳转。';
         var clear=button(find,'清空','清空搜索词、类型和位置'); clear.alignment=['right','center'];clear.preferredSize.width=56;
         var status=win.add('statictext',undefined,'点击上方画面，或输入名称 / 板块编号',{truncate:'end'});
@@ -369,7 +389,7 @@
         var path=win.add('statictext',undefined,' ',{truncate:'middle'});path.preferredSize.width=300;
         var edits=motion ? line() : null, toggleReference=null, loadReference=null;
         if (edits) {
-            var toolsButton=button(edits,'动效工具…','对时间线所选图层设置锚点、建总控、转文字或生成形状描边。');
+            var toolsButton=button(edits,'动效工具…','对时间线所选图层切换遮罩、设置锚点、建总控、转文字或生成描边。');
             toggleReference=button(edits,'显示线框','在静态设计参考和线框之间切换。参考图不随时间线刷新。');
             loadReference=button(edits,'载入参考图…','选择与当前总合成同宽高比的 PNG。只用作定位，不添加到工程。');
             toggleReference.enabled=false;
@@ -462,11 +482,26 @@
             finally { painting=false; }
         }
         function setFocus(next) { focus=next; syncZoom(); redraw(); }
+        var batchTip=batch.helpTip;
         function details() {
             if (changing) return;
             var row=current();
             jump.enabled=!!(row && !row.locked); block.enabled=!!(row && row.block && !row.block.locked);
             zoom.enabled=!!(row && row.box); syncZoom();
+            // Each prepared precomp contains just one matte. In this filter
+            // the otherwise disabled batch action can select its paired art.
+            var masks=matteFilter();
+            jump.text=masks ? '选中蒙版' : '定位图层';
+            block.text=masks ? '选预合成' : '选板块';
+            batch.helpTip=masks ? '定位正在使用遮罩的原图，不改显隐或关键帧。' : batchTip;
+            if (masks) {
+                batch.text='选中原图';
+                batch.enabled=!!(row && row.art && !row.art.locked);
+            } else updateBatch(row);
+            path.text=row ? ((row.path ? row.path+' / ' : '')+row.name) : ' ';
+            path.helpTip=path.text; redraw();
+        }
+        function updateBatch(row) {
             var count=0, seen={};
             if (row) for (var i=0;i<matches.length;i++) {
                 var r=matches[i];
@@ -474,8 +509,6 @@
             }
             batch.enabled=count>1 && matches.length<=showMax;
             batch.text=count>1 ? '同合成选 '+count+' 项' : '同合成多选';
-            path.text=row ? ((row.path ? row.path+' / ' : '')+row.name) : ' ';
-            path.helpTip=path.text; redraw();
         }
         function render(preferred) {
             if (changing) return;
@@ -492,7 +525,15 @@
                 list.removeAll();
                 for (var i=0;i<matches.length && i<showMax;i++) {
                     var r=matches[i];
-                    list.add('item',(r.hidden?'[关] ':'')+(r.locked?'[锁] ':'')+(r.group?'▸ ':r.nativeType?'T   ':r.text?'[字] ':r.clipped?'↳ ':r.mask?'◇ ':'    ')+r.name+
+                    var statusTag=r.alpha ? (r.alphaActive ? '[遮罩] ' : '[原外观] ') : (r.hidden ? '[关] ' : '');
+                    var caption=r.alpha && r.parent ? r.parent.name : r.name;
+                    var icon='    ';
+                    if (r.group) icon='▸ ';
+                    else if (r.nativeType) icon='T   ';
+                    else if (r.text) icon='[字] ';
+                    else if (r.clipped) icon='↳ ';
+                    else if (r.mask) icon='◇ ';
+                    list.add('item',statusTag+(r.locked?'[锁] ':'')+icon+caption+
                         (related && r.path ? '  ·  '+r.path : ''));
                 }
                 if (matches.length) { list.selection=picked; if (picked) list.revealItem(list.selection); }
@@ -501,6 +542,8 @@
             var hint=' · 滚轮缩放，拖动平移，双击列表定位';
             if (matches.length>showMax) hint=' · 仅列前 '+showMax+'，请缩小范围';
             else if (!matches.length) hint=hit ? ' · 请清除定位或调整筛选' : ' · 调整筛选或勾选「含隐藏」';
+            else if (matteFilter()) hint=current() && current().alphaActive ? ' · 选中蒙版后按 P 调位置，保持蒙版层关闭' :
+                ' · 先选中蒙版，再点「动效工具」启用遮罩';
             else if (hit) hint=' · 重复点按轮选，双击列表定位';
             else if (related) hint=' · 所选层的匹配位置，清空可退出';
             message((hit ? '此处  ' : '')+matches.length+' 项'+hint+(skipped?' · 已跳过 '+skipped+' 处':''));
@@ -537,8 +580,17 @@
                 var r=current();
                 if (!r) return;
                 if (action==='block') r=r.block;
+                if (action==='art') {
+                    var pair=motion.alpha.read(r.layer.containingComp);
+                    if (!r.art || !pair || pair.mask!==r.layer || pair.art!==r.art.layer ||
+                        !pair.art.enabled || !motion.alpha.linked(pair)) throw Error('遮罩状态已变化，请刷新后再选。');
+                    r=r.art;
+                }
                 var count=select(r,action==='batch' ? matches : [r]);
-                message('已选 '+count+' 项  ·  '+r.layer.containingComp.name+(r.hidden?'  ·  原开关未改':''));
+                if (action==='art') message('已选中原图 · 按 P 移动画面');
+                else if (action==='one' && r.alpha) message(r.alphaActive ? '已选中蒙版 · 按 P 调位置，保持蒙版层关闭' :
+                    '已选中蒙版 · 点「动效工具」连接或启用遮罩');
+                else message('已选 '+count+' 项  ·  '+r.layer.containingComp.name+(r.hidden?'  ·  原开关未改':''));
             });
         }
         function clickAt(x,y) {
@@ -647,7 +699,7 @@
         query.addEventListener('keydown',function(e) { if (e.keyName==='Enter') choose('one'); });
         list.onChange=details; list.onDoubleClick=jump.onClick=function () { choose('one'); };
         block.onClick=function () { choose('block'); };
-        batch.onClick=function () { choose('batch'); };
+        batch.onClick=function () { choose(matteFilter() ? 'art' : 'batch'); };
         win.onResizing=win.onResize=function () { drag=null; pointer=null; this.layout.resize(); };
         win.onDeactivate=function () { drag=null; pointer=null; };
         win.onClose=function () { epoch++; };
@@ -667,6 +719,7 @@
             }
             message((imported.warnings ? '请复核 '+imported.warnings+' 项 · ' : '') +
                 imported.count + ' 合成 · ' + imported.layers + ' 层' +
+                (imported.mattes ? ' · 遮罩已接 '+imported.connected+'/'+imported.mattes : '') +
                 (imported.requested ? ' · AE 文字 ' + imported.copies +
                     (imported.expected>imported.copies ? '/' + imported.expected : '') : '') +
                 (imported.centered ? ' · 组锚点 ' + imported.centered : '') +

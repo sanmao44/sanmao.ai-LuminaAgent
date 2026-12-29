@@ -113,6 +113,48 @@ var PSAEPlan = (function () {
     }
     // A protected descendant must survive every ancestor decision, including
     // shared masks and clip stacks. Do not mark the source tree itself.
+    // Keep the visible fallback and both resources together, even if a
+    // previously prepared PSD is processed again with hidden cleanup on.
+    function preparedMatte(n) {
+        return typeof PSAEMatteLayout!=='undefined' && PSAEMatteLayout.group(n);
+    }
+    function safeMaskContents(nodes) {
+        for (var i=0;i<nodes.length;i++) {
+            var n=nodes[i];
+            if (n.page || n.board || n.containsPage || n.mask || n.fx || n.filters || n.linked || n.lock ||
+                n.clip || n.kind===2 || n.fill!==255 || (n.mode!=='normal' && n.mode!=='passThrough') ||
+                preparedMatte(n) || (n.children && !safeMaskContents(n.children))) return false;
+        }
+        return true;
+    }
+    function maskCandidate(n) {
+        if (!n.pixelMask || n.maskEnabled!==true || !n.visible || n.lock ||
+            n.board || n.page || n.containsPage || n.clip || n.linked || n.fx || n.filters || n.filterMask ||
+            n.vectorMask || n.fill!==255 || !n.opacity ||
+            !n.bounds || n.bounds[2]<=n.bounds[0] || n.bounds[3]<=n.bounds[1]) return false;
+        if (n.children) return (n.mode==='normal' || n.mode==='passThrough') &&
+            safeMaskContents(n.children);
+        return (n.kind===1 || n.kind===5) && /^(normal|multiply|screen)$/.test(n.mode);
+    }
+    // Decide on the original tree, before hidden layers are discarded. A
+    // clipped ancestor must stay with its base even when a child looks simple.
+    function maskTargets(nodes) {
+        var eligible = {};
+        function visit(items) {
+            for (var i = 0; i < items.length; i++) {
+                var n = items[i];
+                if (!n.visible || n.clip || (i > 0 && items[i-1].clip) || preparedMatte(n)) continue;
+                if (maskCandidate(n)) eligible[n.id] = true;
+                if (n.children && !n.lock && !n.mask && !n.fx && !n.filters) visit(n.children);
+            }
+        }
+        visit(nodes);
+        return eligible;
+    }
+    function canSplitMask(n, plan, rule) {
+        return (rule === 'matte' || (!rule && plan.settings.splitMasks)) &&
+            !plan.protectedChild[n.id] && plan.maskTargets[n.id];
+    }
     function constraints(plan, nodes) {
         var needed = false, hard = false, settings = plan.settings;
         for (var i = 0; i < nodes.length; i++) {
@@ -120,7 +162,8 @@ var PSAEPlan = (function () {
             if (inside && inside.needed) plan.ancestor[n.id] = true;
             if (inside && inside.hard) plan.protectedChild[n.id] = true;
             if (isText(n) && settings.keepText) needed = true;
-            if (plan.protectedChild[n.id] || plan.rules[n.id] || (!n.visible && settings.keepHidden) ||
+            if (canSplitMask(n, plan, plan.rules[n.id])) needed = true;
+            if (plan.protectedChild[n.id] || plan.rules[n.id] || preparedMatte(n) || (!n.visible && settings.keepHidden) ||
                 n.page || n.containsPage) hard = true;
             if (plan.ancestor[n.id] || (n.clip && settings.keepClips) || (isText(n) && settings.dualText)) needed = true;
         }
@@ -129,7 +172,7 @@ var PSAEPlan = (function () {
     function untouched(plan, stack) {
         for (var i = 0; i < stack.length; i++) {
             var n = stack[i];
-            if (plan.rules[n.id] === 'protect' || (!n.visible && (plan.settings.keepHidden || plan.protectedChild[n.id] || plan.rules[n.id])) ||
+            if (preparedMatte(n) || plan.rules[n.id] === 'protect' || (!n.visible && (plan.settings.keepHidden || plan.protectedChild[n.id] || plan.rules[n.id])) ||
                 (stack.length > 1 && (plan.ancestor[n.id] || plan.rules[n.id]))) return true;
         }
         return false;
@@ -236,6 +279,11 @@ var PSAEPlan = (function () {
                 for (var k = start; k < ends[i]; k++) if (!parts[k].text) { result.graphics++; break; }
                 start = ends[i];
             }
+        } else if (plan.settings.mode === 'fidelity' && n.pixelMask) {
+            // Overlap must see the group's soft mask only once. Even if the
+            // error is small on this backdrop it can become visible in motion.
+            if (!ends || ends.length === 1) return null;
+            if (ends.length < parts.length) result.maskEnds = ends;
         } else if (ends && ends.length > 1 && ends.length < parts.length) result.clusters = ends;
         return result;
     }
@@ -296,6 +344,51 @@ var PSAEPlan = (function () {
         for (var i = 0; i < units.length; i++) if (!allText(units[i][units[i].length - 1])) return false;
         return units.length > 0;
     }
+    // A row of dial ticks or dots usually moves as one ornament. Only
+    // coalesce explicit, consecutive decoration names with matching geometry.
+    // A data series, clipped bar, masked part or manual rule always breaks a run.
+    function decoration(op, rect, plan) {
+        var n=op.base, b=n.bounds;
+        if (op.stack.length!==1 || op.text || n.children || n.clip || n.mask || n.filters || n.fx || n.lock ||
+            n.linked || !n.visible || n.mode!=='normal' || n.fill!==255 || n.opacity!==255 ||
+            plan.rules[n.id] || (op.type!=='keep' && op.type!=='smart' && op.type!=='bake') || !b || n.kind!==1) return null;
+        var stem=copyStem(cleanName(n.name)).replace(/[\s\d_\-]+$/g,'');
+        if (!/(?:刻度线?|刻线|网格线?|点阵|装饰点|背景点|星点|\b(?:ticks?|grid ?lines?|dots?|speckles?))$/i.test(stem)) return null;
+        var w=b[2]-b[0],h=b[3]-b[1],edge=Math.min(rect[2]-rect[0],rect[3]-rect[1]);
+        if (w<=0 || h<=0 || Math.min(w,h)>edge*.015 || w*h>edge*edge*.002) return null;
+        return {name:stem,w:w,h:h};
+    }
+    function compactDecorations(ops,rect,plan) {
+        var out=[];
+        for (var i=0;i<ops.length;) {
+            var first=decoration(ops[i],rect,plan),j=i+1;
+            if (!first) { out.push(ops[i++]); continue; }
+            while (j<ops.length && j-i<128) {
+                var other=decoration(ops[j],rect,plan);
+                if (!other || other.name!==first.name || Math.abs(other.w-first.w)>1 || Math.abs(other.h-first.h)>1) break;
+                j++;
+            }
+            if (j-i<8) { while (i<j) out.push(ops[i++]); continue; }
+            var stack=[];
+            while (i<j) stack.push(ops[i++].base);
+            out.push({base:stack[stack.length-1],stack:stack,type:'smart',text:false,decoration:first.name});
+            plan.steps-=stack.length-1;
+        }
+        return out;
+    }
+    // Plain clipped highlights can remain editable inside the Smart Object.
+    // Blends, masks, fills and effects still need Photoshop's rendered copy.
+    function simpleClip(stack) {
+        var base = stack[stack.length-1];
+        if (stack.length < 2 || base.opacity !== 255 || !base.bounds ||
+            base.bounds[2] <= base.bounds[0] || base.bounds[3] <= base.bounds[1]) return false;
+        for (var i = 0; i < stack.length; i++) {
+            var n = stack[i];
+            if (n.kind !== 1 || n.children || n.lock || n.linked || n.mask || n.filters || n.fx ||
+                n.mode !== 'normal' || !n.visible || n.fill !== 255) return false;
+        }
+        return true;
+    }
     function compile(nodes, rect, inPanel, plan, textGroup) {
         var units = stacks(nodes), result = [];
         for (var i = 0; i < units.length; i++) {
@@ -312,8 +405,14 @@ var PSAEPlan = (function () {
             if (plan.untouched[n.id] || (stack.length > 1 && settings.keepClips)) {
                 op.type = 'retain';
                 for (var s = 0; s < stack.length; s++) plan.intact[stack[s].id] = true;
-            } else if (stack.length > 1) op.type = 'bake';
-            else if (n.children) {
+            } else if (stack.length > 1) {
+                op.type = 'bake';
+                op.directClip = settings.mode === 'fidelity' && simpleClip(stack);
+            } else if (canSplitMask(n, plan, rule)) {
+                op.type = 'matte';
+                op.text = false;
+                op.renderSource = !!n.children && settings.mode === 'fidelity';
+            } else if (n.children) {
                 // A request to unwrap permits only a neutral wrapper to go.
                 // If it changes the artwork, keep it as a panel in every preset.
                 var protect = keepUnit || ungroup || plan.ancestor[n.id] || fine || motion;
@@ -352,7 +451,8 @@ var PSAEPlan = (function () {
             else if (isText(n)) op.type = 'text';
             else if (n.kind === 5 && !n.linked) op.type = 'keep';
             else if (n.kind === 1 && (!n.bounds || n.bounds[2] <= n.bounds[0] || n.bounds[3] <= n.bounds[1])) op.type = 'empty';
-            else if (motion && n.kind === 1) op.type = 'keep';
+            else if (n.kind === 1 && (motion || (settings.mode === 'fidelity' &&
+                     n.mode === 'normal' && n.fill === 255 && n.opacity === 255))) op.type = 'keep';
             else op.type = 'smart';
             // Keep the base and all overlays INSIDE one SO, but composite that
             // SO against the real backdrop. A cover can hide a wrong Normal
@@ -371,7 +471,8 @@ var PSAEPlan = (function () {
             result.push(op);
             plan.steps++;
         }
-        return result;
+        return plan.settings.mode==='fidelity' && !plan.settings.keepNames && !textGroup && result.length>=8 ?
+            compactDecorations(result,rect,plan) : result;
     }
     function cleanName(name) { return name.replace(/[\u200B\uFEFF]/g, '').replace(/^\s+|\s+$/g, ''); }
     // Search labels only: never use copy text for page detection or edit the
@@ -430,7 +531,7 @@ var PSAEPlan = (function () {
                 if (op.children) assign(op.children, panel, context);
                 else for (var j = 0; j < op.out.length; j++) {
                     var out = op.out[j], origin = out.origin || n, b = origin.bounds;
-                    labels[out.id] = {panel:panel, trail:out.trail || context, text:!!out.text || op.text, preview:origin.preview};
+                    labels[out.id] = {panel:panel, decoration:op.decoration && op.decoration+' × '+op.stack.length, trail:out.trail || context, text:!!out.text || op.text, preview:origin.preview};
                     if (panel && !origin.children && !isAdjustment(origin) && b && b[2] > b[0] && b[3] > b[1]) {
                         panel.xs.push((b[0]+b[2])/2); panel.ys.push((b[1]+b[3])/2);
                     }
@@ -500,7 +601,8 @@ var PSAEPlan = (function () {
                 if (label !== name) prepared[n.id] = name = label;
             }
             var code = panel ? panel.code : '';
-            if (hint.head) {
+            if (hint.decoration) prepared[n.id] = code + hint.decoration;
+            else if (hint.head) {
                 prepared[n.id] = code + (panel.title || '区域') + (panel.center ? ' · ' + location(panel.center) : '');
             } else if (panel && (hint.text || isText(n))) {
                 prepared[n.id] = code + (name || '文字') + (panel.title && panel.title !== name ? ' · ' + panel.title : '');
@@ -562,6 +664,8 @@ var PSAEPlan = (function () {
                 if (op.type === 'retain') {
                     for (var j = 0; j < op.stack.length; j++) expected[op.stack[j].id] = op.stack[j];
                 }
+                if (rule === 'matte' && op.type !== 'matte')
+                    notes.push('「' + op.base.name + '」保留外观，未拆出独立遮罩。请检查子层设置和隐藏备选。');
                 if ((rule === 'composite' && op.type !== 'bake') || (rule === 'ungroup' && op.type !== 'unwrap'))
                     notes.push('「' + op.base.name + '」涉及保护项、剪贴或混合效果，已保留分组。');
                 if (op.children) collect(op.children);
@@ -585,6 +689,7 @@ var PSAEPlan = (function () {
             settings: request && request.settings || {}, rules:{}, ancestor:{}, protectedChild:{}, untouched:{}, intact:{}};
         var rules = request && request.rules || [];
         for (var r = 0; r < rules.length; r++) plan.rules[rules[r].id] = rules[r].action;
+        plan.maskTargets = plan.settings.splitMasks || rules.length ? maskTargets(scope.children) : {};
         constraints(plan, scope.children);
         var visible = cleanup(scope.children, plan, []);
         for (var i = 0; i < plan.deletes.length; i++) {
@@ -597,5 +702,5 @@ var PSAEPlan = (function () {
         return plan;
     }
     return {scopes: scopes, partition: partition, stacks: stacks, build: build, hints: hints, names: names, generic: generic,
-        allText: allText, shortText: shortText, retained: retained, verifyRetained: verifyRetained};
+        maskTargets: maskTargets, allText: allText, shortText: shortText, retained: retained, verifyRetained: verifyRetained};
 }());

@@ -1,0 +1,153 @@
+// Photoshop Action Manager. Only called on temporary document copies.
+var PSAEMaskExport = (function () {
+    var s=stringIDToTypeID, no=DialogModes.NO;
+    function c(id) { return charIDToTypeID(id); }
+    function channel() {
+        var r=new ActionReference();
+        r.putEnumerated(c('Chnl'),c('Chnl'),c('Msk '));
+        return r;
+    }
+    function inspect(id) {
+        var r=new ActionReference(); r.putIdentifier(s('layer'),id);
+        return executeActionGet(r);
+    }
+    function setFlag(id,key,value) {
+        var d=new ActionDescriptor(),r=new ActionReference(),p=new ActionDescriptor();
+        r.putIdentifier(s('layer'),id); d.putReference(s('null'),r);
+        p.putBoolean(s(key),value); d.putObject(s('to'),s('layer'),p);
+        executeAction(s('set'),d,no);
+        if (inspect(id).getBoolean(s(key))!==value) throw Error('无法切换蒙版状态。');
+    }
+    function trial(move,select) {
+        var doc=app.activeDocument, source=select(move.id), d=inspect(move.id);
+        if (!d.getBoolean(s('hasUserMask')) || !d.getBoolean(s('userMaskEnabled')))
+            throw Error('请选择带有已启用像素蒙版的图层。');
+        if (move.mask==='disable') { setFlag(move.id,'userMaskEnabled',false); return; }
+        if (source.allLocked || source.positionLocked) throw Error('图层已锁定，请先检查锁定状态。');
+        if (d.getBoolean(s('userMaskLinked'))) setFlag(move.id,'userMaskLinked',false);
+        doc.selection.deselect();
+        doc.activeChannels=doc.componentChannels;
+        if (move.mask==='move') {
+            var active=new ActionDescriptor();
+            active.putReference(c('null'),channel()); active.putBoolean(c('MkVs'),false);
+            executeAction(c('slct'),active,no);
+        } else if (move.mask!=='content') throw Error('请选择试移对象。');
+        // Target the selected layer while its mask channel is active. The
+        // channel itself does not accept the Move command in Photoshop 23.
+        var r=new ActionReference(), action=new ActionDescriptor(),delta=new ActionDescriptor();
+        r.putEnumerated(c('Lyr '),c('Ordn'),c('Trgt'));
+        action.putReference(c('null'),r);
+        delta.putUnitDouble(c('Hrzn'),c('#Pxl'),move.x);
+        delta.putUnitDouble(c('Vrtc'),c('#Pxl'),move.y);
+        action.putObject(c('T   '),c('Ofst'),delta);
+        executeAction(c('move'),action,no);
+        doc.activeChannels=doc.componentChannels;
+    }
+    function remove(apply) {
+        var d=new ActionDescriptor();
+        d.putReference(c('null'),channel()); d.putBoolean(c('Aply'),apply);
+        executeAction(c('Dlt '),d,no);
+    }
+    function positive(box) { return box && box[2]>box[0] && box[3]>box[1]; }
+    function bounds(layer) {
+        var b=layer.bounds;
+        return [b[0].as('px'),b[1].as('px'),b[2].as('px'),b[3].as('px')];
+    }
+    // Copy the actual PS user-mask channel onto opaque white. Reading the
+    // masked subject's alpha would bake holes, edge pixels and opacity twice.
+    function coverage(doc,group,n,title,select) {
+        var matte=group.artLayers.add(),id=matte.id;
+        select(id); matte.name=title;
+        doc.activeChannels=doc.componentChannels;
+        var white=new SolidColor(); white.rgb.hexValue='FFFFFF';
+        doc.selection.selectAll();
+        doc.selection.fill(white,ColorBlendMode.NORMAL,100,false);
+        doc.selection.deselect();
+        var d=new ActionDescriptor(), from=channel();
+        d.putClass(c('Nw  '),c('Chnl')); d.putReference(c('At  '),channel());
+        from.putIdentifier(c('Lyr '),n.id); d.putReference(c('Usng'),from);
+        executeAction(c('Mk  '),d,no);
+        var m=inspect(id);
+        if (!m.getBoolean(s('userMaskEnabled')) || m.getInteger(s('userMaskDensity'))!==n.maskDensity ||
+            Math.abs(m.getUnitDoubleValue(s('userMaskFeather'))-n.maskFeather)>.001)
+            throw Error('无法保留蒙版浓度或羽化。');
+        remove(true);
+        if (!positive(bounds(matte))) throw Error('蒙版为空。');
+        return matte;
+    }
+    function prepare(n,select,layerGroup,blend,applyBlend,renderSource) {
+        var doc=app.activeDocument;
+        if (doc.mode!==DocumentMode.RGB || doc.bitsPerChannel===BitsPerChannelType.THIRTYTWO)
+            throw Error('独立遮罩适用于 RGB 8/16 位副本。');
+        if (doc.width.as('px')*doc.height.as('px')>64000000)
+            throw Error('画布超过 6400 万像素，请裁出动画区域后再拆蒙版。');
+        var names=PSAEMatteLayout.names(n.id),group=layerGroupFor(n.id);
+        function layerGroupFor(id) { select(id); return layerGroup(); }
+        group.name=n.name;
+        // Opacity and blending belong to the component, once, in either view.
+        var mode=n.mode==='passThrough' ? 'normal' : n.mode;
+        if (n.mode!== 'normal' || n.opacity!==255) blend(n.id,'normal',255,255);
+        var original=select(n.id), duplicate=original.duplicate();
+        var still=layerGroupFor(duplicate.id).merge();
+        still.name=names[2];
+        // Moving after a nested LayerSet can put the still outside its
+        // new parent in Photoshop 23. Address the container explicitly.
+        still.move(group,ElementPlacement.PLACEATEND);
+        var stillId=still.id;
+        var alpha=coverage(doc,group,n,names[0],select);
+        var matteId=alpha.id;
+        select(matteId).visible=false;
+        var source=select(n.id);
+        remove(false);
+        // In fidelity mode nested type must render in Photoshop's compositor,
+        // including underneath the mask. Keep that stack editable in the PSD.
+        var artId=n.id;
+        if (renderSource) {
+            artId=renderSource(names[1]);
+            source=select(artId);
+        } else source.name=names[1];
+        var artBox=bounds(source);
+        if (!positive(artBox)) throw Error('无法取得未遮挡的图像。');
+        select(artId).visible=false;
+        var result={id:group.id,text:false,matte:{ids:[matteId,artId,stillId],kind:renderSource ? 5 : n.kind,
+            bounds:[bounds(alpha),artBox,bounds(still)],children:renderSource ? null : n.children,names:names}};
+        applyBlend(result,mode,n.opacity,255);
+        var children=group.layers;
+        if (children.length!==3) throw Error('无法独立整理蒙版与原图。');
+        for (var i=0;i<3;i++) {
+            if (children[i].id!==result.matte.ids[i] || children[i].visible!==(i===2))
+                throw Error('蒙版或原图的顺序、显隐有变化。');
+        }
+        return result;
+    }
+    function verifyBounds(n,b) {
+        if (!positive(n.bounds)) throw Error('独立蒙版或原图为空：'+n.name);
+        for (var j=0;j<4;j++) if (Math.abs(n.bounds[j]-b[j])>.01)
+            throw Error('独立蒙版或原图的位置有变化：'+n.name);
+    }
+    // The AM box for a hidden LayerSet is the canvas. Verify the real
+    // source leaves instead, including the text and each nested container.
+    function verifyArt(before,after) {
+        if (!after || before.length!==after.length) throw Error('遮罩组内的图层数量有变化。');
+        for (var i=0;i<before.length;i++) {
+            var a=before[i],b=after[i];
+            if (a.id!==b.id || a.kind!==b.kind || a.name!==b.name || a.visible!==b.visible ||
+                a.mode!==b.mode || a.opacity!==b.opacity || a.fill!==b.fill || a.clip!==b.clip ||
+                !!a.children!==!!b.children || b.mask) throw Error('原图组结构有变化：'+a.name);
+            if (a.children) verifyArt(a.children,b.children);
+            else verifyBounds(b,a.bounds);
+        }
+    }
+    function verify(n,pair) {
+        if (!n.visible || !PSAEMatteLayout.group(n)) throw Error('已拆分蒙版的结构或显隐异常：'+n.name);
+        for (var i=0;i<3;i++) {
+            var child=n.children[i], b=pair.bounds[i];
+            if (child.id!==pair.ids[i] || child.name!==pair.names[i] || child.pixelMask || child.clip ||
+                child.kind!==(i===1 ? pair.kind : 1) || child.opacity!==255 || child.fill!==255 ||
+                child.mode!=='normal') throw Error('独立蒙版或原图属性异常：'+n.name);
+            if (i===1 && pair.children) verifyArt(pair.children,child.children);
+            else verifyBounds(child,b);
+        }
+    }
+    return {prepare:prepare,verify:verify,trial:trial};
+}());

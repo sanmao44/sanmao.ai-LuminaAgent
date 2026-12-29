@@ -7,10 +7,10 @@ import vm from 'node:vm';
 import { createTsRequire } from './ts-require.mjs';
 
 const load = createTsRequire(process.cwd());
-const { PS2AE_PRESETS, parsePs2AePlan } = load('./packages/contracts/ps2ae-motion');
+const { PS2AE_DEFAULT, PS2AE_PRESETS, parsePs2AePlan } = load('./packages/contracts/ps2ae-motion');
 const { parsePs2AeTree } = load('./lib/ps2ae/preview');
 const { layerAtPoint, ruleProblem, comparePs2AeLayers, filterPs2AeLayers, trialOffset, handoffTip,
-  inspectionTags, needsReview } = load('./lib/ps2ae/layer-inspection');
+  fidelitySummary, inspectionTags, needsReview } = load('./lib/ps2ae/layer-inspection');
 const { motion, fidelity, detail } = PS2AE_PRESETS;
 
 test('the Photoshop bridge finishes on a complete split receipt even when the Adobe process keeps stdout open',
@@ -39,7 +39,7 @@ test('the Photoshop bridge finishes on a complete split receipt even when the Ad
     assert.equal(reads,1);
   });
 const host = { app: {} };
-const parts = await Promise.all(['plan', 'proof'].map(name => readFile(new URL('../lib/ps2ae/scripts/' + name + '.jsxinc', import.meta.url), 'utf8')));
+const parts = await Promise.all(['matte-layout', 'plan', 'proof'].map(name => readFile(new URL('../lib/ps2ae/scripts/' + name + '.jsxinc', import.meta.url), 'utf8')));
 const { plan, proof } = vm.runInNewContext(parts.join('\n') + '\n({plan:PSAEPlan,proof:PSAEProof})', host);
 const rect = [0, 0, 1280, 800];
 const layer = (id, extra = {}) => ({ id, kind: 1, visible: true, name: '图层 ' + id, clip: false,
@@ -100,6 +100,121 @@ test('explicitly scoped local preflights reject stale, mixed, unlimited and exec
   assert.equal(parsePs2AePlan(' '.repeat(4100) + '{}', 1), null);
 });
 
+test('fidelity keeps the current appearance until the user explicitly requests a matte', () => {
+  assert.equal(PS2AE_DEFAULT, fidelity);
+  for (const preset of Object.values(PS2AE_PRESETS)) assert.equal(preset.splitMasks, false);
+  const old = { ...fidelity };
+  delete old.splitMasks;
+  assert.deepEqual(parsePs2AePlan(JSON.stringify({settings:old}), 1).settings, fidelity);
+  const mask = {mask:true,pixelMask:true,maskEnabled:true,maskDensity:189,maskFeather:9};
+  const request = [action(2,'matte')];
+  const layers = [group(1,[layer(2,mask),layer(3,mask)],{opacity:195})];
+  const plan = labels(fidelity,request,layers);
+  assert.equal(plan[1], 'panel');
+  assert.equal(plan[2], 'matte');
+  assert.equal(plan[3], 'bake');
+  const panel = group(2,[layer(6,{kind:3}),layer(7)],mask);
+  assert.equal(build(fidelity,request,[panel]).ops[0].renderSource,true);
+  assert.equal(build(motion,request,[panel]).ops[0].renderSource,false);
+  assert.equal(labels(fidelity,request,[panel])[6],'retain');
+  const batch = { ...fidelity,splitMasks:true };
+  assert.equal(labels(batch,[],[layer(2,mask)])[2], 'matte');
+  assert.equal(labels(batch,[action(2,'protect')],[layer(2,mask)])[2], 'retain');
+  for (const extra of [{maskEnabled:false},{visible:false},{kind:3},{kind:2},{vectorMask:true},
+    {fx:true},{linked:true},{lock:true},{fill:0},{opacity:0},{filters:true},{mode:'overlay'},{bounds:[0,0,0,0]}]) {
+    assert.notEqual(labels(batch,[],[layer(2,{...mask,...extra})])[2], 'matte');
+  }
+  assert.notEqual(labels(batch,[],[layer(9,{clip:true}),layer(2,mask)])[2],'matte');
+  assert.notEqual(labels(batch,[],[group(2,[layer(3,{mode:'multiply'})],mask)])[2],'matte');
+  const doc={name:'Test',width:{as:()=>1280},height:{as:()=>800}};
+  assert.throws(()=>proof.check(doc, {rules:request}, [layer(9,{clip:true}),layer(2,mask)]),/遮罩/);
+  assert.throws(()=>proof.check(doc, {rules:[...request,action(6,'protect')]}, [panel]),/冲突/);
+  assert.throws(()=>proof.check(doc, {rules:request}, [layer(2,{...mask,maskEnabled:false})]),/遮罩/);
+  assert.ok(proof.check(doc,{rules:request},[layer(2,mask)]));
+  for (const nested of [
+    [layer(9,{clip:true}),group(4,[layer(2,mask)])],
+    [group(4,[layer(2,mask)],{clip:true}),layer(9)],
+    [group(4,[layer(2,mask)],{mask:true})],
+    [group(4,[layer(2,mask)],{visible:false})],
+  ]) {
+    assert.throws(()=>proof.check(doc,{rules:request},nested),/遮罩/);
+    assert.notEqual(labels(batch,[],nested)[2],'matte');
+  }
+  assert.equal(labels(batch,[],layers)[2],'matte');
+  assert.equal(labels(batch,[],layers)[3],'matte');
+});
+
+test('a second fidelity pass protects the two hidden matte sources without protecting ordinary hidden layers', () => {
+  const trio = group(1, [
+    layer(4,{name:'蒙版 · Alpha [PS2AE 8]',visible:false}),
+    layer(5,{name:'原图 [PS2AE 8]',visible:false}), layer(6,{name:'外观 [PS2AE 8]'}),
+  ]);
+  const p = build(fidelity,[],[group(7,[trio,layer(10,{visible:false})],{mask:true})]);
+  assert.deepEqual([...p.remove],[10]);
+  assert.equal(p.ops[0].children[0].type,'retain');
+  trio.children[1].name='原图 [PS2AE 9]';
+  assert.deepEqual([...build(fidelity,[],[trio]).remove],[4,5]);
+});
+
+test('mask previews accept separate motion only for temporary copies and expose feather, density and linking', () => {
+  const parse = move => parsePs2AePlan(JSON.stringify({settings:fidelity,inspect:true,revision:'d-a',
+    rules:[action(1,'matte')],move:{id:1,x:25,y:0,...move}}),1);
+  for (const m of [{mask:'move'},{mask:'content'},{mask:'disable',x:0}]) assert.equal(parse(m).move.mask,m.mask);
+  for (const m of [{mask:'disable'},{mask:'move',x:0},{mask:'content',stack:true},{mask:'move',hide:true},
+    {mask:'enable'},{mask:1},{mask:'content',hide:true,x:0}]) assert.equal(parse(m),null);
+  const t = '400\t300\t1\td-a\tTest\n1\t0\t0\t1\t6184\tmatte\t5\t5\t105\t105\t0\tnormal\t255\t255\t189\t900\tGlow';
+  const p = parsePs2AeTree(t), layer=p.layers[0];
+  assert.equal(layer.canSplitMask,true);
+  assert.equal(fidelitySummary(p),'预计独立遮罩 1 组');
+  assert.equal(fidelitySummary({...p,total:2}),'');
+  assert.equal(fidelitySummary({...p,total:4,layers:[{action:'bake'},{action:'decoration'},{action:'text'},{action:'matte',hidden:true}]}),
+    '预计合并外观 1 处 · 文字 1 层 · 归并 1 层装饰');
+  assert.match(inspectionTags(layer),/未链接.*浓度 74%.*羽化 9 px/);
+  assert.match(handoffTip(layer,false), /预合成/);
+  assert.equal(ruleProblem(p.layers,[],layer,'matte'), '');
+  assert.equal(filterPs2AeLayers(p.layers,'','matte').length,1);
+  const disabled = parsePs2AeTree(t.replace('6184\tmatte','1064\tbake')).layers[0];
+  assert.match(inspectionTags(disabled),/已停用/);
+  assert.ok(ruleProblem([disabled],[],disabled,'matte'));
+  assert.equal(comparePs2AeLayers(p,parsePs2AeTree(t.replace('189','188'))).changed.get(1),'效果');
+  for (const bad of [t.replace('6184','1064'),t.replace('6184','6188'),t.replace('189','256'),
+    t.replace('900','-1'),t.replace('6184','9999'),t.replace('6184','0')]) assert.throws(()=>parsePs2AeTree(bad));
+});
+
+test('fidelity groups repeating small dial marks but keeps chart bars, manual rules, masks and clipping independent', () => {
+  const ticks=Array.from({length:12},(_,i)=>layer(i+1,{name:'刻度 '+(i+1),bounds:[i*20,2,i*20+4,8]}));
+  const compact=build(fidelity,[],ticks);
+  assert.equal(compact.ops.length,1);
+  assert.equal(compact.ops[0].stack.length,12);
+  assert.equal(labels(fidelity,[],ticks)[1],'decoration');
+  assert.equal(build(fidelity,[action(6,'protect')],ticks).ops.length,12);
+  assert.equal(build(fidelity,[],ticks.map(n=>({...n,name:'柱子 '+n.id}))).ops.length,12);
+  for(const set of [motion,detail,{...fidelity,keepNames:true}]) assert.equal(build(set,[],ticks).ops.length,12);
+  for(const extra of [{mask:true},{fx:true},{opacity:100},{mode:'screen'},{bounds:[0,0,100,110]}])
+    assert.equal(build(fidelity,[],ticks.map(n=>({...n,...extra}))).ops.length,12);
+  const combined = group(20,[layer(21),layer(22)],{mask:true,pixelMask:true,maskEnabled:true});
+  assert.equal(labels(fidelity,[],[combined])[20],'bake');
+  combined.children.push(layer(23,{bounds:[150,100,190,141]}));
+  const split=build(fidelity,[],[combined]).ops[0];
+  assert.equal(split.type,'split');
+  assert.deepEqual(Array.from(split.split.maskEnds),[2,3]);
+});
+
+test('fidelity avoids extra copies of plain pixels and keeps simple clip stacks directly editable', () => {
+  const stack = [layer(3,{clip:true,opacity:173}),layer(4)];
+  assert.equal(build(fidelity,[],stack).ops[0].directClip,true);
+  assert.equal(labels(fidelity,[],[layer(3)])[3],'keep');
+  assert.equal(labels(fidelity,[],[layer(3,{fx:true})])[3],'bake');
+  assert.equal(labels(fidelity,[],[layer(3,{mode:'screen'})])[3],'smart');
+  for (const more of [{lock:true},{mask:true},{filters:true},{fx:true},{fill:128},{kind:4},{mode:'multiply'}]) {
+    for (const side of [0,1]) {
+      const p=build(fidelity,[],stack.map((n,i)=>i===side?{...n,...more}:n));
+      assert.equal(p.ops[0].type,'bake');
+      assert.equal(p.ops[0].directClip,false);
+    }
+  }
+});
+
 test('the three Photoshop presets project the same operations used for the delivered PSD', () => {
   const first = labels(motion), fine = labels(detail), flat = labels(fidelity);
   assert.deepEqual([first[1],first[2],first[3],first[4],first[5],first[6],first[7]],
@@ -150,14 +265,14 @@ test('a revision is scoped to a Photoshop document or stable staged content and 
   const doc = { id: 11, name: '海报.psd', width: { as: () => 1280 }, height: { as: () => 800 } };
   const rev = proof.revision(doc, artwork(), true), changed = { ...doc, id: 12 };
   assert.equal(proof.check(doc, { current: true, revision: rev }, artwork()), rev);
-  assert.throws(() => proof.check(changed, { current:true,revision:rev }, artwork()), /重新预检/);
+  assert.throws(() => proof.check(changed, { current:true,revision:rev }, artwork()), /重新读取图层/);
   assert.equal(proof.revision(doc, artwork(), false), proof.revision(changed, artwork(), false));
   const moved = artwork();
   moved[0].children[0].bounds[0] += 20;
   assert.notEqual(proof.revision(doc, moved, true), rev);
   const check = rules => proof.check(doc, { current:true,revision:rev,rules }, artwork());
-  assert.throws(() => check([action(100,'protect')]), /重新预检/);
-  assert.throws(() => check([action(3,'composite')]), /重新预检/);
+  assert.throws(() => check([action(100,'protect')]), /重新读取图层/);
+  assert.throws(() => check([action(3,'composite')]), /重新读取图层/);
   assert.throws(() => check([action(1,'protect'),action(3,'protect')]), /冲突/);
 });
 
@@ -210,7 +325,7 @@ test('a real clipping base constrains picking and the layer filters expose masks
   assert.equal(layerAtPoint(layers,70,70,2).id,3);
   assert.match(handoffTip(layers[1],false), /扫光/);
   assert.match(handoffTip({ ...layers[2],clipBase:0,action:'keep' },false), /修剪/);
-  assert.match(handoffTip({ ...layers[3],linked:false },false), /黑白遮罩/);
+  assert.match(handoffTip({ ...layers[3],linked:false },false), /并入透明度/);
   const next = parsePs2AeTree(report.replace('multiply\t128','screen\t127'));
   assert.equal(comparePs2AeLayers(p,next).changed.get(2),'效果');
   for (const bad of [

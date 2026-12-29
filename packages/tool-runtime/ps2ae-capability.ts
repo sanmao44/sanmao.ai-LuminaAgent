@@ -72,7 +72,7 @@ export async function runPs2AeTool(input: Input): Promise<ToolReply> {
     execute: async ({ call }) => {
       input.signal.throwIfAborted();
       if (input.kind === 'prepare') {
-        state.reply = { status: 'prepared', message: '[打开 ' + PS2AE.name + '](' + PS2AE.page + ')\n\n拖入 PSD / PSB 或读取 Photoshop 当前文档。单份可先预检，点选部件试移，再另存 **_AE.psd**。批量整理使用同一套分层设置，隐藏画板始终保留。\n\n整理后点「发送到 AE」，或手动选择「合成 - 保持图层大小」。[下载 AE 图层导航脚本](' + PS2AE.api + '?asset=navigator)。' };
+        state.reply = { status: 'prepared', message: '[打开 ' + PS2AE.name + '](' + PS2AE.page + ')\n\n选择 PSD / PSB，点「另存分层 PSD」生成 **_AE.psd**。需要保留某个部件或单独拆出蒙版时，选一份稿件点「指定分层」。批量整理共用设置，隐藏画板始终保留。\n\n整理后点「发送到 AE」，或手动选择「合成 - 保持图层大小」。[下载 AE 图层导航脚本](' + PS2AE.api + '?asset=navigator)。' };
       } else if (input.kind === 'send') {
         state.reply = await input.send();
       } else if (input.kind === 'reveal') {

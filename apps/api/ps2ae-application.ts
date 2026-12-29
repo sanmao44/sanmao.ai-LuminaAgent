@@ -26,11 +26,12 @@ export function createPs2AeApplication(port: Ps2AePort, blocked: (id: string) =>
       if (!(await status(local)).canLaunch) return { status: 'blocked', message: '请在本机定位成品。' };
       return runPs2AeTool({ kind: 'reveal', reveal: () => port.reveal(ticket), blocked, signal, runId: randomUUID(), observer: observer() });
     },
-    async send(local: boolean, signal: AbortSignal, ticket: string, settings: Ps2AeImportSettings): Promise<Ps2AeReply> {
+    async send(local: boolean, signal: AbortSignal, ticket: string, settings: Ps2AeImportSettings,
+      onDispatched?: () => void): Promise<Ps2AeReply> {
       if (!local || !port.desktop || blocked('native:' + PS2AE.launch)) {
         return { status: 'blocked', message: '请从已授权的本机工作区导入。' };
       }
-      return runPs2AeTool({ kind: 'send', send: () => port.send(ticket, settings, signal), blocked, signal,
+      return runPs2AeTool({ kind: 'send', send: () => port.send(ticket, settings, signal, onDispatched), blocked, signal,
         runId: randomUUID(), observer: observer() });
     },
     async download(local: boolean, ticket: string) {

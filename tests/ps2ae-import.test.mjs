@@ -7,7 +7,7 @@ import { createTsRequireSuite } from './ts-require.mjs';
 
 const suite = createTsRequireSuite();
 const load = suite(process.cwd());
-const { PS2AE, PS2AE_IMPORT, parsePs2AeImport } = load('./packages/contracts/ps2ae');
+const { PS2AE, PS2AE_IMPORT, PS2AE_DISPATCHED_HEADER, parsePs2AeImport } = load('./packages/contracts/ps2ae');
 const { PS2AE_PRESETS, PS2AE_PLAN_HEADER } = load('./packages/contracts/ps2ae-motion');
 const { BufferedRuntimeObserver } = load('./packages/contracts/observability');
 const { createPs2AeApplication } = load('./apps/api/ps2ae-application');
@@ -30,6 +30,12 @@ test('import parameters accept only bounded timing and switches, receipts distin
   ]) assert.equal(parsePs2AeImport(JSON.stringify({ ...PS2AE_IMPORT, ...bad })), null);
   assert.equal(parseAeReceipt('ERROR\tflat').reply.status, 'failed');
   assert.equal(parseAeReceipt('OK\t2\t3\t1\t0\t0').frame, false);
+  assert.match(parseAeReceipt('OK\t3\t9\t0\t1\t2\tA2/2').reply.message,/已连接 2\/2/);
+  assert.match(parseAeReceipt('OK\t3\t9\t0\t1\t2\t0\t1\t2\tA1/2').reply.message,/原外观/);
+  for(const count of ['0/0','-1/2','3/2','1/3','1/2x','0/02']) {
+    assert.equal(parseAeReceipt('OK\t3\t9\t0\t1\t2\tA'+count),undefined);
+  }
+  assert.equal(parseAeReceipt('OK\t5\t5\t0\t0\t2\tA2/2'),undefined);
   const extended = parseAeReceipt('OK\t5\t22\t0\t1\t4\t5\t6\t7');
   assert.equal(extended.frame,true);
   assert.match(extended.reply.message,/5 个路径锚点.*6 个隐藏的 AE 文字副本.*1 个候选文字层未转换/);
@@ -131,8 +137,17 @@ async function run(options = {}, overrides = {}) {
   return host;
 }
 
+test('the default handoff opens the composition without rendering a browser preview', async () => {
+  const { events, files } = await run();
+  assert.ok(events.includes('viewer'));
+  assert.ok(!events.some(event => event.startsWith('frame ')));
+  const receipt = parseAeReceipt(files.get('result.txt'));
+  assert.equal(receipt.frame, false);
+  assert.equal(receipt.reply.status, 'imported');
+});
+
 test('the bundled AE script imports cropped layers, protects existing comps and centers only visible art with exact compensation', async () => {
-  const { root, old, component, locked, files, events, button } = await run();
+  const { root, old, component, locked, files, events, button } = await run({}, { capture:true });
   assert.deepEqual(events, ['begin','cropped',source.replaceAll('\\','/'),'viewer','end','frame 0 frame.png']);
   assert.equal(old.frameRate,24);
   assert.equal(old.duration,5);
@@ -155,6 +170,36 @@ test('the bundled AE script imports cropped layers, protects existing comps and 
   assert.match(receipt.reply.message,/2 个合成、5 层.*1 个组合锚点/);
 });
 
+test('the importer establishes mattes only in a newly imported verified PSD and reports old-host fallback', async () => {
+  for (const supported of [true,false]) {
+    const { env,component,old,files,root }=testHost();
+    env.TrackMatteType={ALPHA:'alpha'};
+    const makeLayers=comp=>{
+      const example=comp.layers[0];
+      comp.layers=['蒙版 · Alpha [PS2AE 42]','原图 [PS2AE 42]','外观 [PS2AE 42]'].map((name,i)=>({
+        ...example,name,source:{file:{name:'Card.psd',fsName:source,exists:true}},enabled:i===2,
+        containingComp:comp, id:comp.id*100+i,
+        ...(i===1&&supported?{
+          setTrackMatte(l,t){this.trackMatteLayer=l;this.trackMatteType=t;this.hasTrackMatte=true;l.isTrackMatte=true;},
+          removeTrackMatte(){this.hasTrackMatte=false;},
+        }:{}),
+      }));
+    };
+    makeLayers(component);makeLayers(old);
+    env.File=class extends env.File {get fsName(){return source;}};
+    const script=await afterEffectsProgram({file:source,root:'C:/QA',settings:{...PS2AE_IMPORT,navigator:false}});
+    vm.runInNewContext(stripTarget(script),env);
+    assert.deepEqual(component.layers.map(l=>l.enabled),[false,supported,!supported]);
+    assert.equal(!!component.layer(2).hasTrackMatte,supported);
+    assert.deepEqual(old.layers.map(l=>l.enabled),[false,false,true]);
+    assert.equal(!!old.layer(2).hasTrackMatte,false);
+    assert.equal(root.layer(1).source,component);
+    const report=files.get('result.txt');
+    assert.ok(report.endsWith(supported?'A1/1':'A0/1'));
+    assert.match(parseAeReceipt(report).reply.message, supported ? /已连接 1\/1/ : /未连接/);
+  }
+});
+
 test('AE text search finds footage by caption names without matching unrelated textures or modifying layers', async () => {
   const { env, component } = testHost();
   const { index, filter } = vm.runInNewContext(stripTarget(await readPs2AeScript('navigator')), {
@@ -165,8 +210,11 @@ test('AE text search finds footage by caption names without matching unrelated t
     label.name = name;
     assert.equal(filter(index(component).items,'',2,false).length,1);
   }
-  label.name = 'Texture 02';
-  assert.equal(filter(index(component).items,'',2,false).length,0);
+  for (const name of ['Texture 02','#03 Column 24','#02 Meter tick × 30','蒙版 · Alpha [PS2AE 130]',
+    '原图 [PS2AE 130]','外观 [PS2AE 130]','Grid','Textured','Data point']) {
+    label.name = name;
+    assert.equal(filter(index(component).items,'',2,false).length,0,name);
+  }
   assert.equal(label.label,1);
 });
 
@@ -192,7 +240,7 @@ test('PSD names are data, unknown commands and duplicate matches never convert a
 });
 
 test('AE can operate without permission to write, skips animated pivots and restores a pivot after a rejected position change', async () => {
-  const silent = await run({ writable:false },{ fps:30,duration:8,labels:false,anchors:false });
+  const silent = await run({ writable:false },{ fps:30,duration:8,labels:false,anchors:false,capture:true });
   assert.equal(silent.files.size,0);
   assert.equal(silent.root.duration,8);
   assert.equal(silent.locked.label,1);
@@ -222,7 +270,7 @@ test('AE dispatch requires a signed local file, rejects network paths and never 
       './outputs': { verifiedTicketFile:async () => file },
       'node:child_process': { execFile:() => { calls++; },spawn:() => { calls++; } },
     })('./lib/ps2ae/after-effects');
-    const result=await createAeSender()('invalid',PS2AE_IMPORT,signal);
+    const result=await createAeSender()('invalid',PS2AE_IMPORT,signal,()=>assert.fail('not dispatched'));
     assert.equal(result.status,'missing');
     assert.equal(calls,0);
   }
@@ -270,6 +318,81 @@ test('local browser requests are bounded, imports are authorized and tool events
   assert.equal((await (await post(send)).json()).status,'imported');
   assert.deepEqual(calls,[inspect,['private-ticket',PS2AE_IMPORT]]);
   assert.doesNotMatch(JSON.stringify(observer.snapshot()),/private|secret-artwork|data:image/);
+});
+
+test('import transport reports the actual dispatch before the final JSON and never marks a rejected request as sent', async () => {
+  const observer = new BufferedRuntimeObserver();
+  let calls = 0;
+  const receipt = Promise.withResolvers();
+  const app = createPs2AeApplication({
+    desktop: true,
+    send: async (_ticket, _settings, _signal, onDispatched) => {
+      if (++calls === 1) return { status: 'missing', message: '已移动' };
+      onDispatched();
+      return receipt.promise;
+    },
+  }, () => false, () => observer);
+  const { POST } = suite(process.cwd(), {
+    '@/apps/api/ps2ae-composition': { ps2AeApplication: app },
+    '@/lib/auth': { isTrustedAppRequest: () => true, isLoopbackRequest: () => true },
+    '@/apps/api/agent-project-access-transport': { browserBinding: () => ({}) },
+  })('./app/api/ps2ae/route');
+  const post = () => POST(new Request('http://localhost' + PS2AE.api, { method: 'POST', headers: {
+    'X-Sanmao-PS2AE': 'send', 'X-Sanmao-PS2AE-Import': JSON.stringify(PS2AE_IMPORT),
+    'X-Sanmao-PS2AE-Result': 'local-test', [PS2AE_DISPATCHED_HEADER]: '1',
+  }}));
+  const missing = await post();
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get(PS2AE_DISPATCHED_HEADER), null);
+  const waiting = await post();
+  try {
+    assert.equal(waiting.headers.get(PS2AE_DISPATCHED_HEADER), '1');
+    assert.match(waiting.headers.get('content-type'), /application\/json/);
+    const body = waiting.body.getReader();
+    assert.equal(new TextDecoder().decode((await body.read()).value), ' ');
+    const result = { status: 'sent', message: '请查看 AE' };
+    receipt.resolve(result);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode((await body.read()).value)), result);
+    assert.equal((await body.read()).done, true);
+    assert.equal(calls, 2);
+  } finally {
+    receipt.resolve({status:'sent', message:'未收到回执'});
+  }
+});
+
+test('returning to an AE delivery distinguishes confirmed, unconfirmed and new imports per result', () => {
+  const Import = load('./components/ps2ae/Ps2AeImport').default;
+  const history = new Map(['sent', 'imported'].map(status =>
+    [status, {settings:{...PS2AE_IMPORT, fps:30}, reply:{status, message:'已发送请求'}}]));
+  const render = ticket => renderToStaticMarkup(createElement(Import, {ticket,history}));
+  assert.match(render('sent'), /导入结果待确认.*30 fps.*再次导入/);
+  assert.doesNotMatch(render('sent'), /AE 已导入|发送到 AE/);
+  assert.match(render('imported'), /AE 已导入.*再次导入/);
+  assert.doesNotMatch(render('imported'), /发送到 AE|待确认/);
+  assert.match(render('new'), /发送到 AE.*25 fps/);
+});
+
+test('the fidelity preflight points to eligible masks without enabling a split or showing a stale estimate', () => {
+  const layer = { id:10, name:'Glow', parent:0, kind:1, action:'bake', canSplitMask:true, bounds:[10,20,90,80] };
+  const preview = { width:1280, height:720, total:1, name:'Panel.psd', revision:'r-1', layers:[layer] };
+  const model = { files:[], proof:{current:true,preview}, rules:[], tab:'settings', settings:PS2AE_PRESETS.fidelity,
+    filter:{type:'all',query:''}, pending:'', pick:assert.fail };
+  const Workbench = suite(process.cwd(), {
+    './usePs2AeStudio': { usePs2AeStudio:()=>model },
+    './Ps2AeFiles': { usePs2AeAvailability:()=>({canLaunch:true}) },
+  })('./components/ps2ae/Ps2AeWorkbench').default;
+  const html=()=>renderToStaticMarkup(createElement(Workbench));
+  assert.match(html(),/预计合并外观 1 处.*查看可拆蒙版 · 1/);
+  assert.equal(model.rules.length,0);
+  model.stale=true;
+  assert.match(html(),/刷新分层预览/);
+  assert.doesNotMatch(html(),/查看可拆蒙版|预计合并外观/);
+  model.stale=false;
+  layer.canSplitMask=false;
+  assert.doesNotMatch(html(),/查看可拆蒙版/);
+  layer.canSplitMask=true;
+  model.settings=PS2AE_PRESETS.detail;
+  assert.doesNotMatch(html(),/查看可拆蒙版/);
 });
 
 test('the result surface offers import only on verified optimized or cleaned rows, preserving manual fallback', () => {

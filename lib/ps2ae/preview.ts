@@ -29,16 +29,25 @@ export function parsePs2AeTree(text: string): Omit<Ps2AePreview, 'image' | 'move
   const parents = new Map<number, Ps2AeLayer>();
   const layers = lines.map((line): Ps2AeLayer => {
     const fields = line.split('\t');
-    const [id, parent, depth, kind, flags, action, x1, y1, x2, y2, clipBase, blendMode, opacity, fill, name] = fields;
+    const [id, parent, depth, kind, flags, action, x1, y1, x2, y2, clipBase, blendMode, opacity, fill] = fields;
     const op = PS2AE_LAYER_ACTIONS.find(key => key === action);
-    if (!op || fields.length !== 15 || !/^[a-zA-Z0-9_]{1,64}$/.test(blendMode)) throw new Error('无法识别图层信息');
-    const mask = integer(flags, 0, 1023);
+    if (!op || ![15, 17].includes(fields.length) || !/^[a-zA-Z0-9_]{1,64}$/.test(blendMode)) throw new Error('无法识别图层信息');
+    const mask = integer(flags, 0, fields.length === 17 ? 8191 : 1023);
+    const pixelMask = !!(mask & 32);
+    if ((!pixelMask && fields.length === 17) || ((mask & 4096) && (mask & (1024 | 4 | 2))) ||
+      (op === 'matte' && !(mask & 4096))) {
+      throw new Error('无法识别像素蒙版');
+    }
+    const maskInfo = fields.length === 17 ? {
+      canSplitMask: !!(mask & 4096), maskDisabled: !!(mask & 1024), maskUnlinked: !!(mask & 2048),
+      maskDensity: integer(fields[14], 0, 255), maskFeather: integer(fields[15], 0, 100000000) / 100,
+    } : {};
     const coord = (n: string) => integer(n, -100000000, 100000000);
     const layer = {
       id: integer(id, 1, 0x7fffffff), parent: integer(parent, 0, 0x7fffffff), depth: integer(depth, 0, 256),
-      kind: integer(kind, 0, 255), name: nameOf(name), action: op,
+      kind: integer(kind, 0, 255), name: nameOf(fields[fields.length - 1]), action: op,
       group: !!(mask & 1), hidden: !!(mask & 2), clip: !!(mask & 4), effects: !!(mask & 8), linked: !!(mask & 16),
-      pixelMask: !!(mask & 32), vectorMask: !!(mask & 64), style: !!(mask & 128), filter: !!(mask & 256),
+      pixelMask, ...maskInfo, vectorMask: !!(mask & 64), style: !!(mask & 128), filter: !!(mask & 256),
       locked: !!(mask & 512), blendMode, opacity: integer(opacity, 0, 255), fill: integer(fill, 0, 255),
       clipBase: integer(clipBase, 0, 0x7fffffff),
       bounds: [coord(x1), coord(y1), coord(x2), coord(y2)],
@@ -83,6 +92,6 @@ export async function readPs2AeInspection(root: string, move?: Ps2AeMove): Promi
     move ? previewImage(path.join(root, 'moved.png')) : undefined,
   ]);
   const tree = parsePs2AeTree(report.toString('utf8'));
-  const message = move?.hide ? '仅在临时副本隐藏。' : move ? '已在临时副本试移。' : '预检完成。';
+  const message = move?.hide ? '仅在临时副本隐藏。' : move ? '已在临时副本试移。' : '已读取原稿和图层。';
   return { status: 'inspected', message, preview: { ...tree, image, movedImage } };
 }

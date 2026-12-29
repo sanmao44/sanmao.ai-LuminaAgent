@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { downloadChatBlob } from '@/lib/agent/chat-file-download';
 import WorkspaceIcon from '@/components/WorkspaceIcon';
 import { PS2AE, PS2AE_ASSETS, type Ps2AeReply } from '@/packages/contracts/ps2ae';
-import Ps2AeImport from './Ps2AeImport';
+import Ps2AeImport, { type ImportHistory } from './Ps2AeImport';
 import styles from './files.module.css';
 
 const labels = { optimized: '整理完成', cleanup: '仅安全清理', backup: '保底副本，未优化' };
@@ -21,12 +21,13 @@ export function deliveryList(reply: Ps2AeReply) {
   ].join('\n\n').replace(/\r?\n/g, '\r\n');
 }
 
-export default function Ps2AeResult({ reply, dismiss, inline = false, original }: {
-  reply: Ps2AeReply; dismiss?: () => void; inline?: boolean; original?: string;
+export default function Ps2AeResult({ reply, dismiss, inline = false, original, taskId, history }: {
+  reply: Ps2AeReply; dismiss?: () => void; inline?: boolean; original?: string; taskId?: string; history?: ImportHistory;
 }) {
   const [notice, setNotice] = useState('');
   const [opening, setOpening] = useState(false);
   const saved = reply.outputs?.some(row => row.status !== 'failed');
+  const editable = inline && reply.outputs?.some(row => row.status === 'optimized' || row.status === 'cleanup');
   const manual = reply.status === 'unavailable' || reply.status === 'starting' || reply.status === 'blocked';
   async function reveal(ticket: string) {
     if (opening) return;
@@ -54,7 +55,8 @@ export default function Ps2AeResult({ reply, dismiss, inline = false, original }
         <strong role="status">{reply.message}</strong>
         <div className={styles.tools}>
           {saved && <button type="button" title="下载含本机路径和处理报告的 TXT 文件" onClick={saveList}>保存清单</button>}
-          {dismiss && <button type="button" onClick={dismiss} aria-label="关闭整理结果">关闭</button>}
+          {dismiss && <button type="button" onClick={dismiss} aria-label={editable ? '返回分层' : '关闭整理结果'}>
+            {editable ? '返回分层' : '关闭'}</button>}
         </div>
       </div>
       {reply.outputs?.map((item, index) => item.status === 'failed'
@@ -70,6 +72,7 @@ export default function Ps2AeResult({ reply, dismiss, inline = false, original }
             <strong><bdi>{item.path.split(/[\\/]/).pop()}</bdi></strong>
             {item.status !== 'optimized' && <strong>{labels[item.status]}</strong>}
           </div>
+          {item.ticket && item.status !== 'backup' && <Ps2AeImport ticket={item.ticket} original={original} history={history} />}
           <div className={styles.row}>
             {item.ticket ? <button type="button" disabled={opening} className={styles.path} onClick={() => reveal(item.ticket!)} title="在资源管理器中定位成品" aria-label={`定位文件 ${item.path}`}>
               <WorkspaceIcon name="folder" size={16} /><span>定位文件</span><bdi dir="ltr">{item.path}</bdi>
@@ -82,17 +85,18 @@ export default function Ps2AeResult({ reply, dismiss, inline = false, original }
             </a>}
             <button type="button" onClick={() => copy(item.path)}>复制路径</button>
           </div>
-          {item.ticket && item.status !== 'backup' && <Ps2AeImport ticket={item.ticket} original={original} />}
           {item.detail && <details><summary>查看处理报告</summary><div>{item.detail}</div></details>}
         </div>)}
       {notice && <div role="status">{notice}</div>}
       <div className={styles.row}>
         {saved ? <a href={`${PS2AE.api}?asset=navigator`} download={PS2AE_ASSETS.navigator}>
           <WorkspaceIcon name="download" size={15} />下载 AE 图层导航脚本
-        </a> : manual ? <a href={`${PS2AE.api}?asset=photoshop`} download={PS2AE_ASSETS.photoshop}>下载 Photoshop 脚本</a>
+        </a> : reply.status === 'cancelled' && taskId ? <a href={PS2AE.page} data-ps2ae-resume={taskId}>返回选稿</a>
+          : manual ? <a href={`${PS2AE.api}?asset=photoshop`} download={PS2AE_ASSETS.photoshop}>下载 Photoshop 脚本</a>
           : <a data-ps2ae-workbench href={PS2AE.page}>在 Photoshop 中选稿或下载脚本</a>}
         {manual && <span>在 Photoshop 的「文件 → 脚本 → 浏览」中运行并重新选稿</span>}
-        {saved && <span>AE 导入：合成 - 保持图层大小</span>}
+        {saved && !reply.outputs?.some(row => row.status !== 'failed' && row.status !== 'backup' && row.ticket) &&
+          <span>手动导入选「合成 - 保持图层大小」</span>}
       </div>
     </section>
   );

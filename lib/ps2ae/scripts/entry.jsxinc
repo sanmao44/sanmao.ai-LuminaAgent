@@ -19,7 +19,8 @@ function deliverySummary(result) {
         (result.copies ? '\n含 ' + result.copies + ' 个隐藏字稿。改字时请关闭对应外观层。' : '') +
         (result.hidden ? '\n保留 ' + result.hidden + ' 个隐藏项。' : '') +
         (result.vectors ? '\n保留 ' + result.vectors + ' 个矢量蒙版。进 AE 后展开蒙版，检查路径能否编辑。' : '') +
-        (result.masks ? '\n含 ' + result.masks + ' 个像素蒙版。需要独立遮罩时请核对透明通道。' : '') +
+        (result.mattes ? '\n已准备 ' + result.mattes + ' 组独立遮罩，包含被遮住的原图。发送到 AE 时尝试连接，手动拖入先显示原外观。' : '') +
+        (result.masks ? '\n另有 ' + result.masks + ' 个原生像素蒙版，进 AE 后请核对透明度。' : '') +
         (result.clips ? '\n保留 ' + result.clips + ' 个剪贴层。进入基底同名的预合成，分别调整纹理或高光。' : '') +
         (result.adjustments || result.effects ? '\n含调整、样式或混合效果，进 AE 后请核对作用范围与颜色。' : '') +
         '\n清理 ' + result.removed + ' 个隐藏或空白项，PS 画面校验通过。' +
@@ -30,7 +31,8 @@ function selectDocuments() {
         ? function (item) { return item instanceof Folder || /\.(psd|psb)$/i.test(item.name); }
         : 'Photoshop:*.psd;*.psb';
     var files = File.openDialog('PS2AE · 选择设计稿（可多选）', filter, true);
-    return !files ? [] : files instanceof Array ? files : [files];
+    if (!files) return [];
+    return files instanceof Array ? files : [files];
 }
 function showReport(reports, warnings) {
     var title = warnings ? 'PS2AE · 请核对处理结果' : 'PS2AE · 处理完成';
@@ -51,19 +53,21 @@ function chooseMode(request) {
     var clips = dialog.add('checkbox', undefined, '保留剪贴关系');
     var names = dialog.add('checkbox', undefined, '保留图层原名');
     var dual = dialog.add('checkbox', undefined, '为带效果的文字另留隐藏字稿');
+    var masks = dialog.add('checkbox', undefined, '拆出独立 Alpha 遮罩（成品含被遮挡的原图）');
     function selected() { return ['motion','detail','fidelity'][modes.selection.index]; }
     function load() {
         var p = presets[selected()];
         hidden.value = p.keepHidden; text.value = p.keepText; clips.value = p.keepClips;
-        names.value = p.keepNames; dual.value = p.dualText;
+        names.value = p.keepNames; dual.value = p.dualText; masks.value = p.splitMasks;
     }
-    modes.selection = 0; modes.onChange = load; load();
+    modes.selection = request.settings.mode === 'motion' ? 0 : (request.settings.mode === 'detail' ? 1 : 2);
+    modes.onChange = load; load();
     var buttons = dialog.add('group');
     buttons.add('button', undefined, '另存分层 PSD', {name:'ok'});
     buttons.add('button', undefined, '取消', {name:'cancel'});
     if (dialog.show() !== 1) return false;
     request.settings = {mode:selected(), keepHidden:hidden.value, keepText:text.value,
-        keepClips:clips.value, keepNames:names.value, dualText:dual.value};
+        keepClips:clips.value, keepNames:names.value, dualText:dual.value, splitMasks:masks.value};
     return true;
 }
 function start(request) {
@@ -94,7 +98,7 @@ function start(request) {
         }
     } else files = current ? [active] : selectDocuments();
     if (request.inspect) {
-        if (!desktop || !proofRoot || files.length !== 1 || !files[0]) throw Error('预检需要一份本机设计稿。');
+        if (!desktop || !proofRoot || files.length !== 1 || !files[0]) throw Error('指定分层需要一份本机设计稿。');
         var inspect = function (src) { return PSAEProof.inspect(src, request, proofRoot, layerLimit); };
         return current ? inspect(active) : PSAE.withFile(files[0], inspect);
     }
@@ -114,7 +118,7 @@ function start(request) {
             if (result.originalOnly || result.cleanupOnly || result.notes.length) warnings = true;
             var summary = deliverySummary(result);
             reports.push(summary);
-            if (desktop) rows.push(receipt(result.originalOnly ? 'backup' : result.cleanupOnly ? 'cleanup' : 'optimized', result.file, summary.substring(result.file.length + 1)));
+            if (desktop) rows.push(receipt(result.originalOnly ? 'backup' : (result.cleanupOnly ? 'cleanup' : 'optimized'), result.file, summary.substring(result.file.length + 1)));
         } catch (e) {
             warnings = true;
             var failure = (item ? item.name : '第 ' + (i + 1) + ' 份') + ' · 未完成：' + (e.message || String(e));

@@ -1,46 +1,9 @@
-import { photoshopVersion } from "../packages/contracts/photoshop";
+import { PhotoshopMetadataReader, ReadLimit, checkEnd } from "./photoshop-metadata";
 
-// Read only structural fields. Skip resources, masks and channel planes by offset,
-// including in PSB files whose section lengths exceed 32 bits.
-const WINDOW = 32 * 1024;
-const MAX_WINDOWS = 128;
 const MAX_RECORDS = 1024;
 const LONG_TAGS = new Set(["LMsk", "Lr16", "Lr32", "Layr", "Mt16", "Mt32", "Mtrn", "Alph", "FMsk", "lnk2", "FEid", "FXid", "PxSD"]);
-const MODES = ["位图", "灰度", "索引颜色", "RGB", "CMYK", "", "", "多通道", "双色调", "Lab"];
 
-class ReadLimit extends Error {}
-
-function checkEnd(end: number, limit: number) {
-  if (!Number.isSafeInteger(end) || end > limit) throw new Error("PSD / PSB 文件不完整或图层数据长度无效");
-  return end;
-}
-
-class MetadataReader {
-  offset = 0;
-  private start = 0;
-  private buffer = new ArrayBuffer(0);
-  private windows = 0;
-  constructor(private readonly file: Blob) {}
-
-  async read(size: number, limit: number) {
-    const offset = this.offset;
-    const end = checkEnd(offset + size, limit);
-    if (end > this.start + this.buffer.byteLength) {
-      if (++this.windows > MAX_WINDOWS) throw new ReadLimit();
-      this.buffer = await this.file.slice(offset, offset + WINDOW).arrayBuffer();
-      this.start = offset;
-      checkEnd(size, this.buffer.byteLength);
-    }
-    this.offset = end;
-    return new DataView(this.buffer, offset - this.start, size);
-  }
-
-  async sectionEnd(limit: number, long = false) {
-    const view = await this.read(long ? 8 : 4, limit);
-    const size = long ? view.getUint32(0) * 2 ** 32 + view.getUint32(4) : view.getUint32(0);
-    return checkEnd(this.offset + size, limit);
-  }
-
+class MetadataReader extends PhotoshopMetadataReader {
   async tag(limit: number, psb: boolean) {
     const header = new TextDecoder().decode(await this.read(8, limit));
     if (!/^(8BIM|8B64)/.test(header)) return;
@@ -101,14 +64,7 @@ async function readRecord(reader: MetadataReader, limit: number, psb: boolean) {
 
 export async function readPhotoshopLayerRecords(file: Blob, fileName: string) {
   const reader = new MetadataReader(file);
-  const header = await reader.read(26, file.size);
-  const version = photoshopVersion(new Uint8Array(header.buffer, header.byteOffset, 6));
-  const psb = version === 2, channels = header.getUint16(12), depth = header.getUint16(22);
-  const height = header.getUint32(14), width = header.getUint32(18), mode = MODES[header.getUint16(24)];
-  if (!version || !mode || !channels || channels > 56 || ![1, 8, 16, 32].includes(depth)
-    || !width || !height || Math.max(width, height) > (psb ? 300000 : 30000)) {
-    throw new Error(`${fileName} 不是有效的 PSD / PSB 设计稿`);
-  }
+  const { psb, width, height, mode, depth, channels } = await reader.header(fileName);
   reader.offset = await reader.sectionEnd(file.size); // color data
   reader.offset = await reader.sectionEnd(file.size); // image resources
   const maskEnd = await reader.sectionEnd(file.size, psb);

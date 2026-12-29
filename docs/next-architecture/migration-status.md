@@ -146,6 +146,14 @@ still supports search and selection, without edits or automatic type copies.
 Remove these guards and the short receipt form when all supported desktop
 builds bundle the geometry and motion modules and send the type-layer list.
 
+A browser tab opened before the mask update can omit `splitMasks`. The plan
+parser defaults it to false so existing sessions never export additional
+unmasked artwork. The preview reader accepts the original 15 fields and the
+17-field pixel-mask rows. Only an explicitly eligible mask offers separation.
+The AE receipt reader also accepts imports without an Alpha count. Retire
+the missing flag, old mask rows and optional count when all supported tabs
+and desktop scripts supply those fields on applicable jobs.
+
 ### Packaged native desktop runtime discovery adapter
 
 The curated Computer Use catalog recognizes the `ComputerUseRuntime` bundle

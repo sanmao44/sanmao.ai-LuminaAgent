@@ -1,0 +1,53 @@
+.select:global(.select-menu) { z-index: auto; min-width: 0; }
+.select :global(.select-menu-trigger) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 34px;
+  gap: 6px;
+  padding: 5px 9px 5px 10px;
+  border: 1px solid var(--modern-line-strong);
+  border-radius: 8px;
+  color: var(--modern-ink);
+  background: var(--modern-panel-2);
+  font: inherit;
+  font-size: 13px;
+}
+.select :global(.select-menu-trigger-copy) { color: inherit; font: inherit; white-space: nowrap; }
+.select :global(.select-menu-chevron) { display: flex; color: var(--modern-secondary); transform: none; }
+.select:global(.open) :global(.select-menu-chevron) { color: var(--modern-accent-ink); transform: rotate(180deg); }
+.select :global(.select-menu-trigger):hover:enabled { border-color: var(--modern-accent); color: var(--modern-ink); box-shadow: none; }
+.select :global(.select-menu-trigger):is(:focus-visible,[aria-expanded=true]):enabled {
+  outline: none;
+  border-color: var(--modern-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--modern-focus) 18%, transparent);
+}
+.menu:global(.select-menu-popover) {
+  box-sizing: border-box;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--modern-panel);
+  border: 1px solid var(--modern-line);
+  color: var(--modern-ink);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.menu :global(.select-menu-option) {
+  min-height: 33px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-family: inherit;
+  color: var(--modern-ink);
+  border: 1px solid transparent;
+}
+.menu :global(.select-menu-option-copy) strong { font-size: 13px; line-height: 1.4; font-weight: 400; }
+.menu [role=option]:global(.highlighted) { background: var(--modern-panel-2); border-color: var(--modern-line); }
+.menu [role=option][aria-selected=true] { background: var(--modern-accent-soft); color: var(--modern-accent-ink); border-color: transparent; }
+.menu [role=option][aria-selected=true] strong { font-weight: 600; }
+.menu :global(.select-menu-check) { display: flex; color: var(--modern-accent-ink); }
+@media (pointer: coarse) {
+  .select :global(.select-menu-trigger), .menu :global(.select-menu-option) { min-height: 40px; }
+}
+@media (forced-colors: active) {
+  .select :global(.select-menu-trigger):is(:focus-visible,[aria-expanded=true]):enabled, .menu [role=option]:global(.highlighted) { outline: 2px solid Highlight; outline-offset: -2px; }
+}

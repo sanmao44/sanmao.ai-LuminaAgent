@@ -75,13 +75,16 @@ export function parseAeReceipt(line: string): { reply: Ps2AeReply; frame: boolea
   if (failure) return { frame: false, reply: { status: 'failed', message: failure[1] === 'flat'
     ? 'AE 不能将此 PSD 作为分层合成导入，请检查图层和颜色模式。'
     : 'AE 未完成导入，请先核对项目面板，避免重复导入。' } };
-  const match = /^OK\t([1-9]\d{0,5})\t(\d{1,7})\t(\d{1,7})\t([01])\t(\d{1,7})(?:\t(\d{1,7})\t(-|\d{1,2})(?:\t(\d{1,2}))?)?$/.exec(line);
+  const match = /^OK\t([1-9]\d{0,5})\t(\d{1,7})\t(\d{1,7})\t([01])\t(\d{1,7})(?:\t(\d{1,7})\t(-|\d{1,2})(?:\t(\d{1,2}))?)?(?:\tA(0|[1-9]\d{0,5})\/([1-9]\d{0,5}))?$/.exec(line);
   if (!match) return undefined;
-  const [, comps, layers, warnings, capture, centered, paths, copies, expected] = match;
+  const [, comps, layers, warnings, capture, centered, paths, copies, expected, connected, mattes] = match;
+  if (mattes && (Number(connected) > Number(mattes) || Number(mattes) >= Number(comps) || Number(mattes) * 3 > Number(layers))) return undefined;
   if (Number(copies) > 64 || Number(paths) + Number(centered) > Number(layers) || Number(copies) > Number(layers) ||
     Number(centered) > Number(layers) || (expected && (copies === '-' || Number(expected) > 64 || Number(expected) <= Number(copies)))) return undefined;
   return { frame: capture === '1', reply: { status: 'imported',
     message: 'AE 已导入 ' + comps + ' 个合成、' + layers + ' 层。' +
+      (mattes ? '独立 Alpha 遮罩已连接 ' + connected + '/' + mattes + ' 组。' +
+        (connected !== mattes ? '未连接的组请核对原外观。' : '') : '') +
       (Number(centered) ? '已居中 ' + centered + ' 个组合锚点。' : '') +
       (Number(paths) ? '已居中 ' + paths + ' 个路径锚点。' : '') +
       (copies && copies !== '-' ? (Number(copies) ? '已创建 ' + copies + ' 个隐藏的 AE 文字副本。' :
@@ -116,7 +119,7 @@ async function receive(root: string, signal: AbortSignal) {
 
 export function createAeSender(): Ps2AePort['send'] {
   let active = false;
-  return async (ticket, settings, signal) => {
+  return async (ticket, settings, signal, onDispatched) => {
     if (active) return { status: 'busy', message: '正在等待 AE 完成上一份导入。' };
     active = true;
     let root: string | undefined;
@@ -135,6 +138,7 @@ export function createAeSender(): Ps2AePort['send'] {
       if (signal.aborted) return { status: 'cancelled', message: '已取消发送。' };
       await dispatch(exe, script);
       dispatched = true;
+      onDispatched?.();
       const receipt = await receive(root, signal);
       if (!receipt) return sent;
       received = true;

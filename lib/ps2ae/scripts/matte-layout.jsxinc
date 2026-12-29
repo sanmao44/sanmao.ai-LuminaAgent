@@ -1,0 +1,20 @@
+// Photoshop and AE use the same three roles, top to bottom. A component
+// stays self-contained when a PSD is copied or dragged into a project.
+var PSAEMatteLayout = (function () {
+    function names(id) {
+        var tag=' [PS2AE '+id+']';
+        return ['蒙版 · Alpha'+tag, '原图'+tag, '外观'+tag];
+    }
+    function match(a,b,c) {
+        var key=/^蒙版 · Alpha \[PS2AE ([1-9]\d{0,9})\]$/.exec(a);
+        if (!key || Number(key[1])>2147483647) return false;
+        var expected=names(key[1]);
+        return a===expected[0] && b===expected[1] && c===expected[2];
+    }
+    function group(n) {
+        var l=n && n.children;
+        return !!(l && l.length===3 && !l[0].children && !l[2].children &&
+            !l[0].visible && !l[1].visible && l[2].visible && match(l[0].name,l[1].name,l[2].name));
+    }
+    return {names:names,match:match,group:group};
+}());

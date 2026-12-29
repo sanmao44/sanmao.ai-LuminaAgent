@@ -1,6 +1,7 @@
 // Explicit edits only. All inputs come from AE's current timeline; no file
 // requests, expressions or commands are derived from artwork or layer names.
 var PSAEMotion = (function (g) {
+    var alpha=typeof PSAEAlpha==='undefined' ? null : PSAEAlpha;
     function fail(message) { throw Error(message); }
     function only(comp,list) {
         var was=comp.selectedLayers, i;
@@ -207,6 +208,17 @@ var PSAEMotion = (function (g) {
         if (op==='text' && !cmd) fail('当前语言未找到文字转换命令，请使用 AE 的「图层 → 创建」菜单。');
         app.beginUndoGroup('PS2AE · 动效工具');
         try {
+            if (/^alpha(On|Off|Mask|Art)$/.test(op)) {
+                var target=alpha && list.length===1 && alpha.find(comp,list[0]);
+                if (!target) fail('请选择一组已拆分的遮罩或其内部图层。');
+                if (op==='alphaOn' || op==='alphaOff') {
+                    alpha.show(target,op==='alphaOn');
+                    return op==='alphaOn' ? '正在使用独立 Alpha 遮罩' : '已切回原外观 · 遮罩动画已保留';
+                }
+                target.comp.openInViewer();
+                only(target.comp,[op==='alphaMask' ? target.mask : target.art]);
+                return op==='alphaMask' ? '已选中蒙版 · 保持视频开关关闭' : '已选中原图 · 可在遮罩内移动';
+            }
             if (op==='anchor') return pivots(data.all,slot);
             if (op==='parent') return controller(comp,data,slot);
             if (op==='stroke') return outline(comp,list[0],width,frames);
@@ -245,6 +257,34 @@ var PSAEMotion = (function (g) {
             b.onClick=function(){ op=key;dlg.close(1); };
             return b;
         }
+        function finish() {
+            dlg.add('button',undefined,'取消',{name:'cancel'});
+            if (dlg.show()!==1 || !op) return '';
+            var w=width ? Number(width.text) : 0;
+            var count=frames && frames.text.match(/\S/) ? Number(frames.text) : -1;
+            return run(comp,list,index,op,slot,w,count,show && show.value);
+        }
+        var target=alpha && list.length===1 && alpha.find(comp,list[0]);
+        if (target) {
+            var maskPanel=section('像素蒙版 · '+(target.art.enabled ? '独立遮罩' : '原外观'));
+            var allow=alpha.available(target);
+            if (allow) {
+                // Keep each label with its action. AE 24 can associate a
+                // chained ternary to the left and show the opposite command.
+                if (target.art.enabled) {
+                    var selectRow=maskPanel.add('group');
+                    selectRow.alignChildren=['fill','center'];
+                    action(selectRow,'选中蒙版','alphaMask','进入预合成，给遮罩的位置或缩放打关键帧。');
+                    action(selectRow,'选中原图','alphaArt','进入预合成，移动被遮住的原图。');
+                    maskPanel.add('statictext',undefined,'选中后按 P 调位置。蒙版层保持关闭。');
+                    action(maskPanel,'切回原外观','alphaOff','保留轨道遮罩和动画关键帧。');
+                } else {
+                    var connect=alpha.linked(target) ? '使用独立遮罩' : '连接 Alpha 遮罩';
+                    action(maskPanel,connect,'alphaOn','可随时切回原外观。');
+                }
+            } else maskPanel.add('statictext',undefined,'请检查锁定、显隐、遮罩关系与 AE 版本。');
+            if (target.comp===comp) return finish();
+        }
         var transform=section('从哪里开始做动作'), grid=transform.add('group'),rows=grid.add('group');
         rows.orientation='column';rows.spacing=4;
         function dot(row,n) {
@@ -257,6 +297,7 @@ var PSAEMotion = (function (g) {
         action(actions,'各层设置锚点','anchor','按各自的内容边界设置锚点，同时补偿位置。').preferredSize.width=185;
         action(actions,'创建一个空对象总控','parent','在整体边界的所选位置建空对象。保留原图层顺序。');
         transform.add('statictext',undefined,'适用于未绑定父级、变换无动画的独立 2D 层。');
+        if (target) return finish();
         var type=section('PS 文字'), pair=list.length===1 && paired(comp,list[0]), show=null;
         if (pair && !pair.ambiguous) {
             action(type,'选中 AE 文字副本','find','定位可编辑文字，原稿显隐不变。');
@@ -275,9 +316,7 @@ var PSAEMotion = (function (g) {
         var outlineBtn=action(paths,'生成白色形状描边','stroke','取全部蒙版的当前轮廓，跟随原层。设为 0 帧可只生成静态描边。');
         outlineBtn.enabled=list.length===1;
         paths.add('statictext',undefined,list.length===1 ? '修剪从时间指针开始，0 帧保留静态路径。':'描边需单选一层。');
-        dlg.add('button',undefined,'取消',{name:'cancel'});
-        if (dlg.show()!==1 || !op) return '';
-        return run(comp,list,index,op,slot,Number(width.text),frames.text.match(/\S/) ? Number(frames.text) : -1,show && show.value);
+        return finish();
     }
-    return {open:open,run:run,typeCopy:typeCopy,textCommand:textCommand,psdLayer:psdLayer};
+    return {open:open,run:run,alpha:alpha,typeCopy:typeCopy,textCommand:textCommand,psdLayer:psdLayer};
 }(PSAEBounds));

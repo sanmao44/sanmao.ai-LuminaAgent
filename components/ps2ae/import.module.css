@@ -5,13 +5,17 @@
   font-size: 13px; font-weight: 600; border-radius: 8px;
 }
 .actions span, .panel small { font-size: 12px; line-height: 1.6; }
-.panel button:disabled { opacity: .6; cursor: progress; }
+.panel button:disabled { opacity: .6; cursor: not-allowed; }
+.panel .progress { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; color: var(--modern-ink); }
+.panel .progress[data-confirmed=true] svg { color: var(--modern-accent-ink); }
 .panel .options { padding: 12px; margin: 0; border: 1px solid var(--modern-line); border-radius: 9px; gap: 10px 16px; }
-.options label { display: inline-flex; gap: 6px; align-items: center; }
-.options :is(input, select) { margin: 0; accent-color: var(--modern-accent); }
-.options :is(input[type=number], select) {
-  width: 78px; padding: 4px 6px; color: var(--modern-ink); background: var(--modern-panel);
-  border: 1px solid var(--modern-line); border-radius: 6px; font: inherit;
+.options label, .rate { display: inline-flex; gap: 6px; align-items: center; }
+.rate { flex: none; white-space: nowrap; }
+.rate > div { width: 96px; font-variant-numeric: tabular-nums; }
+.options input { margin: 0; accent-color: var(--modern-accent); }
+.options input[type=number] {
+  width: 78px; min-height: 34px; padding: 4px 8px; color: var(--modern-ink); background: var(--modern-panel-2);
+  border: 1px solid var(--modern-line-strong); border-radius: 8px; font: inherit;
 }
 .options small { flex-basis: 100%; }
 .panel .choices button[aria-pressed=true] { color: var(--modern-accent-ink); font-weight: 600; }

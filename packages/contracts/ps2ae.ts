@@ -13,6 +13,8 @@ export const PS2AE_ASSETS = {
   navigator: 'PS2AE-Navigator.jsx',
   importer: 'PS2AE-Import.jsx',
 } as const;
+// Present on a streamed import response only after the local AE process has launched.
+export const PS2AE_DISPATCHED_HEADER = 'X-Sanmao-PS2AE-Dispatched';
 export const PS2AE_FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60] as const;
 export type Ps2AeImportSettings = {
   fps: number;
@@ -24,7 +26,7 @@ export type Ps2AeImportSettings = {
   typeCopies: boolean;
 };
 export const PS2AE_IMPORT: Readonly<Ps2AeImportSettings> = {
-  fps: 25, duration: 10, labels: true, anchors: true, navigator: true, capture: true, typeCopies: false,
+  fps: 25, duration: 10, labels: true, anchors: true, navigator: true, capture: false, typeCopies: false,
 };
 
 export function parsePs2AeImport(header: string | null): Ps2AeImportSettings | null {
@@ -55,7 +57,7 @@ export type Ps2AeReply = {
 export type Ps2AeDesktopResult = Ps2AeLaunch | Ps2AeOutput[] | Ps2AeInspection;
 export type Ps2AeConversationTask = {
   taskId: string;
-  status: 'running' | 'completed' | 'partial' | 'failed';
+  status: 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   inputFiles: string[];
   startedAt: number;
   updatedAt: number;
@@ -69,7 +71,7 @@ export type Ps2AePort = {
   script: (asset: Ps2AeAsset) => Promise<string>;
   launch: (signal: AbortSignal, batch?: Ps2AeBatch, plan?: Ps2AePlan) => Promise<Ps2AeDesktopResult>;
   reveal: (ticket: string) => Promise<boolean>;
-  send: (ticket: string, settings: Ps2AeImportSettings, signal: AbortSignal) => Promise<Ps2AeReply>;
+  send: (ticket: string, settings: Ps2AeImportSettings, signal: AbortSignal, onDispatched?: () => void) => Promise<Ps2AeReply>;
   download: (ticket: string) => Promise<Ps2AeDownload | null>;
 };
 

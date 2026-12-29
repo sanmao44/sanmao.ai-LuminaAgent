@@ -26,7 +26,7 @@ function timeline() {
     layers={addNull:()=>add('null',{nullLayer:true}),addShape:()=>add('shape',{shape:true})};
   }
   const comp=new CompItem();
-  const ctx=vm.createContext({CompItem,TextLayer,MaskMode:{ADD:1}});
+  const ctx=vm.createContext({CompItem,TextLayer,MaskMode:{ADD:1},TrackMatteType:{ALPHA:'alpha'}});
   const {motion,geometry:g,index,filter}=vm.runInContext(program,ctx);
   const app=ctx.app={project:{activeItem:comp},findMenuCommandId:s=>s==='Convert to Editable Text'?123:0,
     beginUndoGroup:()=>events.push('begin'),endUndoGroup:()=>events.push('end'),
@@ -67,8 +67,149 @@ function timeline() {
     l.masks.push(m);return m;
   }
   const act=(op,slot=4,width=3,frames=12,display=false)=>motion.run(comp,comp.selectedLayers,index,op,slot,width,frames,display);
-  return {comp,app,act,add,g,events,mask,index,filter,items};
+  function dialog(choose) {
+    const buttons = new Map(), sections = [];
+    let result = 0;
+    ctx.Window = class {
+      preferredSize = {};
+      add(kind, _, label) {
+        const item = new ctx.Window();
+        if(kind==='panel') sections.push(label);
+        if(kind==='button') buttons.set(label,item);
+        return item;
+      }
+      close(n) { result=n; }
+      show() {
+        if(choose) {
+          assert.ok(buttons.has(choose),'missing action '+choose);
+          buttons.get(choose).onClick();
+        }
+        return result;
+      }
+    };
+    const message=motion.open(index);
+    return {message,sections,buttons:[...buttons.keys()]};
+  }
+  return {comp,app,act,add,g,events,mask,index,filter,items,alpha:motion.alpha,dialog};
 }
+
+function preparedMatte() {
+  const timelineData = timeline();
+  const { add } = timelineData;
+  const footage = () => ({file:{ name:'Card.psd', exists:true, fsName:'D:/Work/Card.psd' }});
+  const view=add('外观 [PS2AE 17]',{source:footage(),selected:false});
+  const art=add('原图 [PS2AE 17]',{source:footage(),enabled:false,
+    setTrackMatte(layer,type) {
+      this.hasTrackMatte=true;this.trackMatteLayer=layer;this.trackMatteType=type;layer.isTrackMatte=true;
+      if (this.fail) throw Error('cannot connect');
+    },
+    removeTrackMatte() {
+      this.trackMatteLayer.isTrackMatte=false;
+      this.trackMatteLayer=null;this.hasTrackMatte=false;
+    }});
+  const matte=add('蒙版 · Alpha [PS2AE 17]',{source:footage(),enabled:false,selected:false});
+  return {...timelineData,view,art,matte};
+}
+
+test('a manual PSD starts on the appearance layer and can toggle a real Alpha pair without removing keys',()=>{
+  const {alpha,comp,matte,art,view,act,events,filter,index}=preparedMatte();
+  const pair=alpha.read(comp);
+  assert.equal(pair.art,art);
+  assert.equal(alpha.read(comp,{fsName:'C:/Different/Card.psd'}),null);
+  assert.equal(alpha.find(comp,art).mask,matte);
+  assert.ok(alpha.available(pair));
+  assert.deepEqual([matte.enabled,art.enabled,view.enabled],[false,false,true]);
+  assert.equal(filter(index(comp).items,'',7,false)[0].layer,matte);
+  assert.match(act('alphaOn'), /独立 Alpha/);
+  assert.equal(alpha.linked(pair),true);
+  assert.deepEqual([matte.enabled,art.enabled,view.enabled],[false,true,false]);
+  matte.transform['ADBE Position'].isTimeVarying=true;
+  matte.transform['ADBE Position'].setValueAtTime(1,[25,65]);
+  assert.match(act('alphaOff'),/原外观/);
+  assert.deepEqual([matte.enabled,art.enabled,view.enabled],[false,false,true]);
+  assert.equal(alpha.linked(pair),true);
+  act('alphaOn');
+  assert.deepEqual(matte.transform['ADBE Position'].keys,[[1,[25,65]]]);
+  act('alphaMask');
+  assert.equal(comp.selectedLayers[0],matte);
+  act('alphaArt');
+  assert.equal(comp.selectedLayers[0],art);
+  assert.equal(events.filter(e=>e==='begin').length,events.filter(e=>e==='end').length);
+});
+
+test('matte dialog shows the actual next action, with no unrelated text or stroke actions',()=>{
+  const {dialog,art,view,matte,comp}=preparedMatte();
+  assert.deepEqual(dialog().buttons,['连接 Alpha 遮罩','取消']);
+  dialog('连接 Alpha 遮罩');
+  assert.equal(art.enabled,true);
+  const active=dialog();
+  assert.deepEqual(active.sections,['像素蒙版 · 独立遮罩']);
+  assert.deepEqual(active.buttons,['选中蒙版','选中原图','切回原外观','取消']);
+  dialog('切回原外观');
+  assert.equal(view.enabled,true);
+  assert.deepEqual(dialog().buttons,['使用独立遮罩','取消']);
+  dialog('使用独立遮罩');
+  assert.equal(view.enabled,false);
+  dialog('选中蒙版');
+  assert.equal(comp.selectedLayers[0],matte);
+});
+
+test('navigator follows the moving matte for hits without expanding to the unmasked source',()=>{
+  const {comp,matte,art,view,act,filter,index}=preparedMatte();
+  matte.width=30;
+  matte.transform['ADBE Position'].valueAtTime=t=>[30+t*10,20];
+  const hits=(x,t)=>filter(index(comp,t).items,'',0,false,{x,y:28,pad:0}).map(r=>r.layer);
+  assert.equal(hits(20,1)[0],view);
+  act('alphaOn');
+  assert.equal(index(comp,1).items[0].alphaActive,true);
+  assert.equal(hits(20,1).length,0);
+  assert.equal(hits(45,1)[0],art);
+  assert.equal(hits(45,3).length,0);
+  assert.equal(hits(80,3)[0],art);
+  act('alphaOff');
+  assert.equal(index(comp,1).items[0].alphaActive,false);
+  assert.equal(hits(20,3)[0],view);
+});
+
+test('a matte outside the canvas or away from its artwork leaves no phantom hit on its precomp',()=>{
+  const {comp,matte,art,view,act,filter,index}=preparedMatte();
+  act('alphaOn');
+  const root=new comp.constructor();
+  const outer={...view,enabled:true,source:comp,containingComp:root,width:1000,height:650};
+  Object.defineProperties(root,{numLayers:{value:1},layer:{value:()=>outer}});
+  const hits=()=>filter(index(root).items,'',0,false,{x:42,y:49,pad:0});
+  assert.equal(hits()[0].layer,art);
+  for(const x of [-500,320,1300]) {
+    matte.transform['ADBE Position'].valueAtTime=()=>[x,20];
+    assert.equal(hits().length,0);
+    assert.equal(filter(index(root).items,'',7,false)[0].layer,matte);
+  }
+  matte.threeDLayer=true;
+  assert.equal(hits()[0].layer,art);
+  matte.threeDLayer=false;
+  act('alphaOff');
+  assert.equal(hits()[0].layer,view);
+});
+
+test('foreign or modified timelines cannot be connected by name, and a failed host call restores visibility',()=>{
+  for(const change of [
+    p=>{p.view.name='外观 [PS2AE 18]';},p=>{p.art.source.file.fsName='D:/Different/Card.psd';},
+    p=>{p.matte.source.file.exists=false;},p=>{p.art.locked=true;},p=>{p.art.setTrackMatte=undefined;},
+    p=>{p.matte.solo=true;},p=>{p.matte.parent=p.view;},p=>{p.art.hasTrackMatte=true;},
+    p=>{p.view.guideLayer=true;},p=>{p.art.transform['ADBE Position'].isTimeVarying=true;},
+    p=>{p.art.fail=true;},p=>{p.add('Another',{selected:false});},
+  ]){
+    const p=preparedMatte();change(p);
+    assert.throws(()=>p.act('alphaOn'));
+    assert.deepEqual([p.matte.enabled,p.art.enabled,p.view.enabled],[false,false,true]);
+    assert.ok(!p.matte.isTrackMatte);
+  }
+  const p=preparedMatte();
+  p.act('alphaOn');
+  p.art.trackMatteType='luma';
+  assert.throws(()=>p.act('alphaOff'));
+  assert.equal(p.art.trackMatteType,'luma');
+});
 
 test('Bezier bounds include real curve extrema and reject uncertain mask footprints',()=>{
   const {add,g,mask}=timeline();

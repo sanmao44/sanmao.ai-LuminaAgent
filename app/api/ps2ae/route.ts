@@ -1,7 +1,7 @@
 import { ps2AeApplication } from '@/apps/api/ps2ae-composition';
 import { browserBinding } from '@/apps/api/agent-project-access-transport';
 import { isLoopbackRequest, isTrustedAppRequest } from '@/lib/auth';
-import { PS2AE_ASSETS, parsePs2AeImport, parsePs2AeManifest, type Ps2AeBatch, type Ps2AeReply } from '@/packages/contracts/ps2ae';
+import { PS2AE_ASSETS, PS2AE_DISPATCHED_HEADER, parsePs2AeImport, parsePs2AeManifest, type Ps2AeBatch, type Ps2AeReply } from '@/packages/contracts/ps2ae';
 import { PS2AE_PLAN_HEADER, parsePs2AePlan } from '@/packages/contracts/ps2ae-motion';
 
 export const runtime = 'nodejs';
@@ -50,7 +50,12 @@ export async function POST(request: Request) {
     if (!ticket || ticket.length > 8192 || !settings || request.headers.has('X-Sanmao-PS2AE-Files') || await hasPayload(request)) {
       return error(400, '仅支持导入已生成的 PSD。');
     }
-    const reply = await ps2AeApplication.send(true, request.signal, ticket, settings);
+    // Flush the launch acknowledgement without closing the JSON response or starting a second job.
+    let onDispatched: (() => void) | undefined;
+    const launched = new Promise<null>(resolve => { onDispatched = () => resolve(null); });
+    const result = ps2AeApplication.send(true, request.signal, ticket, settings, onDispatched);
+    const reply = await Promise.race([result, launched]);
+    if (!reply) return waitingForDesktop(result, 'ae');
     return Response.json(reply, { status: reply.status === 'blocked' ? 403 : reply.status === 'missing' ? 404 : 200, headers });
   }
   if (prefs !== null) return error(400, '此操作不接受 AE 导入设置。');
@@ -92,10 +97,10 @@ export async function POST(request: Request) {
     const codes: Partial<Record<Ps2AeReply['status'], number>> = { busy: 409, invalid: 400, unavailable: 503, blocked: 403, failed: 503 };
     return Response.json(early, { status: codes[early.status] ?? 200, headers });
   }
-  return waitingForPhotoshop(result);
+  return waitingForDesktop(result, 'ps');
 }
 
-function waitingForPhotoshop(result: Promise<Ps2AeReply>) {
+function waitingForDesktop(result: Promise<Ps2AeReply>, host: 'ps' | 'ae') {
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
@@ -105,9 +110,12 @@ function waitingForPhotoshop(result: Promise<Ps2AeReply>) {
       timer = setInterval(keepAlive, 15_000);
       void result.then(reply => {
         if (timer) { controller.enqueue(encoder.encode(JSON.stringify(reply))); controller.close(); }
-      }, () => { if (timer) controller.error(new Error('Photoshop 未返回处理结果')); }).finally(() => clearInterval(timer));
+      }, () => { if (timer) controller.error(new Error(host === 'ae' ? '未收到 AE 回执' : 'Photoshop 未返回处理结果')); }).finally(() => clearInterval(timer));
     },
     cancel() { clearInterval(timer); timer = undefined; },
   });
-  return new Response(stream, { headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' } });
+  return new Response(stream, { headers: {
+    ...headers, 'Content-Type': 'application/json; charset=utf-8',
+    ...(host === 'ae' && { [PS2AE_DISPATCHED_HEADER]: '1', 'Cache-Control': 'private, no-store, no-transform' }),
+  } });
 }

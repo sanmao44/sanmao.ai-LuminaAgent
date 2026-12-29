@@ -45,6 +45,11 @@ function designManifest(files: readonly File[]) {
   return encodeURIComponent(JSON.stringify(files.map(({ name, size }) => ({ name, size }))));
 }
 
+// File inputs hide absolute paths. Equal metadata is a hint, never proof of identity.
+export function designIdentityHint(file: File) {
+  return JSON.stringify([file.name, file.size, file.lastModified, file.webkitRelativePath || '']);
+}
+
 export function splitDesignFiles(input: ArrayLike<File>, invoked = false) {
   const designs: File[] = [], other: File[] = [];
   for (const file of Array.from(input)) (invoked && isPhotoshopFile(file) ? designs : other).push(file);
@@ -60,7 +65,7 @@ export async function sendDesigns(files: File[], signal: AbortSignal, plan?: Ps2
   const headers: Record<string, string> = {};
   if (plan) {
     const header = JSON.stringify(plan);
-    if (!parsePs2AePlan(header, files.length)) return { status: 'invalid', message: '分层设置与当前选稿不匹配，请重新预检。' };
+    if (!parsePs2AePlan(header, files.length)) return { status: 'invalid', message: '分层设置与当前选稿不匹配，请重新读取图层。' };
     headers[PS2AE_PLAN_HEADER] = header;
   }
   if (!files.length) {

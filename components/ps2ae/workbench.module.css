@@ -35,7 +35,7 @@
 .nav, .header, .summary, .footer { justify-content: space-between; }
 .nav, .header, .actions { flex-wrap: wrap; }
 .nav { min-height: 30px; }
-.nav > a { letter-spacing: .025em; font-size: 13px; font-weight: 600; }
+.nav > :is(a, button) { letter-spacing: .025em; font-size: 13px; font-weight: 600; }
 .status { display: inline-flex; align-items: center; gap: 8px; color: var(--modern-secondary); font-size: 12px; }
 .status::before, .progress i { display: inline-block; content: ''; border-radius: 50%; background: var(--modern-muted); width: 7px; height: 7px; }
 .status[data-ready=true]::before { background: #46b58a; box-shadow: 0 0 0 4px #42b88218; }
@@ -90,6 +90,11 @@
 .export .primary { width: 100%; }
 .export p { font-size: 12px; line-height: 1.55; text-align: center; color: var(--modern-secondary); margin-top: 10px; }
 .summary { color: var(--modern-secondary); font-size: 12px; margin-bottom: 12px; }
+.forecast, .recheck { font-size: 12px; line-height: 1.6; margin-bottom: 8px; }
+.forecast { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; color: var(--modern-ink); text-wrap: pretty; }
+.forecast button { color: var(--modern-accent-ink); min-height: 26px; font-size: 12px; gap: 4px; }
+.forecast span + button { margin-inline-start: auto; }
+.recheck { color: var(--modern-accent); }
 .fileHead, .queue li { gap: 9px; font-size: 14px; padding: 0 2px; }
 .fileHead svg, .queue li svg { flex: none; }
 .page bdi { flex: 1; min-width: 0; }
@@ -133,7 +138,7 @@
   .page[data-inspecting=true] .header h1 { font-size: 26px; }
   .page[data-inspecting=true] .side { gap: 14px; padding: 18px; }
   .page[data-inspecting=true] .export { padding-top: 14px; }
-  .export { position: sticky; bottom: 0; background: var(--modern-panel); z-index: 1; padding-bottom: 10px; margin-bottom: -10px; }
+  .page[data-inspecting=false] .export { position: sticky; bottom: 0; background: var(--modern-panel); z-index: 1; padding-bottom: 10px; margin-bottom: -10px; }
 }
 @media (min-width: 811px) and (max-height: 840px) {
   .wrap { padding: 14px 0 18px; }
@@ -153,8 +158,8 @@
   .stage { padding: 13px; }
   .header { margin: 20px 0; }
   .side, .guide { gap: 14px; }
-  .page[data-source=true] .wrap { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
-  .page[data-source=true] .export .primary {
+  .page[data-source=true][data-inspecting=false] .wrap { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
+  .page[data-source=true][data-inspecting=false] .export .primary {
     position: fixed;
     z-index: 2;
     bottom: calc(12px + env(safe-area-inset-bottom));

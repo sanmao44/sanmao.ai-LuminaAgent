@@ -21,7 +21,8 @@ var PSAEProof = (function () {
         walk(nodes, function (n, parent) {
             count++;
             add([n.id, parent, n.kind, n.name, n.visible, n.clip, n.mode, n.opacity, n.fill, n.bounds, n.mask, n.fx,
-                n.preview, n.linked, n.filters, n.board, n.rect, n.vectorMask, n.pixelMask, !!n.lock]);
+                n.preview, n.linked, n.filters, n.board, n.rect, n.vectorMask, n.pixelMask, !!n.lock,
+                n.maskEnabled, n.maskLinked, n.maskDensity, n.maskFeather]);
         });
         return (sum >>> 0).toString(36) + '-' + count.toString(36);
     }
@@ -30,22 +31,29 @@ var PSAEProof = (function () {
         nodes = nodes || PSAE.scan();
         var key = revision(doc, nodes, request.current);
         if (request.revision && request.revision !== key)
-            throw Error('当前文档或图层结构已变化，请重新预检后再操作。');
+            throw Error('当前文档或图层结构已变化，请重新读取图层后再操作。');
         var byId = {}, parents = {}, rules = request.rules || [], outer = {}, hidden = {};
         if (rules.length) {
             var scopes = PSAEPlan.scopes(nodes, doc.width.as('px'), doc.height.as('px'));
             for (var i = 0; i < scopes.length; i++) PSAEPlan.partition(scopes[i]);
         }
+        var targets = rules.length ? PSAEPlan.maskTargets(nodes) : {};
         walk(nodes, function (n, parent, depth, off) { byId[n.id] = n; parents[n.id] = parent; hidden[n.id] = off; });
         for (var j = 0; j < rules.length; j++) {
             var n = byId[rules[j].id];
+            if (rules[j].action === 'matte') {
+                if (!n || !targets[n.id])
+                    throw Error('该层无法独立拆出遮罩，请重新读取图层并检查蒙版、剪贴和图层效果。');
+                outer[n.id] = true;
+                continue;
+            }
             if (!n || n.board || n.page || n.containsPage || (rules[j].action !== 'protect' && (!n.children || hidden[n.id] || n.clip)))
-                throw Error('所选图层已变化，请重新预检。');
+                throw Error('所选图层已变化，请重新读取图层。');
             if (rules[j].action === 'protect' || rules[j].action === 'composite') outer[n.id] = true;
         }
         for (j = 0; j < rules.length; j++) {
             for (var p = parents[rules[j].id]; p; p = parents[p]) {
-                if (outer[p]) throw Error('组内存在冲突的单独设置，请先取消上级组的保护或合并。');
+                if (outer[p]) throw Error('组内存在冲突的单独设置，请先取消上级组的保护、合并或独立遮罩。');
             }
         }
         return key;
@@ -58,8 +66,9 @@ var PSAEProof = (function () {
         function apply(ops) {
             for (var i = 0; i < ops.length; i++) {
                 var op = ops[i], label = op.dual ? 'dual' : op.type;
+                if (op.decoration) { tag(op.stack, 'decoration'); continue; }
                 if (op.children) apply(op.children);
-                else if (op.type === 'retain') tag(op.stack, 'retain');
+                else if (op.type === 'retain' || op.type === 'matte') tag(op.stack, 'retain');
                 else if (op.type === 'bake' || op.type === 'split') tag(op.stack, 'inside');
                 labels[op.base.id] = label;
             }
@@ -117,10 +126,11 @@ var PSAEProof = (function () {
         return byId;
     }
     function trialChange(move, chain) {
+        if (move.mask) return PSAEMaskExport.trial(move, PSAE.select);
         var ids = [], i, target;
-        if (move.stack && !chain) throw Error('剪贴关系已变化，请更新预检。');
+        if (move.stack && !chain) throw Error('剪贴关系已变化，请重新读取图层。');
         if (move.stack) {
-            if (chain.length > 128) throw Error('剪贴组超过 128 层，请改为预检上级组。');
+            if (chain.length > 128) throw Error('剪贴组超过 128 层，请改选上级组试移。');
             for (i = 0; i < chain.length; i++) {
                 var n = chain[i];
                 if (n.board || n.page || n.containsPage) throw Error('剪贴组跨越画板或独立版面，无法整体试移。');
@@ -177,22 +187,30 @@ var PSAEProof = (function () {
             var nodes = PSAE.scan(), key = check(doc, request, nodes);
             var w = Math.round(doc.width.as('px')), h = Math.round(doc.height.as('px'));
             var labels = projection(nodes, w, h, request), boxes = pickBounds(nodes), chains = clipChains(nodes);
+            var targets = PSAEPlan.maskTargets(nodes);
             var rows = [], total = 0, move = request.move, movable = false;
             walk(nodes, function (n, parent, depth, hidden) {
                 total++;
                 if (total > limit) return;
                 var b = boxes[n.id], chain = chains[n.id], base = chain && chain[chain.length-1];
                 if (move && move.id === n.id && !hidden && !n.board && !n.page && !n.containsPage &&
-                    (move.hide || (n.kind !== 2 && b[2] > b[0] && b[3] > b[1]))) movable = true;
+                    (!move.mask || (n.pixelMask && n.maskEnabled)) &&
+                    (move.hide || move.mask === 'disable' || (n.kind !== 2 && b[2] > b[0] && b[3] > b[1]))) movable = true;
                 var flags = (n.children ? 1 : 0) + (hidden ? 2 : 0) + (n.clip ? 4 : 0) +
                     ((n.mask || n.fx || n.filters) ? 8 : 0) + (n.linked ? 16 : 0) +
                     (n.pixelMask ? 32 : 0) + (n.vectorMask ? 64 : 0) + (n.fx ? 128 : 0) +
                     (n.filters || n.filterMask ? 256 : 0) + (n.lock ? 512 : 0);
-                rows.push([n.id, parent, depth, n.kind, flags, labels[n.id] || 'unknown',
+                var extended = n.pixelMask && typeof request.settings.splitMasks === 'boolean';
+                if (extended) flags += (n.maskEnabled ? 0 : 1024) + (n.maskLinked ? 0 : 2048) +
+                    (targets[n.id] ? 4096 : 0);
+                var row = [n.id, parent, depth, n.kind, flags, labels[n.id] || 'unknown',
                     Math.round(b[0]), Math.round(b[1]), Math.round(b[2]), Math.round(b[3]), base ? base.id : 0,
-                    n.mode || 'unknown', n.opacity, n.fill, safeName(n.name)].join('\t'));
+                    n.mode || 'unknown', n.opacity, n.fill];
+                if (extended) row.push(n.maskDensity, Math.round(n.maskFeather * 100));
+                row.push(safeName(n.name));
+                rows.push(row.join('\t'));
             },0,0,false,chains);
-            if (move && !movable) throw Error('请选择可见的图层或图层组预检。');
+            if (move && !movable) throw Error('请选择可见的图层或图层组试移。');
             thumbnail(doc, new File(root + '/original.png'));
             if (move) {
                 trial = doc.duplicate('PS2AE move ' + new Date().getTime(), false);
