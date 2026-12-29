@@ -17,6 +17,8 @@ export type VideoTask = {
   providerUsage?: ProviderTokenUsage;
   providerResponse?: unknown;
   modelId: string;
+  /** Reject a different runtime during a delayed submission or retry. */
+  exactModel?: boolean;
   modelName?: string;
   operation: 'generate' | 'edit' | 'extend';
   source?: GenerationSource;

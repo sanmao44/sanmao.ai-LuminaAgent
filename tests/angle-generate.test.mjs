@@ -36,6 +36,7 @@ function harness(options = {}) {
   const runtime = options.runtime || { provider: { id: 'test-provider', name: 'Test' }, model: { id: 'test-edit', rawId: 'gpt-image-2', displayName: 'Test Edit', capabilities: ['generate', 'edit', 'reference'] } };
   const route = load(routeSource, {
     '@/lib/angle-control': angle,
+    '@/apps/api/agent-connect-models': { resolveConnectModel: async () => options.connectChoice },
     '@/lib/cangyuan-image-capabilities': cangyuanImageCapabilities,
     '@/lib/65535-image-capabilities': image65535Capabilities,
     '@/lib/65535-image-layer-results': {
@@ -132,10 +133,24 @@ function harness(options = {}) {
   return {
     calls,
     post: body => route.POST(new Request('http://localhost/api/generate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(options.connectChoice ? { 'x-sanmao-agent-connect': 'stdio' } : {}) }, body: JSON.stringify(body),
     })),
   };
 }
+test('external image pins cannot switch to an unrelated runtime or load failover candidates', async () => {
+  const blocked = harness({ connectChoice: { error: 'disabled' } });
+  assert.equal((await blocked.post({ prompt: 'demo' })).status, 403);
+  assert.equal(blocked.calls.modelLookups.length, 0);
+  const wrong = harness({ connectChoice: { id: 'missing-model', exact: true } });
+  assert.ok((await wrong.post({ prompt: 'demo' })).status >= 400);
+  assert.equal(wrong.calls.generations.length, 0);
+  const pinned = harness({ connectChoice: { id: 'test-edit', exact: true }, generationImages: [{ url: 'https://example.test/result.png' }] });
+  assert.equal((await pinned.post({ prompt: 'demo', model: 'auto' })).status, 200);
+  assert.equal(pinned.calls.generations.length, 1);
+  assert.ok(pinned.calls.modelLookups.every(id => id === 'test-edit'));
+  assert.deepEqual(pinned.calls.candidateLookups, []);
+});
+
 const reference = 'data:image/png;base64,b3JpZ2luYWw=';
 const guide = 'data:image/png;base64,Z3VpZGU=';
 const camera = (values = {}, view = {}) => ({

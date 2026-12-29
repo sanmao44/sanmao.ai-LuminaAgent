@@ -1094,6 +1094,7 @@ export async function patchSettings(patch: Partial<AppSettings>) {
       if ('imageStoragePath' in patch) state.settings.imageStoragePath = await prepareImageStoragePath(String(patch.imageStoragePath || ''), state.settings.imageStoragePath);
       if ('videoStoragePath' in patch) state.settings.videoStoragePath = String(patch.videoStoragePath || '').trim();
     }
+    if (patch.agentConnectModels) state.settings.agentConnectModels = { ...patch.agentConnectModels };
     if ('skillsEnabled' in patch) state.settings.skillsEnabled = Boolean(patch.skillsEnabled);
     if ('skillsAutoApprove' in patch) state.settings.skillsAutoApprove = Boolean(patch.skillsAutoApprove);
     // 审批档位只认三个已知值：写进来一个拼错的字符串等于静默降级到默认档，不如在这里归一化。

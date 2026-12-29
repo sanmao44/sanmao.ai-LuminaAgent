@@ -39,6 +39,11 @@ export async function POST(request: Request) {
     const raw = body && typeof body === 'object' && !Array.isArray(body)
       ? body as Record<string, unknown>
       : {};
+    if (request.headers.get('x-sanmao-agent-connect') === 'stdio') {
+      const external = await (await import('@/apps/api/agent-connect-models')).resolveConnectModel('audio', String(raw.modelId || 'auto'));
+      if ('error' in external) return Response.json({ error: external.error }, { status: 403 });
+      raw.modelId = external.id;
+    }
     const prompt = typeof raw.text === 'string' ? raw.text.trim() : '';
     const preview = raw.preview === true;
     if (preview && prompt !== SPEECH_VOICE_PREVIEW_TEXT) {

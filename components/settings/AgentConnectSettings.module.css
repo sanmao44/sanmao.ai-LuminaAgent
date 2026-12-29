@@ -49,20 +49,6 @@
   font-weight: 700;
 }
 
-.capabilities {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.capabilities span {
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: var(--panel-2);
-  color: var(--text);
-  font-size: 12px;
-}
-
 .config {
   min-width: 0;
   max-width: 100%;
@@ -99,21 +85,87 @@
   margin-top: 10px;
 }
 
-.configActions {
+.actions,
+.rowHead,
+.options label {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  min-width: 0;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.configActions small {
-  flex-basis: 100%;
-  line-height: 1.5;
+.actions,
+.rowHead { flex-wrap: wrap; }
+.rowHead { justify-content: space-between; }
+.rowHead strong,
+.options label { color: var(--text); }
+.rowHead code {
+  margin-inline-start: 6px;
+  color: var(--accent-text);
+  font: 700 16px var(--font-mono, monospace);
+  letter-spacing: .06em;
+  user-select: all;
 }
+
+.modelGrid,
+.checkGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 12px 18px;
+  min-width: 0;
+}
+
+.modelGrid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(245px, 40%)), 1fr)); }
+
+.modelGrid label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.connection,
+.options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.connection { padding-top: 14px; border-top: 1px solid var(--line); }
+.options legend { padding: 0 0 10px; font-size: 13px; color: var(--text-2); }
+.options label { cursor: pointer; min-height: 28px; }
+.options input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.warning { margin: 0; color: var(--warning); font-size: 13px; line-height: 1.65; }
+
+.card select,
+.secondary {
+  padding: 8px 12px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.modelGrid select { width: 100%; text-overflow: ellipsis; }
+.card :is(select, input, .secondary):focus-visible { outline: 2px solid var(--modern-focus, var(--accent)); outline-offset: 3px; }
+.secondary { flex: none; background: var(--panel); }
+.secondary:hover:not(:disabled) { background: var(--panel-2); border-color: var(--accent); }
+.card :is(select, .secondary):disabled { opacity: .6; cursor: not-allowed; }
 
 .primaryButton {
   display: inline-flex;

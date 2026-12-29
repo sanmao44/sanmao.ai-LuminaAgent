@@ -87,8 +87,8 @@ const categories: readonly CategoryDescription[] = [
     label: '智能体接入',
     summary: 'Codex、Claude 等',
     title: '智能体接入',
-    description: '配置一次后，通过稳定的 MCP 工具调用平台当前可用的图片、视频和音频生成能力。',
-    saveHint: '模型随平台自动更新',
+    description: '为本机智能体指定模型，按连接授权使用 MCP 服务。',
+    saveHint: '扩展权限可随时撤销',
   },
 ];
 
@@ -119,7 +119,7 @@ export default function SettingsWorkspace(props: SettingsWorkspaceProps) {
       <div className={styles.contentArea}>
         {categories.map((category) => {
           const content = category.id === 'agentConnect'
-            ? <AgentConnectSettings />
+            ? <AgentConnectSettings active={activeCategory === 'agentConnect'} />
             : category.id === 'agentCapabilities'
               ? props.agentCapabilities
             : props[category.id as keyof SettingsWorkspaceProps];

@@ -12,6 +12,7 @@ import { runTaskLifecycle } from './task-lifecycle';
 export type VideoTaskRunner = (taskId: string) => Promise<VideoTask | null>;
 export type VideoGenerationOptions = {
   modelId?: string;
+  exactModel?: boolean;
   input: VideoGenerationInput;
   idempotencyKey?: string;
   source?: GenerationSource;

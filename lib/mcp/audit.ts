@@ -76,15 +76,16 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g,
 ];
 
+export function redactMcpSecrets(text: string) {
+  for (const pattern of SECRET_PATTERNS) {
+    text = text.replace(pattern, (_match, prefix: string | number) => (typeof prefix === 'string' ? `${prefix}***` : '***'));
+  }
+  return text;
+}
+
 /** 把一段文本压成可落盘的摘要：折叠空白 → 遮蔽凭据 → 截断。 */
 export function summarizeMcpAuditText(value: unknown) {
-  let text = String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  for (const pattern of SECRET_PATTERNS) {
-    text = text.replace(pattern, (match, prefix: string) => (prefix ? `${prefix}***` : '***'));
-  }
-  return text.slice(0, MCP_AUDIT_MAX_SUMMARY_CHARS);
+  return redactMcpSecrets(String(value ?? '').replace(/\s+/g, ' ').trim()).slice(0, MCP_AUDIT_MAX_SUMMARY_CHARS);
 }
 
 /** 单个分片到上限就换下一个：这样每个文件都受 5MB 约束，读的时候也不会一次吞下整天的量。 */

@@ -1,0 +1,358 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { createTsRequire } from './ts-require.mjs';
+
+const dataDir = await mkdtemp(path.join(tmpdir(), 'sanmao-connect-'));
+process.env.SANMAO_DATA_DIR = process.env.SANMAO_PROVIDER_CONFIG_DIR = dataDir;
+process.env.SANMAO_NETWORK_MODE = 'local';
+delete process.env.SANMAO_ADMIN_PASSWORD;
+after(() => rm(dataDir, { recursive: true, force: true }));
+
+const key = () => randomBytes(32).toString('hex');
+const server = { id: 'notes', name: 'Notes', transport: 'http', enabled: true, allowWrite: true,
+  url: 'https://invalid.test/notes', headers: { 'X-Private': 'fake-fixture-value' }, enabledTools: ['lookup', 'write'] };
+const servers = [server, { ...server, id: 'private', enabled: false }, { ...server, id: 'viewer', allowWrite: false }];
+const tools = ['lookup', 'write', 'hidden'].map(name => ({ name, description: name + ' fake-fixture-value',
+  annotations: { readOnlyHint: name === 'lookup' }, inputSchema: { type: 'object', properties: { title: { type: 'string' } } } }));
+const calls = [];
+let duringDiscovery;
+const model = (kind, id, capabilities = []) => ({ kind, id, rawId: id, displayName: id, providerId: 'studio', providerName: 'Studio',
+  enabled: true, published: true, capabilities });
+const state = { settings: { agentModelId: 'another' }, providers: [{ id: 'studio', modelLibraryEnabled: true }], models: [
+  model('chat', 'custom'), model('chat', 'another'), model('chat', 'jev-1.14'), model('image', 'photo', ['generate', 'edit']),
+  model('video', 'clip', ['video-generate']), model('audio', 'voice', ['speech']), model('audio', 'music', ['music']),
+  { ...model('image', 'draft', ['generate']), published: false }, { ...model('chat', 'disabled'), enabled: false },
+  { ...model('chat', 'unlinked'), providerId: 'removed' },
+] };
+const pins = { chat: 'custom', image: 'photo', video: 'clip', audio: 'off' };
+const chats = [], videos = [], speeches = [];
+let runtimeId;
+const load = createTsRequire(process.cwd(), {
+  '@/lib/mcp/store': { listMcpServers: () => servers },
+  '@/lib/mcp/client': {
+    listMcpServerTools: async () => { await duringDiscovery?.(); return tools; },
+    callMcpTool: async (target, name, args) => {
+      calls.push({ server: target.id, name, args });
+      return { text: 'ok fake-fixture-value', isError: false };
+    },
+  },
+  '@/lib/repositories/provider-config-repository': { providerConfigRepository: { getPublicState: async () => state } },
+  '@/lib/store': {
+    patchSettings: async patch => Object.assign(state.settings, patch),
+    getRuntimeModel: async id => ({ model: state.models.find(item => item.id === (runtimeId ?? id)) }),
+  },
+  '@/lib/runtime-operation': { beginRuntimeRequest: async () => async () => {}, RuntimeDrainingError: class extends Error {} },
+  './agent-composition': { createAgentApplicationComposition: () => ({
+    invokeSpecificChatModel: async (selected, body) => {
+      chats.push({ id: selected.model.id, body });
+      return { choices: [{ message: { content: 'hello' } }] };
+    },
+  }) },
+  '@/apps/worker/task-entry': { runVideoGeneration: async input => { videos.push(input); return { id: 'v1', status: 'queued' }; } },
+  '@/apps/api/audio-synthesis-composition': { synthesizeCanvasNarration: async input => {
+    speeches.push(input); return { data: new Uint8Array(), modelName: 'Voice', storageUrl: '/api/storage/audio?name=a.mp3', contentType: 'audio/mpeg' };
+  } },
+  '@/lib/generation-log': { startGenerationLog: async () => 'test', finishGenerationLog: async () => {},
+    listGenerationLogsPage: async (limit, offset) => ({ limit, offset, hasMore: true, logs: [
+      { id: 'private-log', mode: 'llm', prompt: 'private text' },
+      { id: 'img1', mode: 'generate', prompt: 'private text', imageUrls: ['/api/storage/file?name=test.png&extra=private', 'https://invalid.test/result'] },
+    ] }),
+  },
+});
+const route = load('./app/api/agent-connect/access/route');
+const { createAgentConnectAccess } = load('@/apps/api/agent-connect-access');
+const { resolveConnectModel } = load('@/apps/api/agent-connect-models');
+const { setToolApprovalPolicy } = load('@/lib/agent/approval');
+const origin = 'http://127.0.0.1:3210';
+const endpoint = origin + '/api/agent-connect/access';
+const request = (url, method, headers, body) => new Request(url, { method,
+  headers: { 'content-type': 'application/json', ...headers }, body: method === 'GET' ? undefined : JSON.stringify(body) });
+const browser = (body, query = '', extra = {}) => {
+  const method = body ? 'PATCH' : 'GET';
+  return route[method](request(endpoint + query, method, { 'sec-fetch-site': 'same-origin', origin, ...extra }, body));
+};
+const agent = (secret, body, extra = {}) => route.POST(request(endpoint, 'POST', { authorization: 'Bearer ' + secret, ...extra }, body));
+const apply = { action: 'request', client: 'Test MCP' };
+const invoke = (tool, serverId = 'notes') => ({ action: 'call', serverId, tool, arguments: { title: 'demo' } });
+const revoke = requestId => browser({ action: 'revoke', requestId });
+async function approve(code, options = {}) {
+  const { connections, services } = await (await browser()).json();
+  const { requestId } = connections.find(item => item.code === code);
+  const decision = { action: 'approve', requestId, mode: 'read', minutes: 60, mediaModels: false, history: false, chat: false,
+    services: services.map(({ id, revision }) => ({ id, revision })), ...options };
+  const response = await browser(decision);
+  assert.equal(response.status, 200);
+  return decision;
+}
+
+test('management requires the local same-origin admin; the stdio channel cannot authorize itself', async () => {
+  const secret = key();
+  assert.equal((await browser(null, '', { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await browser(null, '', { 'x-forwarded-for': '192.0.2.1' })).status, 403);
+  assert.equal((await browser(null, '', { host: 'example.test' })).status, 403);
+  assert.equal((await browser(pins, '?view=models', { origin: 'http://localhost:3000' })).status, 403);
+  process.env.SANMAO_NETWORK_MODE = 'lan';
+  try { assert.equal((await browser()).status, 403); } finally { process.env.SANMAO_NETWORK_MODE = 'local'; }
+  assert.equal((await agent(secret, apply, { origin })).status, 403);
+  assert.equal((await agent(secret, { ...apply, mode: 'full' })).status, 400);
+  assert.equal((await agent(secret, { action: 'approve' })).status, 400);
+  assert.equal((await agent(secret, { action: 'call', payload: 'x'.repeat(132000) })).status, 413);
+  assert.equal((await agent(secret, invoke('lookup'))).status, 403);
+  const pending = await (await agent(secret, apply)).json();
+  assert.match(pending.code, /^[A-F0-9]{8}$/u);
+  assert.equal(pending.requestId, undefined);
+  const settings = await (await browser()).json();
+  assert.deepEqual(settings.services.map(item => item.id), ['notes', 'viewer']);
+  assert.ok(!JSON.stringify(settings).includes(secret));
+  assert.doesNotMatch(JSON.stringify(settings), /fake-fixture|invalid\.test/u);
+  assert.equal((await agent(secret, { action: 'models' })).status, 403);
+  const decision = await approve(pending.code);
+  assert.equal((await agent(secret, decision)).status, 400);
+  assert.equal((await browser({ ...decision, mode: 'full' })).status, 409);
+  const same = await (await agent(secret, { ...apply, client: 'Other' })).json();
+  assert.equal(same.mode, 'read');
+  assert.equal(same.code, pending.code);
+  assert.equal((await agent(key(), invoke('lookup'))).status, 403);
+  assert.equal((await agent(secret, { action: 'history' })).status, 403);
+  assert.equal((await agent(secret, { action: 'chat', prompt: 'hello' })).status, 403);
+  const list = await (await agent(secret, { action: 'list', serverId: 'notes' })).json();
+  assert.deepEqual(list.tools.map(item => item.name), ['lookup']);
+  assert.doesNotMatch(JSON.stringify(list), /fake-fixture/u);
+  assert.equal((await agent(secret, invoke('write'))).status, 403);
+  assert.equal((await agent(secret, invoke('lookup', 'private'))).status, 403);
+  const result = await (await agent(secret, invoke('lookup'))).json();
+  assert.equal(result.result, 'ok ***', JSON.stringify(result));
+  assert.deepEqual(calls.map(item => item.name), ['lookup']);
+  await revoke(decision.requestId);
+  assert.equal((await agent(secret, invoke('lookup'))).status, 403);
+});
+
+test('full access still respects server restrictions, tool blocks, configuration revisions and revocation during discovery', async () => {
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { requestId } = await approve(code, { mode: 'full' });
+  const before = calls.length;
+  assert.equal((await agent(secret, invoke('write'))).status, 200);
+  assert.equal((await agent(secret, invoke('write', 'viewer'))).status, 403);
+  assert.equal((await agent(secret, invoke('hidden'))).status, 403);
+  setToolApprovalPolicy('mcp:notes:write', 'block');
+  try {
+    assert.equal((await agent(secret, invoke('write'))).status, 403);
+    const list = await (await agent(secret, { action: 'list', serverId: 'notes' })).json();
+    assert.deepEqual(list.tools.map(item => item.name), ['lookup']);
+  } finally { setToolApprovalPolicy('mcp:notes:write', 'ask'); }
+  server.name = 'Changed';
+  try { assert.equal((await agent(secret, invoke('write'))).status, 403); } finally { server.name = 'Notes'; }
+  duringDiscovery = () => revoke(requestId);
+  try { assert.equal((await agent(secret, invoke('write'))).status, 403); } finally { duringDiscovery = undefined; }
+  assert.equal(calls.length, before + 1);
+});
+
+test('pairing expires without renewal; changes to filesystem write roots invalidate both pending and active grants', async () => {
+  let time = Date.now(), roots = [];
+  const access = createAgentConnectAccess({ now: () => time, servers: () => [{ ...server, catalogId: 'filesystem' }], writeRoots: () => roots });
+  const secret = key();
+  await access.request(secret, 'Fixture');
+  const pending = await access.settings();
+  const { requestId } = pending.connections.find(item => item.client === 'Fixture');
+  const decision = { action: 'approve', mode: 'full', mediaModels: false, history: false, chat: false, minutes: 60, requestId, services: pending.services };
+  roots = ['demo'];
+  await assert.rejects(access.decide(decision), { status: 409 });
+  time += 300000;
+  await assert.rejects(access.decide(decision), { status: 409 });
+  assert.equal((await access.status(secret)).state, 'unpaired');
+  await access.request(secret, 'Fixture');
+  const renewed = await access.settings();
+  await access.decide({ ...decision, requestId: renewed.connections[0].requestId, services: renewed.services });
+  assert.equal((await access.require(secret)).servers.length, 1);
+  roots = [];
+  assert.equal((await access.require(secret)).servers.length, 0);
+  time += 3599999;
+  await access.request(secret, 'Fixture');
+  time++;
+  await assert.rejects(access.require(secret), { status: 403 });
+});
+
+test('directory-scoped access performs real text edits only with explicit write permission and stops on root change', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sanmao-connect-edit-'));
+  const { addFilesystemRoot, setFilesystemRootWrite, removeFilesystemRoot } = load('@/lib/mcp/filesystem-roots');
+  t.after(async () => {
+    servers.pop(); tools.pop(); removeFilesystemRoot(dir);
+    await rm(dir, { recursive: true, force: true });
+  });
+  servers.push({ id: 'fs', name: 'Files', catalogId: 'filesystem', transport: 'stdio', enabled: true, allowWrite: true });
+  tools.push({ name: 'edit_file', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } });
+  addFilesystemRoot(dir, { write: true });
+  const file = path.join(dir, 'draft.txt');
+  await writeFile(file, 'before');
+  const edit = (target, dryRun) => ({ action: 'call', serverId: 'fs', tool: 'edit_file', arguments: {
+    path: target, edits: [{ oldText: 'before', newText: 'after' }], dryRun,
+  } });
+  const secret = key();
+  const pair = async mode => approve((await (await agent(secret, apply)).json()).code, { mode });
+  const read = await pair('read');
+  assert.equal((await agent(secret, edit(file, false))).status, 403);
+  await revoke(read.requestId);
+  const full = await pair('full');
+  assert.ok((await agent(secret, edit(path.join(dir, '.env'), false))).status >= 400);
+  assert.ok((await agent(secret, edit(path.join(dataDir, 'not-authorized.txt'), false))).status >= 400);
+  assert.ok((await agent(secret, edit(file))).status >= 400);
+  assert.equal((await agent(secret, edit(file, true))).status, 200);
+  assert.equal(await readFile(file, 'utf8'), 'before');
+  const applied = await agent(secret, edit(file, false));
+  assert.equal(applied.status, 200, await applied.text());
+  assert.equal(await readFile(file, 'utf8'), 'after');
+  setFilesystemRootWrite(dir, false);
+  assert.equal((await agent(secret, edit(file, false))).status, 403);
+  await revoke(full.requestId);
+});
+
+test('custom selections only accept published models of the right kind and do not change studio defaults', async () => {
+  const query = '?view=models';
+  const { selection, options } = await (await browser(undefined, query)).json();
+  assert.deepEqual(selection, { chat: 'auto', image: 'auto', video: 'auto', audio: 'auto' });
+  assert.deepEqual(options.map(item => item.id), ['custom', 'another', 'photo', 'clip', 'voice']);
+  for (const chat of ['photo', 'disabled', 'jev-1.14', 'unlinked']) {
+    assert.equal((await browser({ ...pins, chat }, query)).status, 400);
+  }
+  assert.equal((await browser(pins, query)).status, 200);
+  assert.deepEqual((await (await browser(undefined, query)).json()).selection, pins);
+  assert.equal(state.settings.agentModelId, 'another');
+  assert.deepEqual(await resolveConnectModel('image', 'auto'), { id: 'photo', exact: true });
+  assert.ok((await resolveConnectModel('chat', 'another')).error);
+  assert.ok((await resolveConnectModel('audio', 'voice')).error);
+  state.models[0].enabled = false;
+  try { assert.ok((await resolveConnectModel('chat')).error); } finally { state.models[0].enabled = true; }
+});
+
+test('media model selection does not require access to private generation history or other services', async () => {
+  await browser(pins, '?view=models');
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { requestId } = await approve(code, { services: [], mediaModels: true });
+  const catalog = await (await agent(secret, { action: 'models' })).json();
+  assert.deepEqual(catalog.models.map(item => item.id), ['photo', 'clip']);
+  assert.equal((await agent(secret, { action: 'history' })).status, 403);
+  assert.equal((await agent(secret, { action: 'chat', prompt: 'test' })).status, 403);
+  assert.equal((await agent(secret, invoke('lookup'))).status, 403);
+  await revoke(requestId);
+});
+
+test('external video and speech routes enforce user choices, but normal platform calls keep their own models', async () => {
+  await browser(pins, '?view=models');
+  const video = load('./app/api/video/generate/route');
+  const speech = load('./app/api/audio/speech/route');
+  const marked = { 'x-sanmao-agent-connect': 'stdio' };
+  const makeVideo = (model, headers = marked) => video.POST(request(origin + '/api/video/generate', 'POST', headers, { model, input: { prompt: 'demo' } }));
+  const speak = (headers = marked) => speech.POST(request(origin + '/api/audio/speech', 'POST', headers, { text: 'demo' }));
+  assert.equal((await makeVideo('custom')).status, 403);
+  assert.equal((await makeVideo('auto')).status, 202);
+  assert.equal((await makeVideo('other', {})).status, 202);
+  assert.deepEqual(videos.map(({ modelId, exactModel }) => [modelId, exactModel]), [['clip', true], ['other', undefined]]);
+  assert.equal((await speak()).status, 403);
+  assert.equal((await speak({})).status, 200);
+  await browser({ ...pins, audio: 'voice' }, '?view=models');
+  assert.equal((await speak()).status, 200);
+  assert.deepEqual(speeches.map(item => item.modelId), [undefined, 'voice']);
+});
+
+test('real MCP stdio transport pairs, discovers services, invokes approved tools and chat, and loses access on revoke', async t => {
+  await browser(pins, '?view=models');
+  const images = [];
+  const http = createServer(async (req, res) => {
+    try {
+      if (req.url === '/api/health') return res.end(JSON.stringify({ service: 'sanmao-ai-studio', version: 'test' }));
+      if (req.url === '/api/video/tasks/v1') return res.end(JSON.stringify({ task: {
+        id: 'v1', status: 'done', input: { prompt: 'private' }, providerResponse: { detail: 'private' },
+        localVideoPaths: ['private'], videoUrls: ['/api/storage/video?name=demo.mp4'],
+      } }));
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (req.url === '/api/agent-connect/access') {
+        const response = await route.POST(request('http://' + req.headers.host + req.url, 'POST', req.headers, body));
+        res.writeHead(response.status);
+        return res.end(await response.text());
+      }
+      if (req.url === '/api/video/generate') {
+        return res.end(JSON.stringify({ ok: true, task: { id: 'v1', modelId: body.model, status: 'pending', input: body.input } }));
+      }
+      if (req.url === '/api/generate') {
+        images.push({ body, source: req.headers['x-sanmao-agent-connect'] });
+        return res.end(JSON.stringify({ images: [{ url: '/api/storage/file?name=result.png' }] }));
+      }
+      res.writeHead(404).end();
+    } catch { res.writeHead(500).end(); }
+  });
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + http.address().port;
+  const client = new Client({ name: 'Test stdio', version: '1.0.0' });
+  t.after(async () => { await client.close(); http.close(); http.closeAllConnections(); });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.resolve('scripts/sanmao-agent-mcp-server.mjs')],
+    env: { SANMAO_AGENT_URL: url } }));
+  const call = async (name, args = {}, error = false) => {
+    const reply = await client.callTool({ name, arguments: args });
+    const text = reply.content[0].text;
+    assert.equal(Boolean(reply.isError), error, name + ': ' + text);
+    return error ? text : JSON.parse(text);
+  };
+  assert.equal((await client.listTools()).tools.length, 11);
+  const status = await call('sanmao_platform_status');
+  assert.equal(status.connection.state, 'unpaired');
+  assert.equal(status.connection.modelPolicy.audio, 'off');
+  assert.equal(status.connection.modelPolicy.chat, 'pinned');
+  assert.ok(!status.capabilities.includes('文字配音'));
+  assert.ok(!JSON.stringify(status).includes('custom'));
+  await call('sanmao_chat', { prompt: 'test' }, true);
+  await call('sanmao_list_models', {}, true);
+  await call('sanmao_generate_image', { prompt: 'demo', referenceImage: 'https://invalid.test/result' }, true);
+  await call('sanmao_generate_image', { prompt: 'demo' });
+  assert.equal(images[0].body.model, 'auto');
+  assert.equal(images[0].source, 'stdio');
+  const pending = await call('sanmao_request_access');
+  assert.equal(pending.state, 'pending');
+  const { requestId } = await approve(pending.code, { mediaModels: true, history: true, chat: true });
+  assert.equal((await call('sanmao_platform_status')).connection.state, 'active');
+  const list = await call('sanmao_list_models');
+  assert.deepEqual(list.models.map(item => item.id), ['custom', 'photo', 'clip']);
+  assert.ok(list.models.every(item => item.pinned));
+  assert.equal((await call('sanmao_list_tools')).services.length, 2);
+  assert.equal((await call('sanmao_list_tools', { serverId: 'notes', query: 'lookup' })).total, 1);
+  const toolArgs = { serverId: 'notes', tool: 'lookup', arguments: { title: 'demo' } };
+  assert.equal((await call('sanmao_call_tool', toolArgs)).result, 'ok ***');
+  await call('sanmao_call_tool', { ...toolArgs, tool: 'write' }, true);
+  const page = await call('sanmao_list_generations', { limit: 2 });
+  assert.equal(page.nextOffset, 2);
+  assert.deepEqual(page.logs[0].urls, [url + '/api/storage/file?name=test.png']);
+  assert.doesNotMatch(JSON.stringify(page), /invalid\.test|private/u);
+  await call('sanmao_chat', { prompt: 'test', modelId: 'another' }, true);
+  runtimeId = 'another';
+  try { await call('sanmao_chat', { prompt: 'test' }, true); } finally { runtimeId = undefined; }
+  assert.equal((await call('sanmao_chat', { prompt: 'test' })).text, 'hello');
+  assert.deepEqual(chats, [{ id: 'custom', body: { messages: [{ role: 'user', content: 'test' }] } }]);
+  await call('sanmao_generate_image', { prompt: 'demo', modelId: 'clip' }, true);
+  const image = await call('sanmao_generate_image', { prompt: 'demo', modelId: 'photo', referenceImages: [page.logs[0].urls[0]], aspectRatio: '16:9' });
+  assert.equal(image.images[0].url, url + '/api/storage/file?name=result.png');
+  assert.deepEqual(images[1].body.references, ['/api/storage/file?name=test.png']);
+  assert.equal(images[1].body.model, 'photo');
+  await call('sanmao_generate_image', { prompt: 'demo', referenceMode: 'reference-generate' }, true);
+  await call('sanmao_generate_image', { prompt: 'demo', referenceImage: page.logs[0].urls[0], referenceMode: 'reference-generate' });
+  assert.equal(images[2].body.imageOperation, 'reference-generate');
+  const submission = await call('sanmao_generate_video', { prompt: 'private', modelId: 'clip' });
+  assert.equal(submission.task.modelId, 'clip');
+  assert.doesNotMatch(JSON.stringify(submission), /private/u);
+  const task = await call('sanmao_get_video_task', { taskId: submission.task.id });
+  assert.deepEqual(task.task.videoUrls, [url + '/api/storage/video?name=demo.mp4']);
+  assert.doesNotMatch(JSON.stringify(task), /private/u);
+  await revoke(requestId);
+  await call('sanmao_call_tool', toolArgs, true);
+  await call('sanmao_chat', { prompt: 'test' }, true);
+  assert.equal(chats.length, 1);
+});

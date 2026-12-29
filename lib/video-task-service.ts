@@ -447,8 +447,9 @@ async function keepVideoSubmissionPending(task: VideoTask, error: unknown, provi
   });
 }
 
-export async function createVideoGeneration(options: { modelId?: string; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
+export async function createVideoGeneration(options: { modelId?: string; exactModel?: boolean; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
   const runtime = await getRuntimeVideoModel(options.modelId || 'auto');
+  if (options.exactModel && runtime?.model.id !== options.modelId) throw new Error('指定的视频模型不可用，未改用其他模型。');
   if (!runtime) throw new Error('没有可用的视频模型。请先在模型库启用并发布视频模型。');
   const cangyuanVideo = isCangyuanVideoProvider(runtime.provider);
   if (cangyuanVideo) validateCangyuanVideoInput(runtime.model.rawId, options.input, { requirePublicMedia: false });
@@ -486,6 +487,7 @@ export async function createVideoGeneration(options: { modelId?: string; input: 
   const created = await createVideoTask({
     providerId: runtime.provider.id,
     modelId: runtime.model.id,
+    ...(options.exactModel ? { exactModel: true } : {}),
     modelName: runtime.model.displayName,
     operation: input.operation || 'generate',
     source: options.source || 'workspace',
@@ -578,6 +580,7 @@ async function refreshVideoTaskOnce(id: string) {
     // background Worker or a separately loaded HTTP module cannot POST twice.
     if (task.errorCode !== 'VIDEO_SUBMISSION_RETRY') return failUnconfirmedVideoSubmission(task);
     const runtime = await getRuntimeVideoModel(task.modelId);
+    if (task.exactModel && runtime?.model.id !== task.modelId) return failTask(task, '指定的视频模型不可用，未改用其他模型。', 'MODEL_UNAVAILABLE');
     if (!runtime) return failTask(task, '视频服务商配置已删除', 'PROVIDER_NOT_FOUND');
     const claimed = await claimVideoTaskSubmission(id);
     if (!claimed) return findVideoTask(id);
@@ -692,6 +695,7 @@ async function retryVideoTaskOnce(id: string) {
   }
   try {
     return await createVideoGeneration({
+      ...(claim.task.exactModel ? { exactModel: true } : {}),
       modelId: claim.task.modelId, input: claim.task.input, source: claim.task.source, retryOf: claim.task.id,
       ...(claim.task.projectId ? { projectId: claim.task.projectId } : {}),
       ...(claim.task.canvasId ? { canvasId: claim.task.canvasId } : {}),
@@ -709,6 +713,7 @@ export async function retryFailedVideoTask(task: VideoTask, idempotencyKey: stri
   if (/(?:^|_)SUBMISSION_UNCONFIRMED$/.test(task.errorCode || '')) throw new Error('服务商提交结果未确认，未自动重新提交，以避免重复计费。');
   return createVideoGeneration({
     modelId: task.modelId,
+    ...(task.exactModel ? { exactModel: true } : {}),
     input: task.input,
     source: task.source,
     retryOf: task.id,

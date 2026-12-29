@@ -152,6 +152,7 @@ function createHarness(submissionErrors, videoTransport = 'openai-videos', rawMo
     finishedLogs,
     reviewInputs,
     task: (id) => id ? tasks.get(id) : currentTask,
+    changeRuntimeModel: id => { model.id = id; },
     makeRetryEligible: () => { patchTask({ nextPollAt: Date.now() - 1 }); },
     setProviderTaskId: (providerTaskId) => { patchTask({ providerTaskId }); },
     submitCount: () => submitCount,
@@ -414,6 +415,23 @@ test('an accepted response without a task handle is retained for diagnosis witho
   assert.deepEqual(task.providerResponse, providerResponse);
   assert.equal(harness.submitCount(), 1);
   await harness.loadService().refreshVideoTask('task-1');
+  assert.equal(harness.submitCount(), 1);
+});
+
+test('a pinned video request and delayed or manual retries cannot charge a different runtime', async () => {
+  const harness = createHarness([]);
+  const options = { modelId: 'model-1', exactModel: true, input: { prompt: 'demo' } };
+  await assert.rejects(harness.service.createVideoGeneration({ ...options, modelId: 'unavailable' }), /未改用其他模型/);
+  assert.equal(harness.submitCount(), 0);
+  harness.pushSubmissionError(new harness.VideoProviderError('queue full', { status: 503, code: 'AGNES_VIDEO_QUEUE_FULL', retryAfterMs: 20_000 }));
+  const task = await harness.service.createVideoGeneration(options);
+  assert.equal(task.exactModel, true);
+  assert.equal(task.errorCode, 'VIDEO_SUBMISSION_RETRY');
+  harness.makeRetryEligible();
+  harness.changeRuntimeModel('model-2');
+  const failed = await harness.loadService().refreshVideoTask(task.id);
+  assert.equal(failed.errorCode, 'MODEL_UNAVAILABLE');
+  await assert.rejects(harness.service.retryFailedVideoTask(failed, 'new-key'), /未改用其他模型/);
   assert.equal(harness.submitCount(), 1);
 });
 

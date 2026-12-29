@@ -63,8 +63,12 @@ export async function POST(request: Request) {
       modelParameters: parseVideoModelParameterValues(raw.modelParameters ?? raw.model_parameters),
     } as VideoGenerationInput;
     const key = request.headers.get('Idempotency-Key') || String(body.idempotencyKey || '');
+    const external = request.headers.get('x-sanmao-agent-connect') === 'stdio'
+      ? await (await import('@/apps/api/agent-connect-models')).resolveConnectModel('video', body.model) : null;
+    if (external && 'error' in external) return Response.json({ error: external.error }, { status: 403 });
     const task = await runVideoGeneration({
-      modelId: String(body.model || 'auto'),
+      modelId: external?.id ?? String(body.model || 'auto'),
+      ...(external?.exact ? { exactModel: true } : {}),
       input,
       idempotencyKey: key,
       source: normalizeGenerationSource(body.source, 'workspace'),

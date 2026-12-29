@@ -187,7 +187,10 @@ export async function POST(request: Request) {
     const baseGenerationPrompt = camera
       ? compileAngleTargetPrompt(angleNote, camera, { hasGuideReference: hasAngleGuide, output: angleOutput, cameraStart })
       : prompt;
-    const requestedModelId = String(body.model || 'auto');
+    const external = request.headers.get('x-sanmao-agent-connect') === 'stdio'
+      ? await (await import('@/apps/api/agent-connect-models')).resolveConnectModel('image', body.model) : null;
+    if (external && 'error' in external) return Response.json({ error: external.error }, { status: 403 });
+    const requestedModelId = external?.id ?? String(body.model || 'auto');
     const selectedGenerationRuntime = requestedModelId !== 'auto'
       ? await getRuntimeImageModelForCapability(requestedModelId, 'generate')
       : null;
@@ -325,7 +328,7 @@ export async function POST(request: Request) {
       : promptlessImageRequest && selectedGenerationRuntime
         ? selectedGenerationRuntime
         : await getRuntimeImageModelForCapability(requestedModelId, hasEditInput ? 'edit' : 'generate');
-    if (!runtime) {
+    if (!runtime || (external?.exact && runtime.model.id !== external.id)) {
       const error = imageOperation === 'reference-generate'
         ? requestedModelId !== 'auto'
           ? '当前选中的图片模型不支持参考图生成，请选择同时具有 generate 和 reference 能力的模型。'
@@ -469,9 +472,8 @@ export async function POST(request: Request) {
     downloadAuthForResult = imageDownloadAuth(runtime.provider);
     providerImages = await runImageModelCandidates(
       runtime,
-      // Explicit selections remain authoritative unless the provider returns
-      // a clear compatibility rejection; only then try configured alternatives.
-      async () => getRuntimeImageModelCandidates('auto', requiredModelCapabilities),
+      // A pinned external selection must never charge another model, even after a clear rejection.
+      async () => external?.exact ? [] : getRuntimeImageModelCandidates('auto', requiredModelCapabilities),
       async (candidate) => {
         runtime = candidate;
         runtimeProviderId = candidate.provider.id;
