@@ -4454,6 +4454,17 @@ export default function Page() {
             notify(error instanceof Error ? error.message : '打开目录失败');
         }
     }
+    async function pickStorageDirectory() {
+        try {
+            const res = await fetch('/api/storage/pick', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || '选择目录失败');
+            return typeof data.path === 'string' && data.path.trim() ? data.path : null;
+        } catch (error) {
+            notify(error instanceof Error ? error.message : '选择目录失败');
+            return null;
+        }
+    }
     async function saveStoragePath(nextPath = storagePath) {
         setStorageBusy(true);
         try {
@@ -9766,6 +9777,7 @@ export default function Page() {
                                                 className: "conversation-nav-rail",
                                                 role: "button",
                                                 tabIndex: 0,
+                                                "data-global-tooltip-disabled": true,
                                                 "aria-label": "对话导航",
                                                 onPointerLeave: closeConversationNavigator,
                                                 onClick: (event)=>{
@@ -12609,6 +12621,7 @@ export default function Page() {
                                         onPathChange: setStoragePath,
                                         onSave: saveStoragePath,
                                         onOpen: openImageStorageDirectory,
+                                        onPickDirectory: pickStorageDirectory,
                                         onChooseDirectory: chooseLocalDirectory,
                                         onClearDirectory: stopLocalDirectorySave
                                     }),

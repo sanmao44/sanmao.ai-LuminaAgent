@@ -75,6 +75,8 @@ test('选择框按平台写死：Windows 走 PowerShell、macOS 走 osascript、
   const linux = mcp.folderPickerCommand('linux');
   assert.equal(linux.command, 'zenity');
   assert.deepEqual(linux.args.slice(0, 2), ['--file-selection', '--directory']);
+  const media = mcp.folderPickerCommand('win32', 'media');
+  assert.match(media.args[3], /媒体库根目录/);
 });
 
 test('命令是常量：参数以数组给、不进 shell，用户选的路径只作为输出回来', async () => {

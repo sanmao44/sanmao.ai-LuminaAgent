@@ -12,16 +12,18 @@ type ImageStorageSettingsProps = {
   onPathChange: (value: string) => void;
   onSave: (value: string) => Promise<void>;
   onOpen: () => Promise<void>;
+  onPickDirectory: () => Promise<string | null>;
   onChooseDirectory: () => Promise<void>;
   onClearDirectory: () => Promise<void>;
 };
 
 export default function ImageStorageSettings({
-  path, savedPath, legacyStorage, busy, directoryName, onPathChange, onSave, onOpen,
+  path, savedPath, legacyStorage, busy, directoryName, onPathChange, onSave, onOpen, onPickDirectory,
   onChooseDirectory, onClearDirectory,
 }: ImageStorageSettingsProps) {
   const [canChooseDirectory, setCanChooseDirectory] = useState<boolean | null>(null);
   const [opening, setOpening] = useState(false);
+  const [pickingDirectory, setPickingDirectory] = useState(false);
   const [directoryBusy, setDirectoryBusy] = useState(false);
   const changed = path.trim() !== savedPath.trim();
 
@@ -32,6 +34,14 @@ export default function ImageStorageSettings({
   async function openDirectory() {
     setOpening(true);
     try { await onOpen(); } finally { setOpening(false); }
+  }
+
+  async function chooseStorageDirectory() {
+    setPickingDirectory(true);
+    try {
+      const selectedPath = await onPickDirectory();
+      if (selectedPath) onPathChange(selectedPath);
+    } finally { setPickingDirectory(false); }
   }
 
   async function updateExtraSave(clear: boolean) {
@@ -63,6 +73,7 @@ export default function ImageStorageSettings({
         {changed ? '有未保存的修改。打开目录仍使用已保存的位置。' : legacyStorage ? '当前沿用旧版分类目录；保存根目录后，新媒体将统一分类保存。旧文件不会搬移，并继续按历史位置读取。' : savedPath.trim() ? `媒体库根目录：${savedPath}` : '当前使用默认媒体库根目录。'}
       </p>
       <div className={styles.actions}>
+        <button type="button" className="ghost-button" disabled={busy || pickingDirectory} onClick={() => void chooseStorageDirectory()}>{pickingDirectory ? '选择中…' : '选择目录'}</button>
         <button type="button" className="primary-small" disabled={busy || !changed} onClick={() => void onSave(path)}>
           {busy ? '保存中…' : legacyStorage ? '统一并保存' : '保存媒体库'}
         </button>

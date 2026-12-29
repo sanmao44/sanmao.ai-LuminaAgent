@@ -36,6 +36,7 @@ function fixtureProps(overrides = {}) {
     onPathChange: () => {},
     onSave: async () => {},
     onOpen: async () => {},
+    onPickDirectory: async () => null,
     onChooseDirectory: async () => {},
     onClearDirectory: async () => {},
     ...overrides,
@@ -93,6 +94,19 @@ test('storage presents application and browser locations separately with an acce
   assert.match(markup, /已选择：Browser copies/);
   assert.match(markup, /<details[^>]*><summary>默认目录、分类与历史文件/);
   assert.match(markup, /<button[^>]*disabled=""[^>]*>保存媒体库<\/button>/);
+});
+
+test('application storage can choose a root directory before saving it', async () => {
+  const calls = [];
+  const harness = interactionHarness();
+  const props = fixtureProps({
+    onPathChange: value => calls.push(['change', value]),
+    onPickDirectory: async () => 'D:/Media Library',
+  });
+  const tree = harness.render(props);
+  button(tree, '选择目录').props.onClick();
+  await Promise.resolve();
+  assert.deepEqual(calls, [['change', 'D:/Media Library']]);
 });
 
 test('path edits remain controlled and require save while opening continues to target the saved location', async () => {

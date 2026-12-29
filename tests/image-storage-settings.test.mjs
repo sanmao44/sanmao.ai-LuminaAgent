@@ -298,6 +298,18 @@ test('custom settings roots remain lookup-only during startup merge while defaul
   });
 });
 
+test('storage root picker returns the host-selected media directory', async () => {
+  let pickedOptions;
+  const route = createTsRequire(process.cwd(), {
+    '@/lib/auth': { isAuthorizedHostRequest: () => true },
+    '@/lib/mcp/pick-folder': { pickFolder: async options => { pickedOptions = options; return { path: 'D:/Media Library' }; } },
+  })('./app/api/storage/pick/route');
+  const response = await route.POST(new Request('http://127.0.0.1:3210/api/storage/pick', { method: 'POST' }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { path: 'D:/Media Library' });
+  assert.deepEqual(pickedOptions, { purpose: 'media' });
+});
+
 test('opening storage resolves the saved server directory, waits for the opener, reports errors and preserves LAN authorization', async () => {
   const calls = [];
   let fail = false;

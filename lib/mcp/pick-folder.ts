@@ -12,42 +12,47 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
-export type FolderPickOptions = { platform?: string; spawnImpl?: typeof spawn; timeoutMs?: number };
+export type FolderPickPurpose = 'assistant' | 'media';
+export type FolderPickOptions = { platform?: string; spawnImpl?: typeof spawn; timeoutMs?: number; purpose?: FolderPickPurpose };
 export type FolderPickResult = { path: string | null };
 
-const PICKER_TITLE = '选择要授权给助手的文件夹';
+const PICKER_TITLES: Record<FolderPickPurpose, string> = {
+  assistant: '选择要授权给助手的文件夹',
+  media: '选择媒体库根目录',
+};
 
-/**
- * Windows 用 .NET 的 FolderBrowserDialog：
- * - RootFolder 指到「此电脑」、SelectedPath 落在用户主目录，否则默认根是桌面，用户找不到 D 盘；
- * - 那个 1x1 的隐藏 owner 窗体是为了让对话框弹在最前面，不然它可能开在浏览器后面，用户以为按钮坏了；
- * - [Console]::OutputEncoding 必须先设 UTF-8：管道里的中文路径默认按系统代码页编码，Node 收到就是乱码。
- */
-const WINDOWS_SCRIPT = [
-  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8',
-  'Add-Type -AssemblyName System.Windows.Forms',
-  'Add-Type -AssemblyName System.Drawing',
-  '$owner=New-Object System.Windows.Forms.Form',
-  '$owner.TopMost=$true',
-  '$owner.ShowInTaskbar=$false',
-  '$owner.FormBorderStyle="None"',
-  '$owner.Size=New-Object System.Drawing.Size(1,1)',
-  '$owner.StartPosition="CenterScreen"',
-  '$null=$owner.Show()',
-  '$dialog=New-Object System.Windows.Forms.FolderBrowserDialog',
-  `$dialog.Description="${PICKER_TITLE}"`,
-  '$dialog.RootFolder=[System.Environment+SpecialFolder]::MyComputer',
-  '$dialog.SelectedPath=[System.Environment]::GetFolderPath("UserProfile")',
-  '$dialog.ShowNewFolderButton=$true',
-  'if($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.Write($dialog.SelectedPath)}',
-  '$owner.Close()',
-].join('; ');
+function pickerTitle(purpose: FolderPickPurpose = 'assistant') {
+  return PICKER_TITLES[purpose];
+}
+
+function windowsPickerScript(title: string) {
+  return [
+    '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
+    '$owner=New-Object System.Windows.Forms.Form',
+    '$owner.TopMost=$true',
+    '$owner.ShowInTaskbar=$false',
+    '$owner.FormBorderStyle="None"',
+    '$owner.Size=New-Object System.Drawing.Size(1,1)',
+    '$owner.StartPosition="CenterScreen"',
+    '$null=$owner.Show()',
+    '$dialog=New-Object System.Windows.Forms.FolderBrowserDialog',
+    `$dialog.Description="${title}"`,
+    '$dialog.RootFolder=[System.Environment+SpecialFolder]::MyComputer',
+    '$dialog.SelectedPath=[System.Environment]::GetFolderPath("UserProfile")',
+    '$dialog.ShowNewFolderButton=$true',
+    'if($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.Write($dialog.SelectedPath)}',
+    '$owner.Close()',
+  ].join('; ');
+}
 
 /** 各平台的选择框写死；顺序与参数都不接受调用方拼装。 */
-export function folderPickerCommand(platform: string = process.platform) {
-  if (platform === 'win32') return { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', WINDOWS_SCRIPT] };
-  if (platform === 'darwin') return { command: 'osascript', args: ['-e', `POSIX path of (choose folder with prompt "${PICKER_TITLE}")`] };
-  return { command: 'zenity', args: ['--file-selection', '--directory', `--title=${PICKER_TITLE}`] };
+export function folderPickerCommand(platform: string = process.platform, purpose: FolderPickPurpose = 'assistant') {
+  const title = pickerTitle(purpose);
+  if (platform === 'win32') return { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', windowsPickerScript(title)] };
+  if (platform === 'darwin') return { command: 'osascript', args: ['-e', `POSIX path of (choose folder with prompt "${title}")`] };
+  return { command: 'zenity', args: ['--file-selection', '--directory', `--title=${title}`] };
 }
 
 /** 目标平台的绝对路径写法：win32 认盘符（D:\ 或 D:/）与 UNC，其余按 POSIX 判。 */
@@ -98,7 +103,8 @@ function runPicker(spawnImpl: typeof spawn, command: string, args: string[], tim
  */
 export async function pickFolder(options: FolderPickOptions = {}): Promise<FolderPickResult> {
   const platform = options.platform || process.platform;
-  const { command, args } = folderPickerCommand(platform);
+  const purpose = options.purpose || 'assistant';
+  const { command, args } = folderPickerCommand(platform, purpose);
   const result = await runPicker(options.spawnImpl || spawn, command, args, options.timeoutMs ?? 5 * 60_000);
   if (result.timedOut) return { path: null };
   if (result.failure) {
