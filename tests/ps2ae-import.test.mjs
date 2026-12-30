@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createElement } from 'react';
@@ -146,6 +147,64 @@ test('the default handoff opens the composition without rendering a browser prev
   assert.equal(receipt.reply.status, 'imported');
 });
 
+test('Send to AE keeps the interactive application open even when launched in exit-after-script mode', async () => {
+  const script = await afterEffectsProgram({ file:source, root:'C:\\QA', settings:PS2AE_IMPORT });
+  for (const mode of ['startup', 'existing', 'flat']) {
+    const { env, events, files } = testHost({ compatible:mode !== 'flat' });
+    const { app } = env;
+    const project = app.project;
+    app.exitAfterLaunchAndEval = true;
+    const unsafe = [];
+    for (const key of ['quit', 'open', 'beginSuppressDialogs']) app[key] = () => unsafe.push(key);
+    for (const key of ['close', 'save', 'saveWithDialog']) project[key] = () => unsafe.push(key);
+    if (mode === 'startup') app.project = null;
+    app.newProject = () => {
+      if (app.project) unsafe.push('replace');
+      return app.project = project;
+    };
+    vm.runInNewContext(stripTarget(script), env);
+    assert.equal(app.exitAfterLaunchAndEval, false, mode);
+    assert.equal(app.project, project);
+    assert.deepEqual(unsafe, []);
+    assert.equal(events.includes('viewer'), mode !== 'flat');
+    assert.equal(parseAeReceipt(files.get('result.txt')).reply.status, mode === 'flat' ? 'failed' : 'imported');
+  }
+});
+
+test('an empty AE starting up finishes its launch before importing once, while a working project imports immediately', async () => {
+  const script = stripTarget(await afterEffectsProgram({ file:source, root:'C:\\QA', settings:{ ...PS2AE_IMPORT, navigator:false } }));
+  for (const mode of ['empty', 'no project', 'working', 'saved', 'modified', 'scheduler unavailable']) {
+    const { env, events, files } = testHost();
+    const { app } = env;
+    const project = app.project;
+    if (mode !== 'working') project.numItems = 0;
+    if (mode === 'saved') project.file = {};
+    if (mode === 'modified') project.dirty = true;
+    if (mode === 'no project') app.project = null;
+    const tasks = [];
+    env.$ = { global:{} };
+    app.exitAfterLaunchAndEval = true;
+    app.scheduleTask = (code, delay, repeat) => {
+      if (mode === 'scheduler unavailable') throw Error('unavailable');
+      tasks.push({code,delay,repeat});
+    };
+    vm.runInNewContext(script, env);
+    assert.equal(app.exitAfterLaunchAndEval,false);
+    if (mode === 'empty' || mode === 'no project') {
+      assert.deepEqual(events,[]);
+      assert.equal(files.size,0);
+      assert.equal(tasks.length,1);
+      assert.equal(tasks[0].repeat,false);
+      assert.ok(tasks[0].delay > 0);
+      app.project = project;
+      vm.runInNewContext(tasks[0].code, env);
+    } else assert.equal(tasks.length,0);
+    assert.deepEqual(Object.keys(env.$.global),[]);
+    assert.equal(events.filter(e => e === 'cropped').length,1);
+    assert.equal(parseAeReceipt(files.get('result.txt')).reply.status,'imported');
+  }
+});
+
 test('the bundled AE script imports cropped layers, protects existing comps and centers only visible art with exact compensation', async () => {
   const { root, old, component, locked, files, events, button } = await run({}, { capture:true });
   assert.deepEqual(events, ['begin','cropped',source.replaceAll('\\','/'),'viewer','end','frame 0 frame.png']);
@@ -255,12 +314,14 @@ test('AE can operate without permission to write, skips animated pivots and rest
   assert.equal(flat.files.get('result.txt'),'ERROR\tflat');
   const manual=await readPs2AeScript('importer');
   const cancelled=testHost();
+  cancelled.env.app.exitAfterLaunchAndEval=true;
   cancelled.env.Window=class {
     add() { return this; }
     show() { return 0; }
   };
   vm.runInNewContext(stripTarget(manual),cancelled.env);
   assert.deepEqual(cancelled.events,[]);
+  assert.equal(cancelled.env.app.exitAfterLaunchAndEval,true);
 });
 
 test('AE dispatch requires a signed local file, rejects network paths and never starts an executable for invalid results', async () => {
@@ -273,6 +334,44 @@ test('AE dispatch requires a signed local file, rejects network paths and never 
     const result=await createAeSender()('invalid',PS2AE_IMPORT,signal,()=>assert.fail('not dispatched'));
     assert.equal(result.status,'missing');
     assert.equal(calls,0);
+  }
+});
+
+test('a slow AE startup can acknowledge the import after 53 seconds without sending it twice', async () => {
+  const exe = 'C:\\Adobe\\Support Files\\AfterFX.exe';
+  const receipt = 'OK\t8\t35\t0\t0\t5\n';
+  for (const mode of ['startup','forwarded','no receipt','cancelled']) {
+    let elapsed = 0, launches = 0;
+    const controller = new AbortController();
+    const { createAeSender } = suite(process.cwd(), {
+      './outputs': { verifiedTicketFile:async () => source },
+      './scripts': { afterEffectsProgram },
+      'node:fs/promises': {
+        readdir:async () => [], mkdtemp:async () => 'C:\\QA', writeFile:async () => {}, rm:async () => {},
+        lstat:async file => file === exe || (mode === 'startup' && elapsed >= 53_000)
+          ? { isFile:() => true, size:receipt.length } : null,
+        readFile:async () => receipt,
+      },
+      'node:child_process': {
+        execFile(_bin,_args,_options,done) { done(null, { stdout:exe }); },
+        spawn() {
+          launches++;
+          const child = Object.assign(new EventEmitter(), {
+            exitCode:mode === 'forwarded' ? 0 : null, signalCode:null, unref() {},
+          });
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      },
+      'node:timers/promises': { setTimeout:async ms => {
+        elapsed += ms;
+        if (mode === 'cancelled' && elapsed >= 30_000) controller.abort();
+      } },
+    })('./lib/ps2ae/after-effects');
+    const result = await createAeSender()('local',{...PS2AE_IMPORT,labels:false,navigator:false},controller.signal);
+    assert.equal(launches,1);
+    assert.equal(result.status,mode === 'startup' ? 'imported' : 'sent',mode);
+    assert.equal(elapsed,{'startup':53_000,'forwarded':25_000,'no receipt':90_000,'cancelled':30_000}[mode]);
   }
 });
 

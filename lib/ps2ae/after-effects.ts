@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { openAsBlob } from 'node:fs';
 import { lstat, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -42,10 +42,10 @@ async function findAfterEffects() {
 }
 
 function dispatch(exe: string, script: string) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<ChildProcess>((resolve, reject) => {
     const child = spawn(exe, ['-r', script], { cwd: path.dirname(exe), shell: false, windowsHide: true, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { child.unref(); resolve(); });
+    child.once('spawn', () => { child.unref(); resolve(child); });
   });
 }
 
@@ -103,15 +103,18 @@ async function readFrame(root: string, signal: AbortSignal) {
 }
 
 const sent: Ps2AeReply = { status: 'sent', message: '请求已发出，未收到 AE 回执。请先查看项目面板，避免重复导入。AE 未允许脚本写文件时无法回传结果。' };
-async function receive(root: string, signal: AbortSignal) {
+async function receive(root: string, signal: AbortSignal, launcher: ChildProcess) {
   const result = path.join(root, 'result.txt');
-  for (let i = 0; i < 100 && !signal.aborted; i++) {
+  // A forwarding process exits quickly. A fresh AE process may still be
+  // loading plug-ins at 25s. Wait for its original receipt, never relaunch.
+  for (let waited = 0; waited < 90_000 && !signal.aborted; waited += 250) {
     const info = await lstat(result).catch(() => null);
     if (info?.isFile() && info.size > 0 && info.size < 160) {
       const raw = await readFile(result, 'utf8').catch(() => '');
       const receipt = raw.endsWith('\n') && parseAeReceipt(raw.trim());
       if (receipt) return receipt;
     }
+    if (waited >= 25_000 && (launcher.exitCode !== null || launcher.signalCode !== null)) break;
     await delay(250);
   }
   return undefined;
@@ -136,10 +139,10 @@ export function createAeSender(): Ps2AePort['send'] {
         ? await readImportArtwork(file, root, settings.navigator).catch(() => []) : undefined;
       await writeFile(script, await afterEffectsProgram({ file, root, settings, textNames }), { flag: 'wx' });
       if (signal.aborted) return { status: 'cancelled', message: '已取消发送。' };
-      await dispatch(exe, script);
+      const launcher = await dispatch(exe, script);
       dispatched = true;
       onDispatched?.();
-      const receipt = await receive(root, signal);
+      const receipt = await receive(root, signal, launcher);
       if (!receipt) return sent;
       received = true;
       const { reply, frame } = receipt;

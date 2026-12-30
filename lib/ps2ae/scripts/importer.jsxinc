@@ -170,4 +170,22 @@ function runImport(index, openNavigator, textName, geometry, motion) {
         }
     }
 }
+if (inputPath) {
+    // Windows -r is an interactive handoff, even when it starts AE itself.
+    app.exitAfterLaunchAndEval = false;
+    var current = app.project;
+    // Let startup finish creating the blank project before dirtying it.
+    // An open document and the manual importer must never be retargeted.
+    if ((!current || (!current.file && !current.numItems && !current.dirty)) && app.scheduleTask) {
+        var key = 'ps2aeImport_' + new Date().getTime() + '_' + Math.floor(Math.random() * 1e8);
+        $.global[key] = function () {
+            delete $.global[key];
+            withNavigation(runImport);
+        };
+        try {
+            app.scheduleTask('$.global.' + key + '()', 500, false);
+            return;
+        } catch (unavailable) { delete $.global[key]; }
+    }
+}
 withNavigation(runImport);
