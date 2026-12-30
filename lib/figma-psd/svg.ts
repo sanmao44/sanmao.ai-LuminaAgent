@@ -1,0 +1,159 @@
+import { FIGMA_LIMIT, type ArtworkText, type DesignNode, type DesignOptions } from '@/packages/contracts/figma-psd';
+import { cleanLabel } from '@/packages/tool-runtime/figma-psd';
+
+const namespace = 'http://www.w3.org/2000/svg';
+const graphic = new Set(['g', 'svg', 'a', 'rect', 'path', 'image', 'text', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'use', 'switch']);
+const group = new Set(['svg', 'a', 'g']);
+const atomic = new Set(['TEXT', 'VECTOR', 'STAR', 'POLYGON', 'RECTANGLE', 'ELLIPSE', 'BOOLEAN_OPERATION', 'LINE']);
+type Part = { item: Element; name: string; text?: ArtworkText; section?: string; image?: boolean };
+
+function textInfo(el: Element, node: DesignNode | undefined, scale: number): ArtworkText | undefined {
+  const value = node?.type === 'TEXT' ? node.characters : el.localName === 'text' ? el.textContent : '';
+  if (!value?.trim()) return;
+  const solid = node?.fills?.find(f => f.visible !== false && f.type === 'SOLID')?.color;
+  const hex = /^#([\da-f]{6})$/i.exec(el.getAttribute('fill') || '')?.[1];
+  const size = node?.style?.fontSize || parseFloat(el.getAttribute('font-size') ?? '');
+  const leading = node?.style?.lineHeightPx;
+  return { value, font: node?.style?.fontPostScriptName || el.getAttribute('font-family') || undefined,
+    size: size > 0 ? size * scale : undefined, leading: leading ? leading * scale : undefined,
+    color: solid ? [solid.r, solid.g, solid.b] : hex ? [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255) : undefined };
+}
+
+function checkLinks(value: string) {
+  const clean = value.replace(/\/\*[\s\S]*?\*\//g, '');
+  if (/@import|@font-face|\\|image-set\s*\(/i.test(clean)) throw new Error('请使用不含外部样式或字体的 SVG。');
+  for (const [, target] of clean.matchAll(/url\s*\(\s*([^)]*)\)/gi)) {
+    if (!/^['"]?#[^'"()]+['"]?$/.test(target.trim())) throw new Error('含外部资源引用，请改用图片已嵌入的 SVG。');
+  }
+}
+
+// Parse inert XML only. The document is never inserted into the page. Rasterization uses an image,
+// not an iframe or object, and is limited to inline images and same-document references.
+function parse(source: string, warnings: Set<string>) {
+  if (source.length > FIGMA_LIMIT.svg || /<!ENTITY|<!DOCTYPE/i.test(source)) throw new Error('仅支持不含 DTD、大小不超过 48 MB 的 SVG。');
+  const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+  const root = doc.documentElement;
+  if (root.namespaceURI !== namespace || root.localName !== 'svg' || doc.querySelector('parsererror')) throw new Error('不是完整的 SVG 画板，请从 Figma 重新导出。');
+  const elements = doc.querySelectorAll('*');
+  if (elements.length > 60000) throw new Error('矢量节点过多，请按画板导出。');
+  for (const el of elements) {
+    if (el.namespaceURI !== namespace || /^(?:script|foreignObject|animate.*|set|discard|iframe|audio|video)$/i.test(el.localName)) {
+      el.remove(); warnings.add('已忽略 SVG 动态或嵌入网页内容，请检查背景模糊等效果。'); continue;
+    }
+    if (el.localName === 'style') checkLinks(el.textContent || '');
+    for (const a of Array.from(el.attributes)) {
+      if (a.localName === 'style' || /^(?:fill|stroke|clip-path|mask|filter|cursor|marker.*)$/.test(a.localName)) checkLinks(a.value);
+      if (/^on/i.test(a.localName) || a.name === 'xml:base') el.removeAttributeNode(a);
+      if (a.localName === 'href' && !/^#/.test(a.value) && !/^data:image\/(?:png|webp|jpe?g|gif|avif);base64,/i.test(a.value)) {
+        throw new Error('含外部资源引用，请改用图片已嵌入的 SVG。');
+      }
+    }
+    if (/mix-blend-mode\s*:\s*(?!normal\b)\w/i.test(el.getAttribute('style') || '')) warnings.add('混合效果已转为普通像素，请检查叠色。');
+  }
+  return root;
+}
+
+// Keep ancestor transforms, clip paths and masks, but never paint sibling artwork. Only collect the
+// referenced definitions: a large embedded photograph need not be decoded again for every letter.
+function serializer(root: Element) {
+  const xml = new XMLSerializer();
+  const cssText = [...root.querySelectorAll('style')].map(el => xml.serializeToString(el)).join('');
+  const refs = new Map<string, Element>();
+  for (const el of root.querySelectorAll('[id]')) refs.set(el.id, el);
+  return (item: Element) => {
+    let branch = item.cloneNode(true) as Element;
+    for (let parent = item.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      const wrap = parent.cloneNode(false) as Element;
+      wrap.appendChild(branch); branch = wrap;
+    }
+    const view = root.cloneNode(false) as Element;
+    view.appendChild(branch);
+    const seen = new Set<string>(), defs: string[] = [];
+    function collect(value: string, depth: number) {
+      if (depth > 48) throw new Error('SVG 引用嵌套过深。');
+      for (const match of value.matchAll(/(?:url\(\s*(?:&quot;|["'])?|href=["'])#([^)'"&\s]+)/gi)) {
+        const id = match[1], definition = refs.get(id);
+        if (seen.has(id) || !definition || item.contains(definition) || definition.contains(item)) continue;
+        seen.add(id);
+        const content = xml.serializeToString(definition);
+        defs.push(content); collect(content, depth + 1);
+      }
+    }
+    const frame = xml.serializeToString(view);
+    collect(cssText + frame, 0);
+    const end = frame.lastIndexOf('</');
+    return frame.slice(0, end) + '<defs>' + cssText + defs.join('') + '</defs>' + frame.slice(end);
+  };
+}
+
+export function inspectSvg(source: string, meta: DesignNode | undefined, options: DesignOptions) {
+  const warnings = new Set<string>();
+  const root = parse(source, warnings);
+  const vb = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  const size = (field: string, fallback: number) => {
+    const value = root.getAttribute(field);
+    return value && !value.includes('%') ? Number.parseFloat(value) : fallback;
+  };
+  const w = size('width', vb[2]), h = size('height', vb[3]);
+  const width = Math.round(w * options.scale), height = Math.round(h * options.scale);
+  if (![width, height].every(n => n > 0 && n <= 30000) || width * height > FIGMA_LIMIT.pixels) {
+    throw new Error('画板尺寸无效或超过 2400 万像素，请用 1× 或选更小的画板。');
+  }
+  if (!root.hasAttribute('viewBox')) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  root.setAttribute('width', String(width)); root.setAttribute('height', String(height));
+  const index = new Map<string, DesignNode>();
+  function indexNode(node: DesignNode) { index.set(node.id, node); node.children?.forEach(indexNode); }
+  if (meta) indexNode(meta);
+  const definitions = new Map<string, Element>();
+  for (const element of root.querySelectorAll('[id]')) definitions.set(element.id, element);
+  const imageCache = new Map<string, boolean>();
+  function hasEmbeddedImage(element: Element, seen = new Set<string>()): boolean {
+    if (element.localName === 'image') return true;
+    for (const child of Array.from(element.children)) if (hasEmbeddedImage(child, seen)) return true;
+    for (const attribute of Array.from(element.attributes)) {
+      const ids: string[] = [];
+      if (/href$/i.test(attribute.name) && /^#/.test(attribute.value)) ids.push(attribute.value.slice(1));
+      for (const match of attribute.value.matchAll(/url\(\s*#([^)\s]+)\s*\)/gi)) ids.push(match[1]);
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        if (imageCache.has(id)) { if (imageCache.get(id)) return true; continue; }
+        const definition = definitions.get(id);
+        if (!definition) continue;
+        seen.add(id);
+        const found = hasEmbeddedImage(definition, seen);
+        seen.delete(id);
+        imageCache.set(id, found);
+        if (found) return true;
+      }
+    }
+    return false;
+  }
+  const parts: Part[] = [];
+  const onlyChild = [...root.children].filter(c => graphic.has(c.localName)).length === 1;
+  function visit(el: Element, depth: number, context: string) {
+    if (depth > 96) throw new Error('图层嵌套过深，请改为按组拆分。');
+    const id = el.getAttribute('data-node-id') || '';
+    const node = index.get(id);
+    if (node?.visible === false || el.getAttribute('display') === 'none') return;
+    const child = [...el.children].filter(c => graphic.has(c.localName));
+    const label = node?.name || el.getAttribute('data-name') || el.id;
+    const wrapper = el === root || (depth === 1 && (node === meta && !!meta || onlyChild));
+    const effects = el.hasAttribute('filter') || !!el.getAttribute('style')?.match(/(?:opacity|filter)\s*:/) || Number(el.getAttribute('opacity') ?? '1') < 1;
+    const retain = el !== root && (effects || (!wrapper && options.split === 'groups' && (!!label || child.length > 1)));
+    if (group.has(el.localName) && !atomic.has(node?.type ?? '') && !retain) {
+      const section = !wrapper && child.length > 1 && label && !/^(?:group|frame|组|编组|画框|图层|layer)[ _-]*\d*$/i.test(label)
+        ? cleanLabel(label, '') : '';
+      for (const c of child) visit(c, depth + 1, context || section);
+      return;
+    }
+    if (el === root) return;
+    if (effects && child.length > 1) warnings.add('带整体滤镜或透明度的组保留为单层，以维持叠加效果。');
+    const text = textInfo(el, node, options.scale);
+    const name = cleanLabel(label || text?.value || context, parts.length === 0 && el.localName === 'rect' ? '背景' : `图形 ${parts.length + 1}`);
+    const image = el.localName === 'image' || hasEmbeddedImage(el) || node?.fills?.some(f => f.type === 'IMAGE' && f.visible !== false);
+    parts.push({ item: el, name, text, section: context || undefined, image });
+    if (parts.length > FIGMA_LIMIT.layers) throw new Error('可拆元素超过 600 个，请改为按组拆分或选更小的画板。');
+  }
+  visit(root, 0, '');
+  return { width, height, parts, warnings, serialize: serializer(root) };
+}

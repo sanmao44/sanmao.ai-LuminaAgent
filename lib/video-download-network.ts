@@ -216,10 +216,13 @@ export async function resolveVideoDownloadProxy(
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
 
   const env = dependencies.env || process.env;
-  const explicitProxy = environmentValue(env, 'SANMAO_YTDLP_PROXY');
-  const normalizedExplicitProxy = normalizeProxyUrl(explicitProxy);
-  if (normalizedExplicitProxy) return normalizedExplicitProxy;
+  const explicitProxy = normalizeProxyUrl(environmentValue(env, 'SANMAO_YTDLP_PROXY'));
+  return explicitProxy || resolveSystemDownloadProxy(url, dependencies);
+}
 
+/** Generic download transport: never apply a yt-dlp-only override to other tools. */
+export async function resolveSystemDownloadProxy(url: URL, dependencies: VideoDownloadProxyDependencies = {}) {
+  const env = dependencies.env || process.env;
   const envProxy = resolveEnvironmentProxy(url, env);
   if (envProxy) return matchesNoProxy(url, env) ? undefined : envProxy;
   if (matchesNoProxy(url, env)) return undefined;

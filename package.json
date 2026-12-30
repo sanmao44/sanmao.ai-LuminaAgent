@@ -18,7 +18,8 @@
     "smoke:github": "node scripts/smoke-github.mjs",
     "migrate:database": "node scripts/migrate-database.mjs",
     "generate:launcher-icons": "node scripts/generate-launcher-icons.mjs",
-    "build:playwright-extension": "node scripts/build-playwright-extension.mjs"
+    "build:playwright-extension": "node scripts/build-playwright-extension.mjs",
+    "build:figma-ae-tool": "node scripts/build-figma-ae-tool.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.319",
