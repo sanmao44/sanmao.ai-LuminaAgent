@@ -1,0 +1,41 @@
+// Isolated artwork for visual planning. One preview per sheet, no per-layer host calls.
+function elementSheets(scan) {
+    var sheets=[], pending=[], w=192,h=108,cols=6,limit=36;
+    function flush() {
+        if (!pending.length) return;
+        var temp=app.project.items.addComp("临时 · 元素索引",w*cols,h*Math.ceil(pending.length/cols),1,10,25);
+        var ids=[];
+        try {
+            for (var i=0;i<pending.length;i++) {
+                var item=pending[i], layer=item.layer, g=item.g, clone=null;
+                try {
+                    if (item.row.k==="bitmap") clone=temp.layers.add(layer.source);
+                    else { layer.copyToComp(temp); clone=temp.layer(1); }
+                    var sx=g.sx*item.scale[0],sy=g.sy*item.scale[1];
+                    var ratio=Math.min((w-12)/(g.width*sx),(h-12)/(g.height*sy),8);
+                    prop(clone,"Anchor Point").setValue([g.left+g.width/2,g.top+g.height/2]);
+                    prop(clone,"Scale").setValue([100*ratio*sx,100*ratio*sy]);
+                    prop(clone,"Position").setValue([w*(i%cols+.5),h*(Math.floor(i/cols)+.5)]);
+                    prop(clone,"Opacity").setValue(100);
+                    clone.blendingMode=BlendingMode.NORMAL;
+                    ids.push(item.row.id);
+                } catch (badTile) {
+                    if (clone) clone.remove();
+                    ids.push(0);item.row.flags=["preview"];
+                }
+            }
+            sheets.push({file:preview(temp,[0],job.images+"-tiles"+sheets.length,cols*w)[0],
+                         ids:ids,w:w,h:h,cols:cols});
+        } finally { temp.remove(); }
+        pending=[];
+    }
+    var layers=scan.data.layers;
+    for (var i=0;i<layers.length;i++) {
+        var r=layers[i];
+        if (r.flags) continue;
+        pending.push(scan.index["$"+r.id]);
+        if (pending.length===limit) flush();
+    }
+    flush();
+    return sheets;
+}

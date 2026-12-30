@@ -1,0 +1,84 @@
+// A hollow response for round data points. Keep the source dot and all data unchanged.
+function ripple(l,item,op,base,refs) {
+    var g=item.g, d=Math.min(g.width*g.sx*item.scale[0],g.height*g.sy*item.scale[1]);
+    var v=l.property("ADBE Root Vectors Group"),num=op.echoes||1,k,group,body;
+    for (k=0;k<num;k++) {
+        group=v.addProperty("ADBE Vector Group");
+        group.name="波纹 "+(k+1);body=group.property("ADBE Vectors Group");
+        body.addProperty("ADBE Vector Shape - Ellipse").property("ADBE Vector Ellipse Size").setValue([d,d]);
+        body.addProperty("ADBE Vector Graphic - Stroke").property("ADBE Vector Stroke Width").setValue(d*.135);
+    }
+    // Allocate all groups before assigning expressions: adding a sibling invalidates property references.
+    for (k=0;k<num;k++) {
+        body=v.property(k+1).property("ADBE Vectors Group");
+        var t=base+"var r=clamp((z-"+k*.18+")/"+(1-(num-1)*.18)+",0,1);\n";
+        applyExpression(body.property(1).property("ADBE Vector Ellipse Size"),t+
+            "var m=1+"+local("ring",0,320)+"/100*gain*(1-Math.pow(1-r,2));[value[0]*m,value[1]*m];",refs);
+        if (!k) applyExpression(prop(l,"Opacity"),base+
+            "clamp(value*gain*"+master(6)+"/100*"+local("strength",0,100)+"/100*envelope,0,100);",refs);
+        applyExpression(body.property(2).property("ADBE Vector Stroke Color"),local("tint")+";",refs);
+        applyExpression(body.property(2).property("ADBE Vector Stroke Opacity"),t+
+            "var onset=Math.pow(Math.sin(Math.min(1,7*r)*Math.PI*.5),2);"+
+            (100*Math.pow(.78,k))+"*onset*Math.pow(1-r,1.5);",refs);
+    }
+}
+// A travelling light is clipped by the original alpha. The base art stays still.
+function lightStrip(l,g,edge,depth) {
+    var x=g.left,y=g.top,w=g.width,h=g.height, d=depth*Math.min(w,h);
+    if (edge==="bottom") y+=h-d;
+    if (edge==="right") x+=w-d;
+    if (edge==="left" || edge==="right") w=d; else h=d;
+    var mask=l.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
+    mask.name="流光范围 · 拖动蒙版可改边";
+    var shape=new Shape();
+    shape.vertices=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+    shape.closed=true;
+    mask.property("ADBE Mask Shape").setValue(shape);
+    mask.property("ADBE Mask Feather").setValue([d*.08,d*.08]);
+}
+function signal(root,l,item,op,order,base,settings,refs) {
+    var travel=op.mode==="signal";
+    settings.strength=op.amp*100;settings.tint=op.color;settings.travel=op.span*10;
+    if (op.halo) settings.halo=op.halo*1000;
+    if (travel) {
+        settings.width=op.width*100;
+        settings.degree=op.dir;
+        if (op.edge) lightStrip(l,item.g,op.edge,op.band);
+    }
+    addNumbers(l,settings);
+    var effects=parade(l), idx=effects.numProperties+1;
+    effects.addProperty("ADBE Fill").name="光色 · 保留原透明度";
+    if (travel) {
+        effects.addProperty("ADBE Linear Wipe").name="流光 · 尾";
+        effects.addProperty("ADBE Linear Wipe").name="流光 · 前缘";
+    }
+    if (op.halo) {
+        var glow=effects.addProperty("ADBE Glo2");
+        glow.name="柔光 · 细线提亮";
+        glow.property(2).setValue(18);
+        glow.property(4).setValue(.95);
+    }
+    var arc=base+arcEnvelope();
+    if (!travel) arc+="envelope=Math.pow(Math.sin(Math.PI*.5*(z<.32?z/.32:(1-z)/.68)),2);\n";
+    applyExpression(effects.property(idx).property("ADBE Fill-0002"),arc+local("tint")+";",refs);
+    var energy=travel?master(2):master(4);
+    applyExpression(prop(l,"Opacity"),arc+"clamp(value*gain*"+energy+"/100*"+local("strength",0,100)+"/100*envelope,0,100);",refs);
+    if (op.halo) {
+        var metric=Math.min(root.width,root.height)/Math.min(item.scale[0]*item.g.sx,item.scale[1]*item.g.sy);
+        applyExpression(glow.property(3),base+"Math.min(1000,"+local("halo",0,20)+"/1000*"+metric+");",refs);
+    }
+    if (!travel) return;
+    var seg=op.segments[order], geo=arc+
+        "var q=degreesToRadians("+local("degree")+"), r=thisLayer.sourceRectAtTime(0,true);\n"+
+        "var a0=Math.atan2(Math.sin(q)*"+(item.scale[1]*item.g.sy)+",Math.cos(q)*"+(item.scale[0]*item.g.sx)+");\n"+
+        "var side=Math.abs(Math.cos(a0))*r.width+Math.abs(Math.sin(a0))*r.height;\n"+
+        "var ribbon=clamp("+local("width",1,60)+"/100*"+master(3)+"/100,.01,.65);\n"+
+        "var len="+seg[1]+", head=(z*(1+2*ribbon)-ribbon-"+seg[0]+")/len, spread=ribbon/len;\n";
+    for (var i=0;i<2;i++) {
+        var fx=effects.property(idx+1+i);
+        var fraction=i?"1-head-spread*.18":"head-spread*.32";
+        applyExpression(fx.property(1),geo+"clamp(100*("+fraction+"),0,100);",refs);
+        applyExpression(fx.property(2),geo+"radiansToDegrees(a0)"+(i?"-90;":"+90;"),refs,360);
+        applyExpression(fx.property(3),geo+"side*spread*"+(i?".35;":".86;"),refs);
+    }
+}

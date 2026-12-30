@@ -1,0 +1,147 @@
+// Executed inside the host closure. No change to user layers while collecting.
+function compLike(item) { return item && item instanceof CompItem; }
+function fixed(x) { return Math.round(x*100000)/100000; }
+function box(r, dx, dy, sx, sy, w, h) {
+    return [fixed((dx + r.left*sx)/w),fixed((dy + r.top*sy)/h),fixed(r.width*sx/w),fixed(r.height*sy/h)];
+}
+function digest(s) {
+    var v=17,w=31;
+    for (var i=0;i<s.length;i++) {
+        v=(v*31+s.charCodeAt(i))>>>0;
+        w=(w*131+s.charCodeAt(i))>>>0;
+    }
+    return v.toString(36)+"-"+w.toString(36);
+}
+function geometry(layer) {
+    var t=layer.property("ADBE Transform Group"), p=t.property("ADBE Position"),
+        a=t.property("ADBE Anchor Point"), sc=t.property("ADBE Scale"),
+        rot=t.property("ADBE Rotate Z"), o=t.property("ADBE Opacity");
+    if (!p || !a || !rot || !o || p.dimensionsSeparated || sc.value[0]<=0 || sc.value[1]<=0) return null;
+    var r=layer.sourceRectAtTime(0,true);
+    if (isNaN(r.width+r.height+r.left+r.top) || r.width<=0 || r.height<=0) return null;
+    var sx=sc.value[0]/100, sy=sc.value[1]/100;
+    return {left:r.left,top:r.top,width:r.width,height:r.height, rot:rot.value,opacity:o.value,
+        sx:sx,sy:sy, x:p.value[0]-a.value[0]*sx, y:p.value[1]-a.value[1]*sy};
+}
+function variable(g, depth) {
+    if (!g || depth>12) return depth>12;
+    if (g.propertyType===PropertyType.PROPERTY) {
+        try { if (g.numKeys || g.isTimeVarying || (g.canSetExpression && g.expression)) return true; } catch (e) { return true; }
+        return false;
+    }
+    for (var i=1;i<=g.numProperties;i++) if (variable(g.property(i),depth+1)) return true;
+    return false;
+}
+function isPath(layer) {
+    // Trim a single existing open/closed stroke. Never trace alpha or change a filled shape.
+    var found=0,strokes=0,unsafe=false;
+    function visit(group,depth) {
+        if (!group || depth>12) { unsafe=true; return; }
+        for (var i=1;i<=group.numProperties;i++) {
+            var x=group.property(i), n=x.matchName;
+            if (/^ADBE Vector Shape - /.test(n)) found++;
+            else if (n==="ADBE Vector Graphic - Stroke") strokes++;
+            else if (n==="ADBE Vector Group") visit(x.property("ADBE Vectors Group"),depth+1);
+            else if (/^ADBE Vector (Filter|Graphic) - /.test(n)) unsafe=true;
+        }
+    }
+    visit(layer.property("ADBE Root Vectors Group"),0);
+    return !unsafe && found===1 && strokes===1;
+}
+function protectedTitle(l,n,typed) {
+    return l.matchName==="ADBE Text Layer" || typed["$"+n]===1 || /PS2AE PSD type/i.test(l.comment || "") ||
+        /文字|字稿|标题|副标|题头|正文|数据值|数字|读数|标注|标识|商标|水印|图例|说明|按钮|标签|二维码|校徽|徽标|品牌|落款|字幕|单位|注释|公司名|文案|logo|wordmark|headline|label|copyright|glyph/i.test(n) ||
+        /\b(text|type|title|caption|number|kpi|value|qr)\b/i.test(n.replace(/_/g," ")) || /^\s*[0-9.,]+[\s%％万亿]*$/.test(n);
+}
+function layerRisk(l, co, g, parents) {
+    if (l.locked || l.guideLayer || l.shy && !l.enabled || l.nullLayer || l.adjustmentLayer) return "locked";
+    if (l.parent || parents["$"+l.index] || l.threeDLayer || l.threeDPerChar) return "rig";
+    if (l.hasTrackMatte || l.isTrackMatte || l.preserveTransparency || (l.mask && l.mask.numProperties)) return "matte";
+    if (!g || g.rot!==0 || g.opacity<=0 || !isFinite(g.x+g.y) || !l.hasVideo) return "geometry";
+    if (l.timeRemapEnabled || l.stretch!==100 || Math.abs(l.startTime)>0.0001 || l.inPoint>0.0001 || l.outPoint+0.001<co.duration) return "timing";
+    if (variable(l.property("ADBE Transform Group"),0) || variable(l.property("ADBE Effect Parade"),0) ||
+        variable(l.property("ADBE Root Vectors Group"),0)) return "animated";
+    if (l.property("ADBE Effect Parade").numProperties) return "effect";
+    if (l.source && !compLike(l.source) && (!l.source.mainSource || !l.source.mainSource.isStill)) return "video";
+    return "";
+}
+function inspectComp(root, typedNames) {
+    var list=[], index={}, limits={seen:0}, typed={}, usage={}, fingerprint=[], issues=[], seen={}, risky={};
+    var rw=root.width,rh=root.height,files={};
+    for (var k=0;k<typedNames.length;k++) typed["$"+typedNames[k]]=1;
+    function count(co,depth) {
+        if (depth>16 || ++limits.seen>5000) throw Error("合成嵌套过深或数量过多");
+        if (seen["$"+co.id]) return;
+        seen["$"+co.id]=true;
+        for (var j=1;j<=co.numLayers;j++) {
+            var l=co.layer(j), src=l.source;
+            if (l.solo) throw Error("请先取消独奏再检查。");
+            if (l.enabled && compLike(src)) {
+                var key="$"+src.id;
+                usage[key]=(usage[key]||0)+1;
+                count(src,depth+1);
+            }
+        }
+    }
+    function walk(co,path,names,dx,dy,sx,sy,guarded,flat) {
+        var parents={}, i, l;
+        for (i=1;i<=co.numLayers;i++) { l=co.layer(i); if (l.parent) parents["$"+l.parent.index]=1; }
+        fingerprint.push([co.id,co.name,co.numLayers,co.width,co.height,co.frameRate,co.duration,co.displayStartTime]);
+        for (i=1;i<=co.numLayers;i++) {
+            if (++limits.seen>10000) throw Error("图层过多，请分合成处理。");
+            l=co.layer(i);
+            var n=l.name, id=l.id, src=l.source, nested=compLike(src), g=null, p=path.concat([i]);
+            if (!id) throw Error("需要支持 Layer.id 的 AE 版本。");
+            fingerprint.push([id,n,l.enabled,l.locked,src?src.id:0]);
+            if (!l.enabled || l.guideLayer || l.nullLayer || l.adjustmentLayer || !l.hasVideo) continue;
+            if (src && !nested) {
+                if (src.footageMissing) throw Error("素材离线，请先恢复链接 "+n);
+                var file=src.file;
+                if (file && !files["$"+file.fsName]) {
+                    if (!file.exists) throw Error("找不到源素材 "+n);
+                    files["$"+file.fsName]=1;
+                    fingerprint.push([file.fsName,file.length,file.modified?file.modified.getTime():0]);
+                }
+            }
+            try { g=geometry(l); } catch (noBounds) {}
+            var b=g ? box(g,dx+g.x*sx,dy+g.y*sy,sx*g.sx,sy*g.sy,rw,rh) : [0,0,1,1];
+            var typ=protectedTitle(l,n,typed) || guarded;
+            var flag="";
+            try { flag=layerRisk(l,co,g,parents); } catch (err) { flag="unknown"; }
+            if (nested && !clock.fit && clock.need["$"+src.id]) flag="timing";
+            if (nested && usage["$"+src.id]>1) flag="shared";
+            if (nested && src.numLayers===3 && /^蒙版 · Alpha \[PS2AE /.test(src.layer(1).name)) flag="matte";
+            if (/\[PS2AE \d+\]/.test(n)) flag="matte";
+            if (n==="MASTER_CTRL" && co===root) flag="control";
+            if (typ && (!nested || flag)) flag="protect";
+            fingerprint.push([g?g.x:0,g?g.y:0,g?g.opacity:0,b,flag]);
+            if (nested && !flag) {
+                walk(src,p,names.concat([n]),dx+g.x*sx,dy+g.y*sy,sx*g.sx,sy*g.sy,typ,
+                     flat && g.opacity===100 && l.blendingMode===BlendingMode.NORMAL &&
+                     !l.collapseTransformation && !variable(l.property("ADBE Layer Styles"),0));
+                continue;
+            }
+            if (flag==="timing" || flag==="video" || flag==="animated") risky[flag]=true;
+            if (g && !g.rot && !l.parent && !l.threeDLayer && (b[0]>=1 || b[1]>=1 || b[0]+b[2]<=0 || b[1]+b[3]<=0)) continue;
+            var kind=nested?"comp":(l.matchName==="ADBE Text Layer"?"text":(l.matchName==="ADBE Vector Layer"?"shape":"bitmap"));
+            if (!flag && kind==="shape" && isPath(l)) kind="stroke";
+            var row={id:id,n:n,k:kind,b:b};
+            if (names.length) row.g=names.join(" / ");
+            if (!flag && flat && kind==="bitmap" && l.blendingMode===BlendingMode.NORMAL &&
+                g.x+g.left*g.sx>=-.01 && g.y+g.top*g.sy>=-.01 &&
+                g.x+(g.left+g.width)*g.sx<=co.width+.01 && g.y+(g.top+g.height)*g.sy<=co.height+.01) row.flat=true;
+            if (!flag && kind==="bitmap") fingerprint.push([row.flat||false]);
+            if (flag) row.flags=[flag];
+            if (flag==="protect" && (!g || g.rot || l.parent || l.threeDLayer)) row.b=[0,0,1,1];
+            list.push(row); index["$"+id]={row:row,path:p,layer:l,g:g,scale:[sx,sy]};
+        }
+    }
+    if (root.layer("MASTER_CTRL")) throw Error("检测到同名总控。修改成品请用 tune，重新编排请指定源合成。");
+    count(root,0);
+    var clock=clockFor(root);
+    walk(root,[],[],0,0,1,1,false,true);
+    if (risky.timing || risky.video || risky.animated) issues.push("原有时间变化已跳过，无法保证这些源动画自身闭环");
+    var meta={id:root.id,n:root.name,w:rw,h:rh,fps:fixed(clock.fps),dur:10};
+    if (clock.fit) meta.stillSource=[fixed(root.duration),fixed(root.frameRate),fixed(root.displayStartTime)];
+    return {data:{v:1,rev:digest(encode(fingerprint)),comp:meta,layers:list,warnings:issues},index:index,clock:clock};
+}

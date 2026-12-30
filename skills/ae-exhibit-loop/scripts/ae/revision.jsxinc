@@ -1,0 +1,86 @@
+var created=[];
+function track(item) {created.push(item);}
+function rollback() {
+    for (var i=created.length-1;i>=0;i--) {
+        try {if (created[i] instanceof FolderItem) continue; created[i].remove();} catch (ignored) {}
+    }
+    for (var j=0;j<created.length;j++) {
+        try {if (created[j] instanceof FolderItem && created[j].numItems===0) created[j].remove();} catch (ignored2) {}
+    }
+}
+function ownedMaster(c) {
+    if (c.comment.indexOf("EXHIBIT/1 ")!==0 || !c.numLayers || c.layer(1).name!=="MASTER_CTRL" ||
+        !c.layer(1).nullLayer || Math.abs(c.duration-10)>.00001) throw Error("请选择本技能生成且总控位于顶部的合成。当前 "+c.name+" / "+c.layer(1).name+" / "+c.layer(1).nullLayer+" / "+c.comment.indexOf("EXHIBIT/1 "));
+    return c.layer(1);
+}
+function generatedProperties(co,oldName,newName) {
+    var refs=[], oldLink="comp("+quote(oldName)+")", newLink="comp("+quote(newName)+")";
+    function props(group,depth) {
+        if (!group || depth>15) return;
+        if (group.propertyType===PropertyType.PROPERTY) {
+            if (!group.canSetExpression || group.expression.indexOf("// EXHIBIT / 1")!==0) return;
+            if (!group.expressionEnabled || group.expressionError) throw Error("生成表达式已禁用或报错 "+group.name+" "+group.expressionError);
+            if (oldName!==newName && group.expression.indexOf(oldLink)>=0)
+                group.expression=group.expression.split(oldLink).join(newLink);
+            var period=/Rotate Z|Trim Offset/.test(group.matchName)?360:0;
+            refs.push([group,period]);
+        } else for (var j=1;j<=group.numProperties;j++) props(group.property(j),depth+1);
+    }
+    for (var i=1;i<=co.numLayers;i++) {
+        var l=co.layer(i);
+        props(l.property("ADBE Transform Group"),0); props(l.property("ADBE Effect Parade"),0);
+        props(l.property("ADBE Root Vectors Group"),0);
+    }
+    checkExpressions(refs,10);
+    return refs.length;
+}
+function verifySaved(root) {
+    ownedMaster(root);
+    if (Math.abs(root.displayStartTime)>.00001 || Math.abs(10/root.frameDuration-Math.round(10/root.frameDuration))>.00001)
+        throw Error("合成须从零开始且 10 秒为整帧");
+    var p=parade(root.layer(1));
+    for (var j=0;j<globalControls.length;j++) {
+        var slot=p.property(globalControls[j][1]);
+        if (!slot || slot.matchName!=="ADBE Slider Control") throw Error("缺少总控 "+globalControls[j][1]);
+    }
+    function visit(co) {
+        var n=generatedProperties(co,root.name,root.name);
+        for (var i=1;i<=co.numLayers;i++) {
+            var x=co.layer(i).source;
+            if (compLike(x) && x.comment==="EXHIBIT/1 branch") n+=visit(x);
+        }
+        return n;
+    }
+    var count=visit(root);
+    if (!count) throw Error("未找到可校验的动效表达式。");
+    return {comp:root.name,expressions:count,framesTotal:Math.round(10/root.frameDuration),master:"MASTER_CTRL"};
+}
+function revise(source,settings) {
+    ownedMaster(source);
+    var copy=source.duplicate(), folder=null;
+    track(copy);
+    copy.name=uniqueVersion(source.name);
+    function fork(co) {
+        for (var i=1;i<=co.numLayers;i++) {
+            var l=co.layer(i),s=l.source;
+            if (compLike(s) && s.comment==="EXHIBIT/1 branch") {
+                var x=s.duplicate();track(x);
+                if (!folder) { folder=app.project.items.addFolder(copy.name+" · 动效分组");track(folder); }
+                x.parentFolder=folder;
+                l.replaceSource(x,false);
+                fork(x);
+            }
+        }
+        generatedProperties(co,source.name,copy.name);
+    }
+    var ctl=parade(ownedMaster(copy));
+    for (var i=0;i<globalControls.length;i++) {
+        var d=globalControls[i];
+        if (!settings.hasOwnProperty(d[0])) continue;
+        var eff=ctl.property(d[1]);
+        if (!eff || eff.matchName!=="ADBE Slider Control" || variable(eff.property(1),0)) throw Error("手工修改的总控已保护。");
+        eff.property(1).setValue(settings[d[0]]);
+    }
+    fork(copy);focusMaster(copy);
+    return {root:copy,report:verifySaved(copy)};
+}
