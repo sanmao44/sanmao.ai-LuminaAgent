@@ -734,59 +734,75 @@ function Show-SanmaoLanAccessDialog([int]$port) {
 
 function Show-SanmaoStartupForm([string]$message) {
   Initialize-SanmaoLanForms
+  $secondaryTextColor = [System.Drawing.Color]::FromArgb(101, 111, 128)
 
   $form = New-Object System.Windows.Forms.Form
   $form.Text = $ui.WindowTitle
-  Set-SanmaoLanFormStyle $form 560 300
+  Set-SanmaoLanFormStyle $form 620 390
   $form.MaximizeBox = $false
   $form.MinimizeBox = $false
   $form.ControlBox = $false
 
   $section = if ($script:NetworkMode -eq 'lan') { 'NETWORK SHARING' } else { 'LOCAL SERVICE' }
-  $header = New-SanmaoLanHeader 560 $section 'STARTING' $script:LanColors.Accent
+  $header = New-SanmaoLanHeader 620 $section 'STARTING' $script:LanColors.Accent
 
   $eyebrow = New-Object System.Windows.Forms.Label
   $eyebrow.Text = if ($script:NetworkMode -eq 'lan') { 'PRIVATE NETWORK ACCESS' } else { 'LOCAL AI WORKSPACE' }
   $eyebrow.ForeColor = $script:LanColors.Accent
   $eyebrow.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
   $eyebrow.AutoSize = $true
-  $eyebrow.Location = New-Object System.Drawing.Point(30, 96)
+  $eyebrow.Location = New-Object System.Drawing.Point(30, 99)
 
   $title = New-Object System.Windows.Forms.Label
   $title.Text = if ($script:NetworkMode -eq 'lan') { $ui.StartingTitle } else { '正在启动 SANMAO.AI' }
   $title.ForeColor = $script:LanColors.Ink
-  $title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 16, [System.Drawing.FontStyle]::Bold)
+  $title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 17, [System.Drawing.FontStyle]::Bold)
   $title.AutoSize = $true
-  $title.Location = New-Object System.Drawing.Point(30, 113)
+  $title.Location = New-Object System.Drawing.Point(30, 117)
 
   $status = New-Object System.Windows.Forms.Label
   $status.Text = $message
-  $status.ForeColor = $script:LanColors.Muted
+  $status.ForeColor = $secondaryTextColor
   $status.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
   $status.AutoSize = $false
-  $status.Size = New-Object System.Drawing.Size(500, 25)
-  $status.Location = New-Object System.Drawing.Point(30, 149)
+  $status.Size = New-Object System.Drawing.Size(560, 26)
+  $status.Location = New-Object System.Drawing.Point(30, 155)
+
+  $progressCard = New-Object System.Windows.Forms.Panel
+  $progressCard.Size = New-Object System.Drawing.Size(568, 124)
+  $progressCard.Location = New-Object System.Drawing.Point(26, 193)
+  $progressCard.BackColor = $script:LanColors.Header
+  Add-SanmaoLanRoundedPaint $progressCard $script:LanColors.Header 13 $script:LanColors.Border
+
+  $progressCaption = New-Object System.Windows.Forms.Label
+  $progressCaption.Text = 'STARTUP PROGRESS'
+  $progressCaption.ForeColor = $script:LanColors.Accent
+  $progressCaption.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Bold)
+  $progressCaption.AutoSize = $true
+  $progressCaption.Location = New-Object System.Drawing.Point(20, 13)
 
   $percent = New-Object System.Windows.Forms.Label
   $percent.Text = '0%'
   $percent.ForeColor = $script:LanColors.Ink
-  $percent.Font = New-Object System.Drawing.Font('Segoe UI', 25, [System.Drawing.FontStyle]::Bold)
+  $percent.Font = New-Object System.Drawing.Font('Segoe UI', 30, [System.Drawing.FontStyle]::Bold)
   $percent.AutoSize = $false
-  $percent.Size = New-Object System.Drawing.Size(105, 45)
-  $percent.Location = New-Object System.Drawing.Point(30, 177)
+  $percent.Size = New-Object System.Drawing.Size(116, 48)
+  $percent.Location = New-Object System.Drawing.Point(20, 29)
+  $percent.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 
   $time = New-Object System.Windows.Forms.Label
   $time.Text = '已用 0 秒  ·  剩余时间估算中'
-  $time.ForeColor = $script:LanColors.Muted
+  $time.ForeColor = $secondaryTextColor
   $time.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
   $time.AutoSize = $false
-  $time.Size = New-Object System.Drawing.Size(390, 32)
-  $time.Location = New-Object System.Drawing.Point(140, 185)
+  $time.Size = New-Object System.Drawing.Size(405, 44)
+  $time.Location = New-Object System.Drawing.Point(142, 31)
+  $time.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 
   $progressTrack = New-Object System.Windows.Forms.Panel
-  $progressTrack.BackColor = $script:LanColors.Window
-  $progressTrack.Size = New-Object System.Drawing.Size(500, 14)
-  $progressTrack.Location = New-Object System.Drawing.Point(30, 226)
+  $progressTrack.BackColor = $script:LanColors.Header
+  $progressTrack.Size = New-Object System.Drawing.Size(528, 12)
+  $progressTrack.Location = New-Object System.Drawing.Point(20, 91)
   $progressTrack.Tag = [pscustomobject]@{
     Percent = 0
     FillColor = $script:LanColors.Accent
@@ -817,13 +833,14 @@ function Show-SanmaoStartupForm([string]$message) {
 
   $note = New-Object System.Windows.Forms.Label
   $note.Text = $ui.StartingNote
-  $note.ForeColor = $script:LanColors.Muted
+  $note.ForeColor = $secondaryTextColor
   $note.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
   $note.AutoSize = $false
-  $note.Size = New-Object System.Drawing.Size(500, 34)
-  $note.Location = New-Object System.Drawing.Point(30, 255)
+  $note.Size = New-Object System.Drawing.Size(560, 38)
+  $note.Location = New-Object System.Drawing.Point(30, 335)
 
-  $form.Controls.AddRange(@($header, $eyebrow, $title, $status, $percent, $time, $progressTrack, $note))
+  $progressCard.Controls.AddRange(@($progressCaption, $percent, $time, $progressTrack))
+  $form.Controls.AddRange(@($header, $eyebrow, $title, $status, $progressCard, $note))
   $script:StartingProgressTrack = $progressTrack
 
   $script:StartingPercentLabel = $percent
