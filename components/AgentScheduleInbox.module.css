@@ -8,7 +8,7 @@
   width: min(390px, calc(100vw - 32px));
   padding: 15px;
   border: 1px solid var(--line-strong);
-  border-left: 4px solid var(--danger);
+  overflow-wrap: anywhere;
   border-radius: 14px;
   background: var(--panel);
   color: var(--text);
@@ -29,16 +29,23 @@
   font-weight: 800;
 }
 
+.eyebrow[data-state='succeeded'] { color: var(--success); }
+.eyebrow[data-state^='waiting'] { color: var(--warning); }
+
 .heading h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   margin: 0;
   font-size: 15px;
   line-height: 1.35;
 }
 
 .close {
-  width: 28px;
-  height: 28px;
   flex: none;
+  width: 32px;
+  height: 32px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -49,8 +56,8 @@
 }
 
 .close:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .prompt {
@@ -65,7 +72,7 @@
 }
 
 .time {
-  color: var(--muted);
+  color: var(--text-2);
   font-size: 11px;
 }
 

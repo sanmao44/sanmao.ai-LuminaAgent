@@ -11,6 +11,9 @@ function loadTransport({ trusted = true, owner = 'owner-hash', schedules = [], c
       listAgentSchedules: async (value) => { calls.push(['list', value]); return { schedules, projects: [] }; },
       createAgentSchedule: async (value, input) => { calls.push(['create', value, input]); return createResult; },
       changeAgentSchedule: async (value, id, action) => { calls.push(['change', value, id, action]); return changeResult; },
+      editAgentSchedule: async (...args) => { calls.push(['edit', ...args]); return changeResult; },
+      runAgentScheduleNow: async (...args) => { calls.push(['trial', ...args]); return changeResult; },
+      readAgentScheduleOccurrence: async (...args) => { calls.push(['detail', ...args]); return changeResult; },
       retryAgentSchedule: async (value, id, runId) => { calls.push(['retry', value, id, runId]); return retryResult; },
     },
   })('./apps/api/agent-schedule-transport');
@@ -75,4 +78,29 @@ test('schedule transport validates actions and keeps updates owner scoped', asyn
   }), 'schedule-2');
   assert.equal(valid.status, 200);
   assert.deepEqual(calls[0], ['change', 'owner-b', 'schedule-2', 'pause']);
+});
+
+test('edit, trial and full result transport require a trusted caller and forward only the authenticated owner', async () => {
+  const url = 'http://localhost/api/agent/schedules/s1';
+  const edit = { action: 'edit', definition: { name: 'daily' }, owner: 'other', expectedUpdatedAt: 'v1' };
+  const trial = { action: 'runNow', requestId: 'key', expectedUpdatedAt: 'v1' };
+  const patch = (value) => new Request(url, { method: 'PATCH', body: JSON.stringify(value) });
+  const detail = () => new Request(url + '?runId=run-1');
+  const rejected = loadTransport({ trusted: false });
+  assert.equal((await rejected.transport.handleAgentScheduleChangeRequest(patch(edit), 's1')).status, 401);
+  assert.equal((await rejected.transport.handleAgentScheduleOccurrenceRequest(detail(), 's1')).status, 401);
+  assert.deepEqual(rejected.calls, []);
+  const { transport, calls } = loadTransport({ changeResult: { id: 's1' } });
+  assert.equal((await transport.handleAgentScheduleOccurrenceRequest(new Request(url), 's1')).status, 400);
+  assert.equal((await transport.handleAgentScheduleChangeRequest(patch({ action: 'edit' }), 's1')).status, 400);
+  for (const body of [edit, trial]) assert.equal((await transport.handleAgentScheduleChangeRequest(patch(body), 's1')).status, 200);
+  const response = await transport.handleAgentScheduleOccurrenceRequest(detail(), 's1');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(calls, [
+    ['edit', 'owner-hash', 's1', 'v1', edit.definition], ['trial', 'owner-hash', 's1', 'v1', 'key'], ['detail', 'owner-hash', 's1', 'run-1'],
+  ]);
+  const stale = loadTransport();
+  assert.equal((await stale.transport.handleAgentScheduleChangeRequest(patch(trial), 's1')).status, 409);
+  assert.equal((await stale.transport.handleAgentScheduleOccurrenceRequest(detail(), 's1')).status, 404);
 });

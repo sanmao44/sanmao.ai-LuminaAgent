@@ -261,3 +261,157 @@ test('work schedules require an authorized project and never store a project-sco
   assert.equal(Object.keys(state.attempts[0].body).some((key) => /grant|cookie|token/iu.test(key)), false);
   await assert.rejects(() => service.create('owner-a', { ...input, requestId: '123e4567-e89b-42d3-a456-426614174007', projectDirectory: 'C:/Projects/other' }));
 });
+
+const baseId = '123e4567-e89b-42d3-a456-426614174071';
+const trialId = '123e4567-e89b-42d3-a456-426614174072';
+const dayStart = Date.parse('2026-01-01T08:00:00Z');
+function finish(state, runId, result, status = 'succeeded') {
+  const last = state.runs.get(runId);
+  state.runs.set(runId, { ...last, run: { ...last.run, state: status }, partialText: 'partial', result });
+}
+
+test('editing a paused plan is owner and version scoped, and recalculates the next slot without resuming it', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const initial = await service.create('owner-a', createInput(baseId));
+  const paused = await service.change('owner-a', initial.id, 'pause');
+  const changes = { ...initial, name: '  周一简报  ', notification: 'all', webMode: 'always', rule: { kind: 'weekly', weekdays: [1], time: '11:00' } };
+  assert.equal(await service.edit('owner-a', initial.id, initial.updatedAt, changes), null);
+  assert.equal(await service.edit('owner-b', initial.id, paused.updatedAt, changes), null);
+  const next = await service.edit('owner-a', initial.id, paused.updatedAt, changes);
+  assert.equal(next.state, 'paused');
+  assert.equal(next.name, '周一简报');
+  assert.equal(next.nextRunAt, '2026-01-05T11:00:00.000Z');
+  assert.equal(await service.edit('owner-a', initial.id, paused.updatedAt, initial), null);
+  assert.equal(await service.runNow('owner-a', initial.id, next.updatedAt, trialId), null);
+  const resumed = await service.change('owner-a', initial.id, 'resume');
+  assert.equal(resumed.nextRunAt, next.nextRunAt);
+  state.setNow(Date.parse(next.nextRunAt));
+  assert.equal((await service.reconcile()).started, 1);
+  const latest = (await service.list('owner-a')).schedules[0];
+  assert.equal(latest.nextRunAt, '2026-01-12T11:00:00.000Z');
+  assert.equal(latest.occurrences[0].notifySuccess, true);
+  assert.equal(state.attempts[0].body.webMode, 'always');
+  assert.equal(await service.edit('owner-a', initial.id, latest.updatedAt, initial), null);
+});
+
+test('retry after a project and model edit uses the original instructions and keeps the edited schedule intact', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const former = createInput(baseId, { mode: 'work', projectDirectory: 'C:/Projects/demo', model: 'old-model', webMode: 'off' });
+  const schedule = await service.create('owner-a', former);
+  state.setNow(Date.parse(schedule.nextRunAt));
+  await service.reconcile();
+  const runId = state.attempts[0].runId;
+  finish(state, runId, { message: 'failed' }, 'failed');
+  const before = (await service.list('owner-a')).schedules[0];
+  const edited = await service.edit('owner-a', schedule.id, before.updatedAt, createInput(baseId, { prompt: '全新要求', webMode: 'always' }));
+  assert.equal(edited.projectDirectory, undefined);
+  assert.equal(edited.model, undefined);
+  assert.equal(edited.occurrences[0].execution, undefined);
+  const retried = await service.retry('owner-a', schedule.id, runId);
+  assert.equal(retried.prompt, '全新要求');
+  assert.equal(retried.nextRunAt, edited.nextRunAt);
+  const request = state.attempts[1];
+  assert.ok(request.runId.length <= 64);
+  assert.deepEqual(request.body.messages, state.attempts[0].body.messages);
+  assert.equal(request.body.model, former.model);
+  assert.equal(request.body.projectDirectory, former.projectDirectory);
+  assert.equal(request.body.webMode, 'off');
+});
+
+test('a trial is idempotent and a trial retry cannot consume the scheduled one-off occurrence', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const schedule = await service.create('owner-a', createInput(baseId, { rule: { kind: 'once', at: '2026-01-01T09:00:00Z' } }));
+  const trial = () => service.runNow('owner-a', schedule.id, schedule.updatedAt, trialId);
+  assert.equal(await service.runNow('owner-b', schedule.id, schedule.updatedAt, trialId), null);
+  const [first, also] = await Promise.all([trial(), trial()]);
+  assert.equal(first.nextRunAt, schedule.nextRunAt);
+  assert.equal(first.occurrences[0].manual, true);
+  assert.equal(first.occurrences[0].runId, also.occurrences[0].runId);
+  assert.ok(first.occurrences[0].runId.length <= 64);
+  assert.equal((await trial()).occurrences.length, 1);
+  assert.equal(await service.runNow('owner-a', schedule.id, first.updatedAt, baseId), null);
+  assert.equal(state.attempts.length, 1);
+  finish(state, first.occurrences[0].runId, {}, 'failed');
+  const retry = await service.retry('owner-a', schedule.id, first.occurrences[0].runId);
+  assert.equal(retry.occurrences[0].manual, true);
+  state.setNow(Date.parse(schedule.nextRunAt) + 1);
+  assert.deepEqual(await service.reconcile(), { scanned: 1, skipped: 0, started: 0, failed: 0 });
+  finish(state, retry.occurrences[0].runId, { message: 'ok' });
+  assert.equal((await service.reconcile()).started, 1);
+  assert.equal(state.attempts.length, 3);
+  const current = (await service.list('owner-a')).schedules[0];
+  assert.equal(current.nextRunAt, undefined);
+  assert.equal(current.occurrences[0].scheduledFor, schedule.nextRunAt);
+  assert.equal(current.occurrences[0].manual, undefined);
+});
+
+test('only the matching owner and schedule can read full results; list previews prefer final over partial output', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const first = await service.create('owner-a', createInput(baseId));
+  const other = await service.create('owner-a', createInput(trialId));
+  const trial = await service.runNow('owner-a', first.id, first.updatedAt, trialId);
+  const runId = trial.occurrences[0].runId;
+  const message = '完整简报'.repeat(1400);
+  finish(state, runId, { message, webSearch: { sourceLinks: [{ title: '来源', url: 'https://example.com/' }] } });
+  const preview = (await service.list('owner-a')).schedules.find((record) => record.id === first.id).occurrences[0];
+  assert.equal(preview.hasDetail, true);
+  assert.equal(preview.resultText, message.slice(0, 400));
+  assert.equal(await service.readOccurrence('owner-b', first.id, runId), null);
+  assert.equal(await service.readOccurrence('owner-a', other.id, runId), null);
+  assert.equal((await service.readOccurrence('owner-a', first.id, runId)).result.message, message);
+});
+
+test('invalid edits cannot replace task settings or acquire a new project', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const first = await service.create('owner-a', createInput(baseId));
+  for (const change of [
+    { mode: 'work', projectDirectory: 'C:/Projects/not-authorized' }, { notification: 'external' },
+    { webMode: 'unknown' }, { name: 'x'.repeat(81) }, { rule: { kind: 'weekly', time: '09:00', weekdays: [] } },
+  ]) await assert.rejects(() => service.edit('owner-a', first.id, first.updatedAt, { ...first, ...change }));
+  assert.deepEqual((await service.list('owner-a')).schedules[0], first);
+  assert.equal(state.attempts.length, 0);
+});
+
+test('a paused trial with a pending durable claim only starts after resume, without a second identity', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const initial = await service.create('owner-a', createInput(baseId));
+  state.failStart();
+  const trial = await service.runNow('owner-a', initial.id, initial.updatedAt, trialId);
+  assert.equal(trial.occurrences[0].state, 'starting');
+  await service.change('owner-a', initial.id, 'pause');
+  assert.equal((await service.reconcile()).started, 0);
+  await service.change('owner-a', initial.id, 'resume');
+  assert.equal((await service.reconcile()).started, 1);
+  assert.equal(state.attempts[1].runId, state.attempts[0].runId);
+  assert.equal(state.runs.size, 1);
+});
+
+test('pausing a schedule does not discard a user-requested retry when dispatch must be reconciled', async () => {
+  const state = fixture({ value: dayStart });
+  const service = state.service();
+  const schedule = await service.create('owner-a', createInput('123e4567-e89b-42d3-a456-426614174079'));
+  state.setNow(Date.parse(schedule.nextRunAt));
+  await service.reconcile();
+  const sourceRunId = state.attempts[0].runId;
+  finish(state, sourceRunId, { message: 'temporary error' }, 'failed');
+  const current = (await service.list('owner-a')).schedules[0];
+  await service.change('owner-a', current.id, 'pause');
+  finish(state, sourceRunId, { message: 'temporary error' }, 'failed');
+  state.failStart();
+  const retry = await service.retry('owner-a', current.id, sourceRunId);
+  assert.equal(retry.state, 'paused');
+  const retryRun = retry.occurrences.find((item) => item.retryOfRunId === sourceRunId);
+  assert.ok(retryRun);
+  assert.equal(retryRun.state, 'starting');
+  assert.equal((await service.reconcile()).started, 1);
+  const after = (await service.list('owner-a')).schedules[0];
+  assert.equal(after.state, 'paused');
+  assert.equal(after.occurrences.find((item) => item.runId === retryRun.runId).state, 'running');
+  assert.equal(state.attempts[1].runId, retryRun.runId);
+});

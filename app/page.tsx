@@ -182,6 +182,7 @@ import AgentApprovalResult from '@/components/AgentApprovalResult';
 import AgentMessageImages from '@/components/AgentMessageImages';
 import AgentSelectionPush from '@/components/AgentSelectionPush';
 import SidebarNavigation from '@/components/SidebarNavigation';
+import { useScheduleUnreadCount } from '@/components/AgentScheduleInbox';
 import SidebarBrandHeader from '@/components/SidebarBrandHeader';
 import SidebarNewSessionButton from '@/components/SidebarNewSessionButton';
 import ManualModelDialog from '@/components/ManualModelDialog';
@@ -2312,6 +2313,7 @@ export default function Page() {
     const videoTasksRefreshRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
     const videoTasksRequestIdRef = useRef(0);
     const [historyNotice, setHistoryNotice] = useState(false);
+    const scheduleUnreadCount = useScheduleUnreadCount();
     const [logErrorNotice, setLogErrorNotice] = useState(false);
     const navNoticeSeenRef = useRef({
         historySeenAt: 0,
@@ -9392,6 +9394,7 @@ export default function Page() {
                         managementNavOpen: managementNavOpen,
                         historyNotice: historyNotice,
                         logErrorNotice: logErrorNotice,
+                        scheduleUnreadCount,
                         Icon: Icon,
                         onSection: (nextSection)=>{
                             setSection(nextSection);

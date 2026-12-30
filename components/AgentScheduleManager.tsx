@@ -1,308 +1,251 @@
-"use client";
+'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu';
-import AgentScheduleDateTimePicker from './AgentScheduleDateTimePicker';
-import { isValidLocalDateTime, localDateTimeInput } from './agent-schedule-date-time';
-import type { AgentSchedule, AgentScheduleList, AgentScheduleOccurrence } from '@/packages/contracts/agent-schedule';
+import { createClientUuid } from '@/lib/client-id';
+import { useEffect, useRef, useState } from 'react';
+import type { AgentSchedule, AgentScheduleAction, AgentScheduleDefinition, AgentScheduleInput, AgentScheduleOccurrence } from '@/packages/contracts/agent-schedule';
+import { useScheduleInbox } from './AgentScheduleInbox';
+import { currentRun, formatTime, occurrenceLabel, ruleLabel, runKey, scheduleName, stateLabels, zoneLabel } from './agent-schedule-view';
+import AgentScheduleEditor from './AgentScheduleEditor';
+import AgentScheduleResult from './AgentScheduleResult';
+import SelectMenu from './SelectMenu';
+import Icon from './WorkspaceIcon';
 import styles from './AgentScheduleManager.module.css';
 
-const EMPTY_LIST: AgentScheduleList = { schedules: [], projects: [] };
+type Editor = { source?: AgentSchedule; copy?: boolean; requestId: string };
+type Selection = { id: string; run?: string; history?: boolean };
+const endpoint = '/api/agent/schedules';
 
-const scheduleKindOptions: SelectMenuOption<'once' | 'daily'>[] = [
-  { value: 'once', label: '一次性' },
-  { value: 'daily', label: '每天' },
-];
-
-const scheduleModeOptions: SelectMenuOption<'conversation' | 'work'>[] = [
-  { value: 'conversation', label: '对话' },
-  { value: 'work', label: '项目工作' },
-];
-
-function numberedOptions(count: number, unit: string): SelectMenuOption<string>[] {
-  return Array.from({ length: count }, (_, number) => {
-    const value = String(number).padStart(2, '0');
-    return { value, label: value + ' ' + unit };
-  });
+function nextLabel(schedule: AgentSchedule) {
+  if (schedule.state === 'paused') return '已暂停，不会定时触发';
+  if (schedule.state !== 'active') return '不再自动运行';
+  if (!schedule.nextRunAt) return '本次结束后不再运行';
+  if (Date.parse(schedule.nextRunAt) <= Date.now() && currentRun(schedule)?.manual) return '已到计划时间，将在试跑结束后执行';
+  return '下次运行：' + formatTime(schedule.nextRunAt, schedule.timeZone);
 }
 
-const hourOptions = numberedOptions(24, '时');
-const minuteOptions = numberedOptions(60, '分');
-
-const stateLabels: Record<AgentSchedule['state'], string> = {
-  active: '运行中', paused: '已暂停', completed: '已完成', cancelled: '已取消',
-};
-
-const occurrenceLabels: Record<AgentScheduleOccurrence['state'], string> = {
-  starting: '正在启动', running: '运行中', pausing: '正在暂停', paused: '已暂停',
-  waiting_for_input: '等待补充信息', waiting_for_approval: '等待审批', executing_approval: '正在执行已批准操作',
-  cancelling: '正在停止', succeeded: '成功', failed: '失败', cancelled: '已取消', interrupted: '已中断',
-  skipped_overlap: '本次已跳过', unavailable: '运行记录暂不可读',
-};
-
-function formatTime(value: string | undefined, timeZone: string) {
-  if (!value) return '';
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed)) return '时间无效';
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone, dateStyle: 'medium', timeStyle: 'short',
-    }).format(parsed);
-  } catch {
-    return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
-  }
+function History({ schedule, onSelect }: { schedule: AgentSchedule; onSelect: (run: string) => void }) {
+  const { notices } = useScheduleInbox();
+  return <div className={styles.history}>
+    {schedule.occurrences.map((item) => {
+      const id = runKey(item);
+      const isNew = notices.some((notice) => notice.scheduleId === schedule.id && notice.run === id);
+      return <button type="button" key={id} onClick={() => onSelect(id)}>
+        <span className={styles.meta}>
+          <time dateTime={item.scheduledFor}>{formatTime(item.scheduledFor, schedule.timeZone)}</time>
+          <strong data-state={item.state}>{occurrenceLabel(item)}</strong>
+          {item.retryOfRunId ? '重跑' : item.manual ? '试跑' : ''}
+          {isNew && <span className={styles.unread}>未读</span>}
+        </span>
+        <span className={styles.ellipsis}>{item.error || item.note || item.resultText || '查看运行详情'}</span>
+        <Icon name="right" size={16} />
+      </button>;
+    })}
+  </div>;
 }
 
-function localizedTimeZoneLabel(timeZone: string) {
-  try {
-    return new Intl.DateTimeFormat('zh-CN', { timeZone, timeZoneName: 'longGeneric' })
-      .formatToParts(new Date())
-      .find((part) => part.type === 'timeZoneName')?.value || '时区无效';
-  } catch {
-    return '时区无效';
-  }
+function ScheduleInfo({ schedule, busy, onCopy, onCancel }: {
+  schedule: AgentSchedule; busy: boolean; onCopy: () => void; onCancel: () => void;
+}) {
+  return <details className={styles.info}>
+    <summary>任务设置</summary>
+    <p>{schedule.prompt}</p>
+    <div className={styles.meta}>{ruleLabel(schedule)} · {schedule.timeZone} · {schedule.mode === 'work' ? '项目工作：' + schedule.projectDirectory : '对话'}</div>
+    <div className={styles.meta}>{schedule.model || '默认模型'} · {schedule.webMode === 'always' ? '始终搜索' : schedule.webMode === 'off' ? '关闭搜索' : '自动联网'} · {schedule.notification === 'all' ? '完成、异常和待处理时提醒' : '仅异常和待处理时提醒'}</div>
+    <div className={styles.actions}>
+      <button type="button" className={styles.button} disabled={busy} onClick={onCopy}><Icon name="copy" size={15} />复制为新任务</button>
+      {(schedule.state === 'active' || schedule.state === 'paused') && <button type="button" className={styles.danger} disabled={busy} onClick={onCancel}>取消计划</button>}
+    </div>
+  </details>;
 }
 
-function ruleLabel(schedule: AgentSchedule) {
-  const zone = localizedTimeZoneLabel(schedule.timeZone);
-  return schedule.rule.kind === 'daily'
-    ? '每天 ' + schedule.rule.time + ' · ' + zone
-    : '一次性 · ' + formatTime(schedule.rule.at, schedule.timeZone) + ' · ' + zone;
-}
-
-async function responseError(response: Response) {
-  const body: unknown = await response.json().catch(() => null);
-  return body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
-    ? (body as { error: string }).error : `请求失败（${response.status}）`;
+function Detail({ schedule, selection, busy, select, edit, act }: {
+  schedule: AgentSchedule; selection: Selection; busy: boolean; select: (next: Selection) => void;
+  edit: (copy?: boolean) => void; act: (action: AgentScheduleAction) => void;
+}) {
+  const { id, state, occurrences } = schedule;
+  const active = currentRun(schedule);
+  const mutable = state === 'active' || state === 'paused';
+  const latest = occurrences[0];
+  const open = (item: AgentScheduleOccurrence) => select({ id, run: runKey(item) });
+  const item = selection.run ? occurrences.find((entry) => runKey(entry) === selection.run) : latest;
+  const past = selection.run && item !== latest;
+  const showHistory = () => select({ id, history: true });
+  const canStart = !active && schedule.nextRunAt && Date.parse(schedule.nextRunAt) > Date.now();
+  const blockedReason = active?.state === 'unavailable' ? '上次运行记录暂不可读，请稍后刷新' : '本次运行结束后可编辑';
+  const execute = (runId?: string) => {
+    const title = runId ? '使用这条失败记录原来的任务内容、模型和项目设置重跑？' : '立即试跑一次？';
+    if (!window.confirm(title + '\n这会真实执行任务，可能产生费用或改动项目，仍需遵守现有权限和审批。下次定时时间不变。')) return;
+    act(runId ? { action: 'retry', runId } : { action: 'runNow', requestId: createClientUuid(), expectedUpdatedAt: schedule.updatedAt });
+  };
+  return <>
+    <div className={styles.head}>
+      <div className={styles.heading}>
+        <div className={styles.actions}>
+          <h2 className={styles.title}>{scheduleName(schedule)}</h2>
+          <span className={styles.state} data-state={state}>{stateLabels[state]}</span>
+        </div>
+        <div className={styles.meta}>{nextLabel(schedule)} · {zoneLabel(schedule.timeZone)}</div>
+      </div>
+      <div className={styles.actions}>
+        {mutable && schedule.nextRunAt && <button type="button" className={styles.button} onClick={() => edit()} disabled={busy || !!active}
+          title={active ? blockedReason : undefined}><Icon name="edit" size={15} />编辑</button>}
+        {mutable ? <button type="button" className={styles.button} disabled={busy} onClick={() => act({ action: state === 'paused' ? 'resume' : 'pause' })}>
+          <Icon name={state === 'paused' ? 'play' : 'pause'} size={15} />{state === 'paused' ? '恢复' : '暂停'}
+        </button> : <button type="button" className={styles.button} disabled={busy} onClick={() => edit(true)}><Icon name="copy" size={15} />复制任务</button>}
+      </div>
+    </div>
+    <ScheduleInfo schedule={schedule} busy={busy} onCopy={() => edit(true)} onCancel={() => {
+      if (window.confirm('确定取消此计划？将停止后续触发并请求停止当前运行。历史记录会保留，取消后无法恢复。')) act({ action: 'cancel' });
+    }} />
+    <div className={styles.tabs} role="group" aria-label="选择内容">
+      <button type="button" aria-pressed={!selection.history && !past} onClick={() => select({ id })}>最新结果</button>
+      <button type="button" aria-pressed={!!selection.history || !!past} onClick={showHistory}>运行记录 {occurrences.length || ''}</button>
+      {state === 'active' && canStart && <button type="button" className={styles.quiet} disabled={busy} onClick={() => execute()}><Icon name="play" size={14} />立即试跑</button>}
+    </div>
+    {active && item !== active && !selection.history && <button type="button" className={styles.callout} onClick={() => open(active)}>
+      {occurrenceLabel(active)} · 查看进行中的任务 <Icon name="right" size={14} />
+    </button>}
+    {selection.history && latest ? <History schedule={schedule} onSelect={(run) => select({ id, run })} /> : item ? <>
+      {past && <button className={styles.quiet} type="button" onClick={showHistory}><Icon name="leftArrow" size={14} />返回运行记录</button>}
+      <AgentScheduleResult key={runKey(item) + ':' + item.state + (item.state.startsWith('waiting') ? item.detailUpdatedAt || '' : '')}
+        schedule={schedule} item={item} busy={busy} onRetry={execute} />
+    </> : <div className={styles.empty}>
+      <Icon name="history" size={28} />
+      <strong>{selection.run ? '这条运行记录已不在最近的记录中' : '还没有运行记录'}</strong>
+      <span>{selection.run ? '请查看最新结果或运行记录。' : state === 'active' ? '运行后，结果会自动显示在这里。' : '该任务目前不会自动运行。'}</span>
+    </div>}
+  </>;
 }
 
 export default function AgentScheduleManager() {
-  const [data, setData] = useState<AgentScheduleList>(EMPTY_LIST);
-  const [prompt, setPrompt] = useState('');
-  const [kind, setKind] = useState<'once' | 'daily'>('once');
-  const [onceAt, setOnceAt] = useState('');
-  const [dailyTime, setDailyTime] = useState('09:00');
-  const [timeZone, setTimeZone] = useState('UTC');
-  const [timeZones, setTimeZones] = useState<string[]>(['UTC']);
-  const [mode, setMode] = useState<'conversation' | 'work'>('conversation');
-  const [projectDirectory, setProjectDirectory] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
-  const [error, setError] = useState('');
-
-  const timeZoneOptions = useMemo(() => {
-    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    return timeZones.map((zone) => ({
-      value: zone,
-      label: localizedTimeZoneLabel(zone),
-    })).sort((left, right) => left.value === detected ? -1 : right.value === detected ? 1
-      : String(left.label).localeCompare(String(right.label), 'zh-CN'));
-  }, [timeZones]);
-
-  const refresh = useCallback(async (quiet = false) => {
-    try {
-      const response = await fetch('/api/agent/schedules', { cache: 'no-store' });
-      if (!response.ok) throw new Error(await responseError(response));
-      setData(await response.json() as AgentScheduleList);
-      setError('');
-    } catch (reason) {
-      if (!quiet) setError(reason instanceof Error ? reason.message : '无法读取定时任务。');
-    } finally {
-      if (!quiet) setLoading(false);
-    }
-  }, []);
+  const { data, notices, refresh, error } = useScheduleInbox();
+  const [selection, setSelection] = useState<Selection>();
+  const [editor, setEditor] = useState<Editor>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const pane = useRef<HTMLDivElement>(null);
+  const schedules = data?.schedules ?? [];
+  const selected = schedules.find((entry) => entry.id === selection?.id);
 
   useEffect(() => {
-    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    setTimeZone(detected);
-    setOnceAt(localDateTimeInput(Date.now() + 60 * 60_000));
-    const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : ['UTC', detected];
-    setTimeZones([...new Set([detected, 'UTC', ...zones])].sort((left, right) => left === detected ? -1 : right === detected ? 1 : left.localeCompare(right)));
-    void refresh();
-    const timer = window.setInterval(() => void refresh(true), 15_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    if (!data || selection) return;
+    const query = new URLSearchParams(window.location.search);
+    const target = query.get('schedule');
+    const requested = data.schedules.find((entry) => entry.id === target);
+    if (target && !requested) setProblem('链接中的任务已不可用。');
+    setSelection(requested ? { id: requested.id, run: query.get('run') || undefined } : { id: notices[0]?.scheduleId || data.schedules[0]?.id || '' });
+  }, [data, selection, notices]);
 
-  async function createSchedule(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError('');
-    if (kind === 'once' && !isValidLocalDateTime(onceAt)) {
-      setError('请选择有效的运行日期和时间。');
-      return;
+  useEffect(() => {
+    pane.current?.scrollTo(0, 0);
+  }, [selection, editor]);
+
+  useEffect(() => {
+    if (feedback) {
+      const timer = window.setTimeout(() => setFeedback(''), 3500);
+      return () => window.clearTimeout(timer);
     }
-    setCreating(true);
-    try {
-      const rule = kind === 'daily'
-        ? { kind: 'daily' as const, time: dailyTime }
-        : { kind: 'once' as const, at: new Date(onceAt).toISOString() };
-      const response = await fetch('/api/agent/schedules', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId: crypto.randomUUID(), prompt, rule, timeZone, mode,
-          ...(mode === 'work' ? { projectDirectory } : {}),
-        }),
-      });
-      if (!response.ok) throw new Error(await responseError(response));
-      setPrompt('');
-      await refresh(true);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '无法创建定时任务。');
-    } finally {
-      setCreating(false);
-    }
+  }, [feedback]);
+
+  function select(next: Selection) {
+    setProblem('');
+    setFeedback('');
+    setSelection(next);
+    const query = new URLSearchParams({ schedule: next.id });
+    if (next.run) query.set('run', next.run);
+    window.history.replaceState(window.history.state, '', '?' + query);
   }
-
-  async function changeSchedule(schedule: AgentSchedule, action: 'pause' | 'resume' | 'cancel') {
-    if (action === 'cancel' && !window.confirm('取消这个计划，并停止正在运行的本次任务？')) return;
-    setBusyScheduleId(schedule.id);
-    setError('');
-    try {
-      const response = await fetch(`/api/agent/schedules/${encodeURIComponent(schedule.id)}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      });
-      if (!response.ok) throw new Error(await responseError(response));
-      await refresh(true);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '定时任务操作失败。');
-    } finally {
-      setBusyScheduleId(null);
-    }
+  function showEditor(source?: AgentSchedule, copy?: boolean) {
+    setProblem('');
+    setFeedback('');
+    setEditor({ source, copy, requestId: createClientUuid() });
   }
-
-  async function retryOccurrence(schedule: AgentSchedule, occurrence: AgentScheduleOccurrence) {
-    if (!occurrence.runId) return;
-    setBusyScheduleId(schedule.id);
-    setError('');
+  async function submit(body: AgentScheduleAction | AgentScheduleInput, id?: string) {
+    if (busy) return;
+    setBusy(true);
+    setProblem('');
+    setFeedback('');
     try {
-      const response = await fetch(`/api/agent/schedules/${encodeURIComponent(schedule.id)}`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'retry', runId: occurrence.runId }),
+      const response = await fetch(id ? endpoint + '/' + encodeURIComponent(id) : endpoint, {
+        method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      if (!response.ok) throw new Error(await responseError(response));
-      await refresh(true);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        if (response.status === 409) await refresh();
+        throw new Error(failure?.error || '操作失败，请刷新后重试。');
+      }
+      const saved: AgentSchedule = await response.json();
+      await refresh();
+      setEditor(undefined);
+      select({ id: saved.id });
+      setFeedback(!('action' in body) ? '任务已创建' : ({ edit: '修改已保存', pause: '计划已暂停', resume: '计划已恢复',
+        cancel: '计划已取消', runNow: '试跑已提交，下次运行时间不变', retry: '已提交重跑' })[body.action]);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '定时任务重跑失败。');
-    } finally {
-      setBusyScheduleId(null);
-    }
+      setProblem(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : '操作结果未确认，请刷新任务后再试。');
+    } finally { setBusy(false); }
   }
-
-  return (
-    <main className={styles.page + ' settings-page'}>
-      <header className={styles.header}>
-  <div>
-    <a className={styles.back} href="/">返回智能体</a>
-    <h1>定时任务</h1>
-    <p className={styles.subtitle}>安排智能体按指定时间执行目标，并查看每次运行结果。</p>
-  </div>
-</header>
-
-      <section className={styles.createCard + ' settings-card surface'} aria-labelledby="schedule-create-title">
-        <div className={styles.sectionHeading}>
-          <div><h2 id="schedule-create-title">新建计划</h2><p>计划触发时沿用当前模型和权限设置。</p></div>
+  function save(definition: AgentScheduleDefinition) {
+    if (!editor) return;
+    if (editor.source && !editor.copy) void submit({ action: 'edit', definition, expectedUpdatedAt: editor.source.updatedAt }, editor.source.id);
+    else void submit({ ...definition, requestId: editor.requestId });
+  }
+  const locked = busy || !!editor;
+  const unread = (id: string) => notices.filter((notice) => notice.scheduleId === id).length;
+  return <main className={styles.page + ' settings-page'}>
+    <a className={styles.back} href="/"><Icon name="leftArrow" size={14} />返回智能体</a>
+    <header className={styles.row}>
+      <div className={styles.actions}><Icon name="calendar" size={23} /><h1>定时任务</h1><span className={styles.local}>本机执行</span></div>
+      <button type="button" className={styles.primary} disabled={locked || !data} onClick={() => showEditor()}><Icon name="plus" size={16} />新建任务</button>
+    </header>
+    {error && <div className={styles.error} role="alert">{error}<button className={styles.button} type="button" onClick={() => void refresh()}>重试</button></div>}
+    <section className={styles.workspace}>
+      <aside className={styles.sidebar} aria-label="我的任务">
+        <div className={styles.listHead}>
+          <strong>我的任务 {schedules.length || ''}</strong>
+          {!!notices.length && <span className={styles.unread}>{notices.length} 未读</span>}
+          <button type="button" className={styles.quiet} aria-label="刷新任务" onClick={() => void refresh()}><Icon name="retry" size={16} /></button>
         </div>
-        <form className={styles.form} onSubmit={createSchedule}>
-          <label className={styles.fullField}>
-            <span>任务目标</span>
-            <textarea required maxLength={8_000} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="例如：每天早上整理 AI 开发工具的重要更新，附上来源和简短判断。" />
-          </label>
-          <div className={styles.field}>
-            <span>运行频率</span>
-            <SelectMenu ariaLabel="运行频率" className={styles.formSelect} value={kind} options={scheduleKindOptions} onChange={setKind} />
-          </div>
-          {kind === 'once' ? <div className={styles.field}><span>运行时间（本机时区）</span><AgentScheduleDateTimePicker value={onceAt} onChange={setOnceAt} /></div>
-            : <div className={styles.timeField} role="group" aria-label="每天运行时间">
-              <span>每天运行时间</span>
-              <div className={styles.timePicker}>
-                <SelectMenu ariaLabel="运行小时" className={styles.formSelect} value={dailyTime.slice(0, 2)} options={hourOptions} onChange={(hour) => setDailyTime(hour + ':' + dailyTime.slice(3, 5))} />
-                <span className={styles.timeSeparator} aria-hidden="true">:</span>
-                <SelectMenu ariaLabel="运行分钟" className={styles.formSelect} value={dailyTime.slice(3, 5)} options={minuteOptions} onChange={(minute) => setDailyTime(dailyTime.slice(0, 2) + ':' + minute)} />
-              </div>
-              <small>按所选时区的当地时间执行；夏令时跳过的时间顺延到当天第一个有效时刻。</small>
-            </div>}
-          <div className={styles.field}>
-            <span>时区</span>
-            <SelectMenu ariaLabel="运行时区" className={styles.formSelect} menuClassName={styles.timeZoneMenu} value={timeZone} options={timeZoneOptions} onChange={setTimeZone} />
-          </div>
-          <div className={styles.field}>
-            <span>运行方式</span>
-            <SelectMenu ariaLabel="运行方式" className={styles.formSelect} value={mode} options={scheduleModeOptions} onChange={setMode} />
-          </div>
-          {mode === 'work' && <label className={styles.fullField}>
-            <span>授权项目</span>
-            <SelectMenu
-              ariaLabel="授权项目"
-              className={styles.formSelect}
-              value={projectDirectory}
-              options={[
-                { value: '', label: '选择已授权项目' },
-                ...data.projects.map((project) => ({
-                  value: project.directory,
-                  label: project.directory + (project.writable ? ' · 可写' : ' · 只读'),
-                })),
-              ]}
-              onChange={setProjectDirectory}
-            />
-            {!data.projects.length && <small>当前没有可供智能体使用的已授权项目。请先返回智能体工作区添加项目授权。</small>}
-          </label>}
-          <div className={styles.formFooter}>
-            <p>计划触发时沿用当前模型与权限；服务重启后最多补跑一次，前次运行未结束则跳过。</p>
-            <button type="submit" disabled={creating || !timeZone || (kind === 'once' && !isValidLocalDateTime(onceAt)) || (mode === 'work' && !projectDirectory)}>{creating ? '正在创建…' : '创建定时任务'}</button>
-          </div>
-        </form>
-      </section>
-
-      {error && <div className={styles.errorBanner} role="alert">{error}</div>}
-      <section className={styles.listSection + ' settings-card surface'} aria-labelledby="schedule-list-title">
-        <div className={styles.sectionHeading}>
-          <div><h2 id="schedule-list-title">计划列表</h2><p>查看计划状态、下次运行时间和执行记录。</p></div>
-          <button type="button" className={styles.refreshButton} onClick={() => void refresh()} disabled={loading}>刷新</button>
-        </div>
-        {loading ? <p className={styles.empty}>正在读取定时任务…</p> : data.schedules.length === 0
-          ? <p className={styles.empty}>还没有计划。创建后，系统会按设定时间启动智能体任务。</p>
-          : <div className={styles.scheduleList}>{data.schedules.map((schedule) => (
-            <article className={styles.scheduleCard} key={schedule.id}>
-              <div className={styles.scheduleTop}>
-                <div className={styles.scheduleTitle}>
-                  <span className={`${styles.stateDot} ${styles[`state_${schedule.state}`]}`} />
-                  <span className={styles.stateText}>{stateLabels[schedule.state]}</span>
-                  <span className={styles.rule}>{ruleLabel(schedule)}</span>
-                </div>
-                <div className={styles.actions}>
-                  {schedule.state === 'active' && <button type="button" disabled={busyScheduleId === schedule.id} onClick={() => void changeSchedule(schedule, 'pause')}>暂停</button>}
-                  {schedule.state === 'paused' && <button type="button" disabled={busyScheduleId === schedule.id} onClick={() => void changeSchedule(schedule, 'resume')}>恢复</button>}
-                  {(schedule.state === 'active' || schedule.state === 'paused') && <button type="button" className={styles.cancelButton} disabled={busyScheduleId === schedule.id} onClick={() => void changeSchedule(schedule, 'cancel')}>取消计划</button>}
-                </div>
-              </div>
-              <p className={styles.prompt}>{schedule.prompt}</p>
-              {schedule.nextRunAt && <p className={styles.nextRun}>下次运行：{formatTime(schedule.nextRunAt, schedule.timeZone)}</p>}
-              <div className={styles.occurrences}>
-                <h3>运行记录</h3>
-                {schedule.occurrences.length ? schedule.occurrences.map((occurrence) => (
-                  <div className={styles.occurrence} key={`${schedule.id}-${occurrence.runId || occurrence.scheduledFor}`}>
-                    <div className={styles.occurrenceMeta}>
-                      <time>{formatTime(occurrence.scheduledFor, schedule.timeZone)}</time>
-                      <strong>{occurrenceLabels[occurrence.state]}</strong>
-                    </div>
-                    {occurrence.note && <p className={styles.note}>{occurrence.note}</p>}
-                    {occurrence.error && <p className={styles.runError}>{occurrence.error}</p>}
-                    {occurrence.resultText && <p className={styles.result}>{occurrence.resultText}</p>}
-                    {occurrence.runId && <small className={styles.runId}>运行编号 · {occurrence.runId}</small>}
-                    {occurrence.state === 'failed' && occurrence.runId && schedule.state !== 'cancelled'
-                      && !schedule.occurrences.some((item) => item.retryOfRunId === occurrence.runId)
-                      && <button type="button" className={styles.retryButton} disabled={busyScheduleId === schedule.id}
-                        onClick={() => void retryOccurrence(schedule, occurrence)}>
-                        {busyScheduleId === schedule.id ? '正在重跑…' : '重跑'}
-                      </button>}
-                  </div>
-                )) : <p className={styles.noRuns}>还没有触发记录。</p>}
-              </div>
-            </article>
-          ))}</div>}
-      </section>
-      <p className={styles.policyNote}>需要审批的步骤仍会按现有策略等待处理；计划执行不会继承临时浏览器设备绑定或项目授权凭据。</p>
-    </main>
-  );
+        <nav className={styles.list} aria-label="选择任务">
+          {schedules.map((schedule) => {
+            const active = currentRun(schedule);
+            const count = unread(schedule.id);
+            const last = active || schedule.occurrences[0];
+            const showRun = last && schedule.state !== 'cancelled' && (active || ['failed', 'interrupted', 'unavailable'].includes(last.state));
+            return <button type="button" key={schedule.id} className={styles.job} disabled={locked}
+              aria-current={!editor && schedule.id === selected?.id} onClick={() => select({ id: schedule.id })}>
+              <span className={styles.row}><strong className={styles.ellipsis}>{scheduleName(schedule)}</strong>
+                {!!count && <span className={styles.unread}>{count} 未读</span>}
+              </span>
+              <span className={styles.ellipsis}>{ruleLabel(schedule)}</span>
+              <span data-state={showRun ? last.state : schedule.state}>{showRun ? occurrenceLabel(last) : stateLabels[schedule.state]}</span>
+            </button>;
+          })}
+        </nav>
+        {!!schedules.length && <div className={styles.mobilePicker}>
+          <SelectMenu ariaLabel="切换任务" disabled={locked} value={selected?.id || ''}
+            options={schedules.map((entry) => ({ value: entry.id, label: scheduleName(entry) + (unread(entry.id) ? ' · 未读' : '') }))}
+            onChange={(id) => select({ id })} />
+        </div>}
+        <div className={styles.offline}><Icon name="info" size={15} />本机服务需保持运行。错过多次，恢复后最多补跑一次。上次运行未结束则跳过本次周期。</div>
+      </aside>
+      <div className={styles.pane} ref={pane} aria-label="任务详情" role="region">
+        {!editor && problem && <p className={styles.error} role="alert">{problem}</p>}
+        {feedback && <p className={styles.feedback} role="status">{feedback}</p>}
+        {editor && data ? <AgentScheduleEditor {...editor} projects={data.projects} busy={busy} error={problem}
+          stale={!!editor.source && !editor.copy && editor.source.updatedAt !== selected?.updatedAt}
+          onCancel={() => { setEditor(undefined); setProblem(''); }} onSave={save} />
+          : selected && selection ? <Detail key={selected.id} schedule={selected} selection={selection} busy={busy} select={select}
+            edit={(copy) => showEditor(selected, copy)} act={(body) => void submit(body, selected.id)} />
+          : <div className={styles.empty}>
+            <Icon name="calendar" size={32} />
+            {!data || !selection ? (error ? '暂时无法读取任务' : '正在加载任务…') : <>
+              <strong>{schedules.length ? '请选择一个任务' : '还没有定时任务'}</strong>
+              {!schedules.length && <><span>让智能体定时整理资讯、搜集参考片或清点项目素材。</span>
+                <button type="button" className={styles.button} onClick={() => showEditor()}>从模板开始</button></>}
+            </>}
+          </div>}
+      </div>
+    </section>
+  </main>;
 }

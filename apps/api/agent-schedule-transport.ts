@@ -1,6 +1,6 @@
 import { isTrustedAppRequest } from '@/lib/auth';
 import { assistantRunOwner } from './agent-project-access-transport';
-import { changeAgentSchedule, createAgentSchedule, listAgentSchedules, retryAgentSchedule } from './agent-schedule-composition';
+import { changeAgentSchedule, createAgentSchedule, listAgentSchedules, retryAgentSchedule, editAgentSchedule, readAgentScheduleOccurrence, runAgentScheduleNow } from './agent-schedule-composition';
 
 const noStore = { 'Cache-Control': 'no-store' };
 
@@ -23,6 +23,19 @@ export async function handleAgentSchedulesRequest(request: Request) {
   }
 }
 
+export async function handleAgentScheduleOccurrenceRequest(request: Request, id: string) {
+  if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401, headers: noStore });
+  const runId = new URL(request.url).searchParams.get('runId')?.trim();
+  if (!runId || runId.length > 200) return Response.json({ error: '运行记录编号无效。' }, { status: 400, headers: noStore });
+  try {
+    const reply = await readAgentScheduleOccurrence(assistantRunOwner(request), id, runId);
+    return reply ? Response.json(reply, { headers: noStore })
+      : Response.json({ error: '运行记录已过期或不存在。' }, { status: 404, headers: noStore });
+  } catch {
+    return Response.json({ error: '暂时无法读取完整结果。' }, { status: 503, headers: noStore });
+  }
+}
+
 export async function handleAgentScheduleChangeRequest(request: Request, id: string) {
   if (!isTrustedAppRequest(request)) return Response.json({ error: '需要管理员登录。' }, { status: 401, headers: noStore });
   const parsed: unknown = await request.json().catch(() => null);
@@ -30,6 +43,21 @@ export async function handleAgentScheduleChangeRequest(request: Request, id: str
     return Response.json({ error: '请求内容无效。' }, { status: 400, headers: noStore });
   }
   const action = (parsed as Record<string, unknown>).action;
+  if (action === 'edit' || action === 'runNow') {
+    const { expectedUpdatedAt, definition, requestId } = parsed as Record<string, unknown>;
+    if (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt || (action === 'runNow' && typeof requestId !== 'string')) {
+      return Response.json({ error: '缺少计划版本或请求编号。' }, { status: 400, headers: noStore });
+    }
+    try {
+      const owner = assistantRunOwner(request);
+      const schedule = action === 'edit' ? await editAgentSchedule(owner, id, expectedUpdatedAt, definition)
+        : await runAgentScheduleNow(owner, id, expectedUpdatedAt, String(requestId));
+      return schedule ? Response.json(schedule, { headers: noStore })
+        : Response.json({ error: '计划已变化或仍有任务在执行。请刷新后重试。' }, { status: 409, headers: noStore });
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : '请检查任务设置。' }, { status: 400, headers: noStore });
+    }
+  }
   if (action === 'retry') {
     const runId = (parsed as Record<string, unknown>).runId;
     if (typeof runId !== 'string' || !runId.trim() || runId.length > 512) {

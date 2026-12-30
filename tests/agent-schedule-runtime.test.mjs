@@ -38,3 +38,26 @@ test('schedule runtime rejects malformed wall times and timezones', () => {
   assert.equal(runtime.isScheduleRunActive('waiting_for_approval'), true);
   assert.equal(runtime.isScheduleRunActive('failed'), false);
 });
+
+test('weekly rules use the local weekday, skip weekends, allow Sunday and reject ambiguous sets', () => {
+  const week = { kind: 'weekly', time: '09:00', weekdays: [1, 2, 3, 4, 5] };
+  const friday = Date.parse('2026-01-02T01:00:00Z');
+  assert.equal(runtime.initialScheduleTime(week, 'Asia/Shanghai', friday - 1), friday);
+  assert.equal(runtime.nextScheduleTimeAfterOccurrence(week, 'Asia/Shanghai', friday), Date.parse('2026-01-05T01:00:00Z'));
+  assert.equal(runtime.nextScheduleTimeAfterOccurrence(week, 'Asia/Shanghai', friday - 1), friday);
+  assert.equal(runtime.initialScheduleTime({ ...week, weekdays: [0], time: '00:05' }, 'Asia/Shanghai', friday), Date.parse('2026-01-03T16:05:00Z'));
+  for (const weekdays of [[], [0, 0], [1, 7], [-1], ['1'], [3.2], null]) {
+    assert.throws(() => runtime.initialScheduleTime({ ...week, weekdays }, 'UTC', friday));
+  }
+});
+
+test('the one-off editor and weekly scheduler agree across DST in the selected zone', () => {
+  const zone = 'America/New_York';
+  const spring = runtime.scheduleInstant('2026-03-08T02:30', zone);
+  assert.equal(spring, Date.parse('2026-03-08T07:00:00Z'));
+  assert.equal(runtime.scheduleWallTime(spring, zone), '2026-03-08T03:00');
+  assert.equal(runtime.initialScheduleTime({ kind: 'weekly', time: '02:30', weekdays: [0] }, zone, spring - 3600000), spring);
+  assert.equal(runtime.scheduleInstant('2026-11-01T01:30', zone), Date.parse('2026-11-01T05:30:00Z'));
+  assert.throws(() => runtime.scheduleInstant('2026-02-30T01:30', zone));
+  assert.throws(() => runtime.scheduleInstant('2026-11-01T25:30', zone));
+});

@@ -11,10 +11,11 @@ import {
   withLocalHour,
   withLocalMinute,
 } from './agent-schedule-date-time';
-import styles from './AgentScheduleManager.module.css';
+import styles from './AgentScheduleEditor.module.css';
 
 type Props = {
   value: string;
+  today: string;
   onChange: (value: string) => void;
 };
 
@@ -48,7 +49,7 @@ function monthStartDate(month: CalendarMonth) {
   return `${month.year}-${String(month.month).padStart(2, '0')}-01`;
 }
 
-export default function AgentScheduleDateTimePicker({ value, onChange }: Props) {
+export default function AgentScheduleDateTimePicker({ value, today, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [visibleMonth, setVisibleMonth] = useState<CalendarMonth>(() => monthForDate(value.slice(0, 10)));
   const [activeDate, setActiveDate] = useState('');
@@ -57,7 +58,6 @@ export default function AgentScheduleDateTimePicker({ value, onChange }: Props) 
   const dayRefs = useRef(new Map<string, HTMLButtonElement>());
   const date = value.slice(0, 10);
   const time = /^\d{2}:\d{2}$/.test(value.slice(11, 16)) ? value.slice(11, 16) : '09:00';
-  const today = localDateKey(new Date());
 
   useEffect(() => {
     if (!open) return;
@@ -125,7 +125,7 @@ export default function AgentScheduleDateTimePicker({ value, onChange }: Props) 
       ref={triggerRef}
       type="button"
       className={styles.dateTimeTrigger}
-      aria-label={`运行时间（本机时区）：${localDateTimeLabel(value)}`}
+      aria-label={`运行时间（所选时区）：${localDateTimeLabel(value)}`}
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={showPicker}
