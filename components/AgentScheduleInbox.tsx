@@ -25,7 +25,7 @@ type InboxValue = {
   data: AgentScheduleList | null;
   notices: readonly ScheduleNotice[];
   error: string;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<AgentScheduleList | null>;
   dismiss: (key: string) => void;
 };
 
@@ -45,7 +45,7 @@ export default function AgentScheduleInbox({ children }: { children: ReactNode }
   const [error, setError] = useState('');
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const current = useRef<AbortController | null>(null);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<AgentScheduleList | null> => {
     current.current?.abort();
     const controller = new AbortController();
     current.current = controller;
@@ -56,11 +56,13 @@ export default function AgentScheduleInbox({ children }: { children: ReactNode }
         throw new Error('无法加载定时任务。');
       }
       const next: AgentScheduleList = await response.json();
-      if (controller.signal.aborted || !Array.isArray(next.schedules)) return;
+      if (controller.signal.aborted || !Array.isArray(next.schedules)) return null;
       setData(next);
       setError('');
+      return next;
     } catch {
       if (!controller.signal.aborted) setError('暂时无法更新定时任务，请检查服务连接。');
+      return null;
     } finally {
       if (current.current === controller) current.current = null;
     }

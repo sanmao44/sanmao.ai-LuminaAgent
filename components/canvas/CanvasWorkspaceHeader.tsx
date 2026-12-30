@@ -9,23 +9,28 @@ import type { CreativeProjectVersion } from "@/lib/creative-projects";
 import type { WorkspaceSyncStatus } from "@/lib/workspace";
 import type { ProjectVisualReference } from "@/lib/canvas/project-visual-references";
 import CanvasProjectBriefEditor from "./CanvasProjectBriefEditor";
+import { canvasSyncInfo, CanvasProjectSync } from "./CanvasSyncStatus";
 import "@/components/canvas/CanvasProjectBriefEditor.css";
+import "./CanvasSyncStatus.css";
 
 export type CanvasPanel = "assets" | "activity" | "settings" | "shortcuts";
 
 export type CanvasWorkspaceHeaderProps = {
+  collaboration?: React.ReactNode;
   currentProject?: CanvasProject; projects: CanvasProject[]; activeProjectId: string; projectMenuOpen: boolean; onProjectMenuOpenChange: (open: boolean) => void;
   topbarCollapsed: boolean; onToggleTopbar: () => void; canUndo: boolean; canRedo: boolean; onNavigateHome: () => void; onUndo: () => void; onRedo: () => void;
   snapEnabled: boolean; onToggleSnap: () => void; onOpenFilePicker: () => void; activePanel: CanvasPanel | null; onTogglePanel: (panel: CanvasPanel) => void;
   onToggleAssetLibrary: () => void; agentDockOpen: boolean; agentDockBusy: boolean; onToggleAgentDock: () => void; theme: "light" | "dark"; onToggleTheme: () => void;
-  saving: boolean; saveError: boolean; workspaceSyncStatus: WorkspaceSyncStatus; onOpenProject: (projectId: string) => void; onNewProject: () => void; onSaveProjectVersion: () => void;
+  saving: boolean; saveError: boolean; workspaceSyncStatus: WorkspaceSyncStatus; onRetrySync: () => void; onOpenProject: (projectId: string) => void; onNewProject: () => void; onSaveProjectVersion: () => void;
   projectVersions: CreativeProjectVersion[]; onRestoreProjectVersion: (versionId: string) => void; onDeleteProjectVersion: (versionId: string) => void; onDeleteProject: (projectId: string) => void;
   onSaveProjectName: (projectId: string, name: string) => boolean | Promise<boolean>;
   projectBrief?: CreativeProjectBrief | null; onSaveProjectBrief: (brief: CreativeProjectBrief) => boolean | Promise<boolean>;
   projectReferenceAssetIds?: readonly string[]; projectReferenceAssets?: readonly ProjectVisualReference[]; onRemoveProjectReference?: (assetId: string) => void | Promise<void>;
 };
 
-export default function CanvasWorkspaceHeader({currentProject, projects, activeProjectId, projectMenuOpen, onProjectMenuOpenChange, topbarCollapsed, onToggleTopbar, canUndo, canRedo, onNavigateHome, onUndo, onRedo, snapEnabled, onToggleSnap, onOpenFilePicker, activePanel, onTogglePanel, onToggleAssetLibrary, agentDockOpen, agentDockBusy, onToggleAgentDock, theme, onToggleTheme, saving, saveError, workspaceSyncStatus, onOpenProject, onNewProject, onSaveProjectVersion, projectVersions, onRestoreProjectVersion, onDeleteProjectVersion, onDeleteProject, onSaveProjectName, projectBrief, onSaveProjectBrief, projectReferenceAssetIds, projectReferenceAssets, onRemoveProjectReference}: CanvasWorkspaceHeaderProps) {
+export default function CanvasWorkspaceHeader({collaboration, currentProject, projects, activeProjectId, projectMenuOpen, onProjectMenuOpenChange, topbarCollapsed, onToggleTopbar, canUndo, canRedo, onNavigateHome, onUndo, onRedo, snapEnabled, onToggleSnap, onOpenFilePicker, activePanel, onTogglePanel, onToggleAssetLibrary, agentDockOpen, agentDockBusy, onToggleAgentDock, theme, onToggleTheme, saving, saveError, workspaceSyncStatus, onRetrySync, onOpenProject, onNewProject, onSaveProjectVersion, projectVersions, onRestoreProjectVersion, onDeleteProjectVersion, onDeleteProject, onSaveProjectName, projectBrief, onSaveProjectBrief, projectReferenceAssetIds, projectReferenceAssets, onRemoveProjectReference}: CanvasWorkspaceHeaderProps) {
+  const { label: syncLabel, issue: syncIssue } = canvasSyncInfo(workspaceSyncStatus);
+  const localLabel = saving ? "保存中…" : saveError ? "保存失败" : "已存本地";
   const [projectRenameId, setProjectRenameId] = useState<string | null>(null);
   const [projectRenameValue, setProjectRenameValue] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
@@ -66,6 +71,8 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // The nested login dialog owns Escape before its parent project menu.
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       event.preventDefault();
       closeProjectMenu();
     };
@@ -99,8 +106,8 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             ref={projectTriggerRef}
             aria-haspopup="dialog"
             aria-expanded={projectMenuOpen}
-            aria-label={`编辑画布：${currentProject?.name || "无限画布"}，点击切换画布项目`}
-            title="编辑画布 · 点击切换或新建画布"
+            aria-label={`编辑画布：${currentProject?.name || "无限画布"}，${syncLabel}，点击切换画布项目或查看同步状态`}
+            title={syncIssue ? `${syncIssue} 点击查看同步状态` : "编辑画布 · 点击切换或新建画布"}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation();
@@ -114,7 +121,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             <span className="canvas-brand-copy">
               <b>SANMAO.AI</b>
               <small className="canvas-brand-workspace">
-                <span className="canvas-brand-workspace-label">编辑画布</span>
+                <span className={`canvas-brand-workspace-label${syncIssue ? " has-issue" : ""}`}>{syncIssue ? syncLabel : "编辑画布"}</span>
                 <span className="canvas-brand-workspace-divider" aria-hidden="true">·</span>
                 <span className="canvas-brand-project-name">{currentProject?.name || "无限画布"}</span>
               </small>
@@ -134,6 +141,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             </span>
             <span className="canvas-home-label">主界面</span>
           </button>
+          {collaboration}
           <span className="canvas-separator" />
           <button
             type="button"
@@ -233,11 +241,11 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
             className={`canvas-save-state ${saving ? "saving" : saveError ? "error" : ""}`}
           >
             <i />
-            {saving ? "保存中…" : saveError ? "保存失败" : "已保存"}
+            {localLabel}
           </span>
-          <span className={`canvas-workspace-sync-state ${workspaceSyncStatus}`} title="同台电脑跨浏览器工作区同步状态">
+          <span className={`canvas-workspace-sync-state ${workspaceSyncStatus}`} title={syncIssue || "与主机共享工作区的同步状态"}>
             <i />
-            {workspaceSyncStatus === "syncing" ? "同步中…" : workspaceSyncStatus === "offline" ? "离线待同步" : workspaceSyncStatus === "conflict" ? "存在冲突，请刷新" : workspaceSyncStatus === "error" ? "同步失败" : workspaceSyncStatus === "synced" ? "已同步" : "准备同步"}
+            {syncLabel}
           </span>
         </div>
         <button
@@ -264,6 +272,7 @@ export default function CanvasWorkspaceHeader({currentProject, projects, activeP
               <strong>我的画布项目</strong>
               <small>{projects.length} 个项目 · 当前：{currentProject?.name || "无限画布"}</small>
             </div>
+            <CanvasProjectSync status={workspaceSyncStatus} onRetry={onRetrySync} localLabel={localLabel} />
             {projectSearchVisible && (
               <label className="canvas-project-search">
                 <span aria-hidden="true"><WorkspaceIcon name="search" size={16} /></span>

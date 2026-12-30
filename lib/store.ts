@@ -10,6 +10,7 @@ import { inferModelKind, isAudioTranscriptionModelId, isImageEditOnlyModel, isMu
 import { buildManualModelRecord, mergeProviderModelRecords, reconcileDiscoveredModelCapabilities } from './model-registry';
 import { buildPublicUpscaleModels } from './upscale-catalog';
 import { resolveProviderConfigDir } from './data-paths';
+import { normalizeProviderWebSearchConfigs, PROVIDER_STATE_SCHEMA_VERSION, type ProviderWebSearchConfigs } from './provider-state-schema';
 import { normalizeMcpApprovalPolicy } from '@/lib/agent/approval';
 import { providerStateRepository } from './repositories/server-provider-repository';
 import { isIntentClassifierEnabledByDefault, isIntentClassifierModel, isInternalIntentModel } from './intent-classifier';
@@ -37,7 +38,7 @@ export type StoreData = {
   providers: StoredProvider[];
   models: RegistryModel[];
   settings: AppSettings;
-  webSearchConfigs?: Partial<Record<WebSearchApiProvider, { encryptedApiKey: string }>>;
+  webSearchConfigs?: ProviderWebSearchConfigs;
   /** Legacy single-provider search configuration, migrated on read. */
   webSearch?: { provider: WebSearchApiProvider; encryptedApiKey: string };
   upscaleConnections: StoredUpscaleConnection[];
@@ -59,8 +60,7 @@ type StoredUpscaleConnection = {
 
 const dataDir = resolveProviderConfigDir();
 const keyPath = path.join(dataDir, 'master.key');
-const CURRENT_SCHEMA_VERSION = 4;
-const emptyState: StoreData = { schemaVersion: CURRENT_SCHEMA_VERSION, providers: [], models: [], settings: { agentModelId: null, intentClassifierModelId: null, defaultImageModelId: null, defaultVideoModelId: null, defaultProviderId: null, imageStoragePath: '', videoStoragePath: '' }, upscaleConnections: [] };
+const emptyState: StoreData = { schemaVersion: PROVIDER_STATE_SCHEMA_VERSION, providers: [], models: [], settings: { agentModelId: null, intentClassifierModelId: null, defaultImageModelId: null, defaultVideoModelId: null, defaultProviderId: null, imageStoragePath: '', videoStoragePath: '' }, upscaleConnections: [] };
 
 let stateMutationChain: Promise<unknown> = Promise.resolve();
 let stateCorruptionError = '';
@@ -128,6 +128,9 @@ async function readState(): Promise<StoreData> {
     if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.providers) && parsed.providers !== undefined) || (!Array.isArray(parsed.models) && parsed.models !== undefined) || (parsed.settings !== undefined && (!parsed.settings || typeof parsed.settings !== 'object'))) {
       throw new Error('state.json 数据结构无效');
     }
+    if (typeof parsed.schemaVersion === 'number' && parsed.schemaVersion > PROVIDER_STATE_SCHEMA_VERSION) {
+      throw new Error(`providerConfig 数据版本 ${parsed.schemaVersion} 高于当前程序支持的版本 ${PROVIDER_STATE_SCHEMA_VERSION}，请先升级程序`);
+    }
     const parsedModels = Array.isArray(parsed.models) ? parsed.models : [];
     const models = parsedModels.filter((model) => !isRetiredAgnesModel((model as RegistryModel).rawId));
     const settings = { ...emptyState.settings, ...(parsed.settings || {}) };
@@ -159,34 +162,16 @@ async function readState(): Promise<StoreData> {
         : provider,
     );
     const providersChanged = providers.some((provider, index) => provider.creativeTaskProtocol !== parsedProviders[index]?.creativeTaskProtocol);
-    const webSearchConfigs: NonNullable<StoreData['webSearchConfigs']> = {};
-    const parsedWebSearchConfigs = parsed.webSearchConfigs && typeof parsed.webSearchConfigs === 'object'
-      ? parsed.webSearchConfigs as Record<string, unknown>
-      : {};
-    for (const provider of ['anysearch', 'baidu-qianfan'] as const) {
-      const config = parsedWebSearchConfigs[provider];
-      if (config && typeof config === 'object' && typeof (config as { encryptedApiKey?: unknown }).encryptedApiKey === 'string' && (config as { encryptedApiKey: string }).encryptedApiKey) {
-        webSearchConfigs[provider] = { encryptedApiKey: (config as { encryptedApiKey: string }).encryptedApiKey };
-      }
-    }
-    const legacyWebSearch = parsed.webSearch && typeof parsed.webSearch === 'object'
-      ? parsed.webSearch as { provider?: unknown; encryptedApiKey?: unknown }
-      : null;
-    if ((legacyWebSearch?.provider === 'anysearch' || legacyWebSearch?.provider === 'baidu-qianfan')
-      && typeof legacyWebSearch.encryptedApiKey === 'string' && legacyWebSearch.encryptedApiKey
-      && !webSearchConfigs[legacyWebSearch.provider]) {
-      webSearchConfigs[legacyWebSearch.provider] = { encryptedApiKey: legacyWebSearch.encryptedApiKey };
-    }
-    const hasWebSearchConfigs = Object.keys(webSearchConfigs).length > 0;
+    const webSearchConfigs = normalizeProviderWebSearchConfigs(parsed);
     const nextState: StoreData = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
+      schemaVersion: PROVIDER_STATE_SCHEMA_VERSION,
       providers,
       models,
       settings,
       upscaleConnections: Array.isArray(parsed.upscaleConnections) ? parsed.upscaleConnections.filter((item): item is StoredUpscaleConnection => Boolean(item && typeof item === 'object' && (item as StoredUpscaleConnection).provider && ['tencent-ci', 'aliyun-viapi'].includes((item as StoredUpscaleConnection).provider))) : [],
-      ...(hasWebSearchConfigs ? { webSearchConfigs } : {}),
+      ...(webSearchConfigs ? { webSearchConfigs } : {}),
     };
-    if (parsed.schemaVersion !== CURRENT_SCHEMA_VERSION || !Array.isArray(parsed.upscaleConnections) || models.length !== parsedModels.length || settingsChanged || providersChanged) {
+    if (parsed.schemaVersion !== PROVIDER_STATE_SCHEMA_VERSION || !Array.isArray(parsed.upscaleConnections) || models.length !== parsedModels.length || settingsChanged || providersChanged) {
       await writeStateDirect(nextState);
     }
     return nextState;

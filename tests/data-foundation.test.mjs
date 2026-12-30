@@ -3,20 +3,11 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
-async function loadTypeScript(sourcePath) {
-  const sourceUrl = new URL(sourcePath, import.meta.url);
-  const source = await readFile(sourceUrl, 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    fileName: sourceUrl.pathname,
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
-}
-
-const paths = await loadTypeScript('../lib/data-paths.ts');
-const manifest = await loadTypeScript('../lib/data-manifest.ts');
+const load = createTsRequire(process.cwd());
+const paths = load('./lib/data-paths');
+const manifest = load('./lib/data-manifest');
 
 test('data profiles preserve development defaults and support explicit modes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-data-profile-'));
@@ -87,6 +78,61 @@ test('manifest detection adopts native versions already on disk', async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('workspace GET and PUT accept native provider v4 even with a stale v3 manifest', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-workspace-provider-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const profile = paths.resolveDataProfile(root, { SANMAO_DATA_DIR: root, SANMAO_PROVIDER_CONFIG_DIR: 'providers' });
+  await mkdir(profile.providerConfigDir);
+  const statePath = path.join(profile.providerConfigDir, 'state.json');
+  const state = JSON.stringify({ schemaVersion: 4, providers: [], models: [], settings: {}, upscaleConnections: [] });
+  await writeFile(statePath, state);
+  await manifest.writeDataManifest(profile, manifest.initialDataManifest('custom', undefined, { workspace: 1, providerConfig: 3 }));
+  const workspace = {
+    schemaVersion: 1, revision: 9, updatedAt: 123, clientId: 'host',
+    canvas: { projects: [{ id: 'shared' }], documents: { shared: { nodes: [{ id: 'first' }] } }, ui: {} },
+    gallery: [], chatSessions: [], assetIndex: [], assetCollections: [], preferences: {},
+  };
+  await writeFile(path.join(root, 'workspace.json'), JSON.stringify(workspace));
+  const local = createTsRequire(process.cwd(), {
+    './data-paths': { resolveDataProfile: () => profile },
+    '../data-paths': { resolveLocalDataDir: () => root },
+    '@/lib/auth': { isTrustedAppRequest: () => true },
+    '@/lib/media-library': { ensureMediaLibrary: async () => {} },
+  });
+  const route = local('./app/api/workspace/route');
+  const url = 'http://lan.test/api/workspace';
+  const result = await route.GET(new Request(url));
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).workspace, workspace);
+  const update = await route.PUT(new Request(url, {
+    method: 'PUT', body: JSON.stringify({ workspace, expectedRevision: 9 }),
+  }));
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).revision, 10);
+  assert.equal(await readFile(statePath, 'utf8'), state, 'already upgraded settings are not rewritten');
+  assert.equal((await local('./lib/data-foundation').ensureDataFoundation()).manifest.components.providerConfig, 4);
+});
+
+test('startup migrates a v3 file without overwriting a newer search slot or touching unrelated settings', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sanmao-provider-v3-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const profile = paths.resolveDataProfile(root, { SANMAO_DATA_DIR: root });
+  const state = {
+    schemaVersion: 3, providers: [{ id: 'existing' }], models: [], settings: { agentModelId: 'custom' },
+    upscaleConnections: [{ provider: 'tencent-ci' }],
+    webSearchConfigs: { anysearch: { encryptedApiKey: 'current-ciphertext' } },
+  };
+  const statePath = path.join(root, 'state.json');
+  await writeFile(statePath, JSON.stringify({ ...state, webSearch: { provider: 'anysearch', encryptedApiKey: 'old-ciphertext' } }));
+  const start = () => createTsRequire(process.cwd(), {
+    './data-paths': { resolveDataProfile: () => profile },
+  })('./lib/data-foundation').ensureDataFoundation();
+  assert.equal((await start()).migration.provider.migrated, true);
+  assert.equal((await manifest.readDataManifest(root)).components.providerConfig, 4);
+  assert.deepEqual(JSON.parse(await readFile(statePath, 'utf8')), { ...state, schemaVersion: 4 });
+  assert.equal((await start()).migration.provider.migrated, false);
 });
 
 test('manifest rejects unknown profile modes instead of silently accepting corrupted metadata', () => {

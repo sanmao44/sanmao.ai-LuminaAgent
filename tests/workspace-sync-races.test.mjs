@@ -201,7 +201,8 @@ function harness(t, { remote = snapshot(), revision = 1, realCanvas = false } = 
     setGalleryRead(value) { galleryRead = value; },
     get gallery() { return copy(localGallery); },
     mutateGallery(item) { localGallery.push(item); events.emitWorkspaceMutation(); },
-    start() { stop = workspace.startWorkspaceSync({ onStatus: (status) => statuses.push(status), onRestored: () => { restoredCallbacks += 1; } }); },
+    start(onRestore) { stop = workspace.startWorkspaceSync({ onStatus: (status) => statuses.push(status), onRestored: (value) => { restoredCallbacks += 1; onRestore?.(value); } }); },
+    retry() { stop.retry(); },
     stop() { stop?.(); },
     runDebounce() {
       const ready = [...timers.entries()].filter(([, timer]) => timer.delay === 700);
@@ -293,6 +294,57 @@ test('edits before startup are tracked and uploaded only against the known revis
   assert.equal(h.requests.find((request) => request.method === 'PUT').payload.expectedRevision, 1);
   assert.equal(h.restoreCount, 0);
   assert.equal(h.remote.canvas.activeId, 'new');
+});
+
+test('returning to an open chat immediately projects the committed history without an upload or duplicate poll', async (t) => {
+  const h = harness(t);
+  h.seedBaseline();
+  const views = [];
+  h.start(snapshot => views.push(snapshot.chatSessions));
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  const remote = snapshot('shared', 200);
+  remote.chatSessions.push({ id: 'chat-a', title: '共享', messages: [{ id: 'm', content: '来自另一台设备' }] });
+  h.setRemote(remote, 2);
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  h.poll();
+  await waitFor(() => views.length === 1);
+  assert.deepEqual(views[0], remote.chatSessions);
+  assert.equal(h.meta.revision, 2);
+  assert.deepEqual(h.requests.map(r => r.url), ['/api/workspace?meta=1', '/api/workspace?meta=1', '/api/workspace']);
+  h.stop();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests.length, 3);
+});
+
+test('an autosave racing another device projects the successful rebase to the open editor once', async (t) => {
+  const h = harness(t);
+  h.seedBaseline();
+  const views = [];
+  h.start(value => views.push(value));
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  const remote = snapshot('other', 200);
+  remote.chatSessions.push({ id: 'chat-2', updatedAt: 200, messages: [] });
+  h.setRemote(remote, 2);
+  h.mutateCanvas();
+  h.runDebounce();
+  await waitFor(() => h.statuses.at(-1) === 'synced' && h.meta.revision === 3);
+  assert.equal(views.length, 1);
+  assert.deepEqual(views[0], h.remote);
+  assert.deepEqual(views[0].chatSessions, remote.chatSessions);
+  assert.ok(views[0].canvas.documents.new);
+});
+
+test('a local read failure is not reported as an unreachable Agent host', async (t) => {
+  const h = harness(t);
+  h.seedBaseline();
+  h.setGalleryRead(() => { throw new TypeError('local history unavailable'); });
+  h.start();
+  await waitFor(() => h.statuses.at(-1) === 'error');
+  assert.ok(!h.statuses.includes('offline'));
 });
 
 test('metadata-only background polls keep a saved workspace status stable', async (t) => {
@@ -538,6 +590,77 @@ test('a fresh canvas created during LAN startup does not replace the saved works
   assert.deepEqual(h.canvas.documents['shared-canvas'].nodes.map((node) => node.id), ['shared-image']);
   assert.equal(h.restoreCount, 1);
   assert.equal(h.requests.filter((request) => request.method === 'PUT').length, 0);
+});
+
+test('a host error does not queue the empty LAN canvas for upload and retry restores shared projects', async (t) => {
+  const h = harness(t, { remote: snapshot('shared', 200), revision: 7, realCanvas: true });
+  h.setFetchHook((request) => request.url === '/api/workspace' && request.method === 'GET'
+    ? response({ error: '本地数据迁移失败' }, 503) : undefined);
+  await h.workspace.bootstrapWorkspace();
+  assert.equal(h.meta.pending, false);
+  h.start();
+  await waitFor(() => h.statuses.at(-1) === 'error');
+  // A browser running the previous release may have already queued the placeholder.
+  h.writeMeta({ ...h.meta, pending: true });
+  window.dispatchEvent(new Event('pagehide'));
+  await waitFor(() => h.statuses.at(-1) === 'idle');
+  h.setFetchHook(undefined);
+  h.poll();
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  assert.equal(h.canvas.activeId, 'shared');
+  assert.equal(h.meta.revision, 7);
+  assert.equal(h.requests.some((request) => request.method === 'PUT'), false);
+});
+
+test('an unreachable workspace still reports offline rather than a host error', async (t) => {
+  const h = harness(t);
+  h.setFetchHook(() => { throw new TypeError('Failed to fetch'); });
+  h.start();
+  await waitFor(() => h.statuses.at(-1) === 'offline');
+});
+
+test('manual retry shares one in-flight restore with polling, ignores stale handles and does not upload the placeholder', async (t) => {
+  const h = harness(t, { remote: snapshot('host', 200), revision: 7, realCanvas: true });
+  h.setFetchHook(() => response({ error: '服务暂不可用' }, 503));
+  h.start();
+  await waitFor(() => h.statuses.at(-1) === 'error');
+  assert.equal([...h.timers.values()].some(({ delay }) => delay === 5000), false);
+  const metadata = deferred();
+  h.setFetchHook((request) => request.url.includes('?meta=1') ? metadata.promise : undefined);
+  h.retry();
+  h.retry();
+  h.poll();
+  assert.equal(h.statuses.at(-1), 'syncing');
+  await waitFor(() => h.requests.length === 2);
+  metadata.resolve(response({ updatedAt: 200, revision: 7 }));
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  assert.equal(h.restoredCallbacks, 1);
+  assert.equal(h.canvas.activeId, 'host');
+  h.stop();
+  h.retry();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.requests.map(({ method, url }) => [method, url]), [
+    ['GET', '/api/workspace?meta=1'], ['GET', '/api/workspace?meta=1'], ['GET', '/api/workspace'],
+  ]);
+});
+
+test('failed reauthentication leaves local edits pending until the next successful sync', async (t) => {
+  const h = harness(t);
+  h.seedBaseline();
+  h.start();
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  h.mutateCanvas();
+  assert.equal(h.statuses.at(-1), 'idle', 'local edits are no longer shown as synced');
+  h.setFetchHook(() => response({ error: '登录失效' }, 401));
+  h.runDebounce();
+  await waitFor(() => h.statuses.at(-1) === 'unauthorized');
+  assert.equal(h.meta.pending, true);
+  assert.equal(h.canvas.activeId, 'new');
+  h.setFetchHook(undefined);
+  h.poll();
+  await waitFor(() => h.statuses.at(-1) === 'synced');
+  assert.equal(h.remote.canvas.activeId, 'new');
+  assert.equal(h.meta.pending, false);
 });
 
 test('an old LAN placeholder pending at revision zero is recovered from the server', async (t) => {
@@ -947,4 +1070,19 @@ test('a failed deferred GET preserves the latest dirty metadata', async (t) => {
   assert.equal(h.meta.pending, true);
   assert.equal(h.meta.revision, 1);
   assert.equal(h.canvas.documents.new.nodes.length, 1);
+});
+
+test('a delayed workspace upload cannot resurrect deleted collaborative nodes or replace peer edits', t => {
+  const { workspace } = harness(t);
+  const local = snapshot('live', 500);
+  local.canvas.documents.live.nodes = [{ id: 'removed' }, { id: 'edited', x: 1 }];
+  local.canvas.documents.live.camera.x = 17;
+  const remote = snapshot('live', 400);
+  remote.canvas.projects[0].collaborationRevision = 10;
+  remote.canvas.documents.live.nodes = [{ id: 'edited', x: 50 }];
+  const merged = workspace.mergeWorkspaceSnapshots(local, remote);
+  assert.deepEqual(merged.canvas.documents.live.nodes, remote.canvas.documents.live.nodes);
+  assert.equal(merged.canvas.documents.live.camera.x, 17);
+  assert.equal(merged.canvas.projects[0].collaborationRevision, 10);
+  assert.equal(local.canvas.projects[0].collaborationRevision, undefined);
 });

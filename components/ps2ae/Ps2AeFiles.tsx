@@ -1,5 +1,6 @@
 'use client';
 
+import { createClientUuid } from '@/lib/client-id';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import WorkspaceIcon from '@/components/WorkspaceIcon';
@@ -135,7 +136,7 @@ export function usePs2AeFiles(scope: string | null, draft: string, skillId?: str
     const controller = new AbortController();
     sending.current = controller;
     let taskScope = scope;
-    const taskId = crypto.randomUUID();
+    const taskId = createClientUuid();
     const startedAt = Date.now();
     const inputFiles = files.map(file => file.name);
     const report = (task: Ps2AeConversationTask) => {

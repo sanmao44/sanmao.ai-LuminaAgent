@@ -1,4 +1,5 @@
 import type { MigrationStep } from './framework';
+import { normalizeProviderWebSearchConfigs } from '../provider-state-schema';
 
 type RecordValue = Record<string, unknown>;
 
@@ -118,6 +119,30 @@ export const LOCAL_DATA_MIGRATIONS: readonly MigrationStep[] = [
       const value = await context.readJson('state.json');
       if (!isRecord(value) || value.schemaVersion !== 3 || !Array.isArray(value.upscaleConnections)) {
         throw new Error('Provider state 2 to 3 migration verification failed');
+      }
+    },
+  },
+  {
+    id: 'provider-state-3-to-4',
+    component: 'providerConfig',
+    from: 3,
+    to: 4,
+    run: async (context) => {
+      const value = await context.readJson('state.json') || await context.readLiveJson('state.json');
+      if (!isRecord(value) || value.schemaVersion !== 3) throw new Error('Expected provider state version 3');
+      const { webSearch, webSearchConfigs, ...rest } = value;
+      const configs = normalizeProviderWebSearchConfigs({ webSearch, webSearchConfigs });
+      await context.writeJson('state.json', {
+        ...rest,
+        schemaVersion: 4,
+        ...(configs ? { webSearchConfigs: configs } : {}),
+      });
+    },
+    verify: async (context) => {
+      const value = await context.readJson('state.json');
+      if (!isRecord(value) || value.schemaVersion !== 4 || 'webSearch' in value
+        || (value.webSearchConfigs !== undefined && !isRecord(value.webSearchConfigs))) {
+        throw new Error('Provider state 3 to 4 migration verification failed');
       }
     },
   },

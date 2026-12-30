@@ -1,3 +1,4 @@
+import { createClientUuid } from "../client-id";
 import type { CanvasRuntimeState } from "./types";
 import { isAvifImageBytes } from "../avif-image";
 import type { AngleCameraState } from "../angle-control";
@@ -1084,7 +1085,7 @@ export async function generateCanvasVideo(input: {
   const referenceVideo = (input.inputMode === "reference" || input.operation === "edit" || input.operation === "extend")
     ? input.referenceVideo
     : undefined;
-  const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
+  const idempotencyKey = input.idempotencyKey || createClientUuid();
   const prompt = appendCreativeProjectBrief(input.prompt, input.projectBrief, "视频");
   const submit = async () => {
     try {

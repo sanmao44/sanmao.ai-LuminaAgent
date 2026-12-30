@@ -26,6 +26,15 @@ function makeRepository() {
       records.set(id, structuredClone(next));
       return structuredClone(next);
     },
+    async mutate(change, shouldWrite = () => true) {
+      const tasks = [...records.values()].map((value) => structuredClone(value));
+      const result = await change(tasks);
+      if (shouldWrite(result)) {
+        records.clear();
+        for (const task of tasks) records.set(task.id, structuredClone(task));
+      }
+      return structuredClone(result);
+    },
   };
 }
 
@@ -89,6 +98,18 @@ test('scheduled definitions are owner scoped and request creation is idempotent'
   assert.equal(first.id, duplicate.id);
   assert.equal((await service.list('owner-b')).schedules.length, 0);
   assert.equal(await service.change('owner-b', first.id, 'cancel'), null);
+});
+
+test('terminal schedules can be deleted only by their owner with the current version', async () => {
+  const state = fixture({ value: Date.parse('2026-01-01T08:00:00Z') });
+  const service = state.service();
+  const schedule = await service.create('owner-a', createInput('123e4567-e89b-42d3-a456-426614174099'));
+  assert.equal(await service.remove('owner-b', schedule.id, schedule.updatedAt), false);
+  assert.equal(await service.remove('owner-a', schedule.id, schedule.updatedAt), false);
+  const cancelled = await service.change('owner-a', schedule.id, 'cancel');
+  assert.equal(await service.remove('owner-a', schedule.id, schedule.updatedAt), false);
+  assert.equal(await service.remove('owner-a', schedule.id, cancelled.updatedAt), true);
+  assert.equal((await service.list('owner-a')).schedules.length, 0);
 });
 
 test('a due schedule starts one durable AgentRun and survives reconciler recreation without duplicate starts', async () => {
@@ -179,6 +200,23 @@ test('pause and cancellation stop future occurrences, while cancellation reaches
   assert.equal(state.cancelled.length, 1);
   state.setNow(Date.parse('2026-01-03T09:00:01Z'));
   assert.equal((await state.service().reconcile()).started, 0);
+});
+
+test('completed one-time schedules can be deleted after their AgentRun settles', async () => {
+  const state = fixture({ value: Date.parse('2026-01-01T08:00:00Z') });
+  const service = state.service();
+  const schedule = await service.create('owner-a', createInput('123e4567-e89b-42d3-a456-426614174010', {
+    rule: { kind: 'once', at: '2026-01-01T09:00:00.000Z' },
+  }));
+  state.setNow(Date.parse('2026-01-01T09:00:01Z'));
+  await service.reconcile();
+  const runId = state.attempts[0].runId;
+  state.runs.set(runId, { ...state.runs.get(runId), run: { ...state.runs.get(runId).run, state: 'succeeded' } });
+  await service.reconcile();
+  const completed = (await service.list('owner-a')).schedules[0];
+  assert.equal(completed.state, 'completed');
+  assert.equal(await service.remove('owner-a', schedule.id, completed.updatedAt), true);
+  assert.equal((await service.list('owner-a')).schedules.length, 0);
 });
 
 test('manual retry uses the original schedule configuration and deduplicates by failed run ID', async () => {

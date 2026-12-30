@@ -1,0 +1,20 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-surface, 12px);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  text-align: left;
+  pointer-events: auto;
+}
+.dialog::backdrop { background: rgb(12 15 25 / 48%); }
+.dialog > section { width: 100%; border: 0; box-shadow: none; }
+.dialog h2 { font-size: 20px; margin: 0; color: var(--text); }
+.dialog button.cancel { background: var(--panel-2); box-shadow: none; color: var(--text); font-weight: 600; }
+.dialog button.cancel:hover { background: var(--accent-soft); color: var(--accent-text); }

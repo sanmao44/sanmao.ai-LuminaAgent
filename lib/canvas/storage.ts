@@ -316,6 +316,7 @@ function normalizeProjects(value: unknown): CanvasProject[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')).map((item, index) => ({
     id: String(item.id || `canvas_${index + 1}`),
+    ...(Number.isSafeInteger(item.collaborationRevision) ? { collaborationRevision: Number(item.collaborationRevision) } : {}),
     ...(item.projectId ? { projectId: String(item.projectId).trim().slice(0, 300) } : {}),
     name: String(item.name || `新画布 ${index + 1}`),
     createdAt: Number(item.createdAt) || Date.now(),

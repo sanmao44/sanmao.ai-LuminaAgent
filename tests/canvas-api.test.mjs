@@ -863,7 +863,11 @@ test('canvas video generation includes saved project style and constraints in it
   ].join('\n'));
 });
 
-test('canvas video generation retries a lost response with the same idempotency key', async () => {
+test('canvas video generation retries with one idempotency key on HTTP LAN without randomUUID', async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: { getRandomValues } });
+  t.after(() => Object.defineProperty(globalThis, 'crypto', descriptor));
   const requests = [];
   let attempt = 0;
   const task = await withFetch(async (input, options) => {
@@ -876,6 +880,7 @@ test('canvas video generation retries a lost response with the same idempotency 
   assert.deepEqual(task, { id: 'video-recovered', status: 'pending' });
   assert.equal(requests.length, 2);
   assert.equal(requests[0].input, '/api/video/generate');
+  assert.match(requests[0].key, /^[a-f0-9-]{36}$/);
   assert.equal(requests[0].key, requests[1].key);
 });
 

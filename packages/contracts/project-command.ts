@@ -22,6 +22,12 @@ export type AgentProjectAccessState = {
 
 export type AgentProjectPickResult = { directory: string | null; access: AgentProjectAccessState };
 
+export type AgentProjectAccessRequest =
+  | { directory: string }
+  | { action: 'pick' }
+  | { action: 'write'; directory: string; write: boolean }
+  | { action: 'remove'; directory: string };
+
 /** Local working context, not permission to run a process or write files. */
 export type AgentProjectContext = { projectDirectory?: string | null };
 

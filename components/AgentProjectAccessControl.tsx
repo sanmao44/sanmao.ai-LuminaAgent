@@ -14,7 +14,7 @@ const folderName = (path: string) => path.split(/[\\/]/u).filter(Boolean).at(-1)
 
 const folderIcon = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 19V5h6l2 3h10v11Z" /></svg>;
 
-export default function AgentProjectAccessControl({ directory, approvalPolicy = 'trusted', access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, onSelectDirectory, onPrepareIsolatedWorktree, onPrepareWorktreeAction }: {
+export default function AgentProjectAccessControl({ directory, approvalPolicy = 'trusted', access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, removeProjectDirectory, onSelectDirectory, onPrepareIsolatedWorktree, onPrepareWorktreeAction }: {
   directory: string | null;
   approvalPolicy?: AgentApprovalPolicy;
   access: AgentProjectAccessState | null;
@@ -24,6 +24,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
   changeProjectAccess: (directory: string | null) => Promise<unknown>;
   pickProjectDirectory: () => Promise<string | null>;
   setProjectWriteAccess: (directory: string, write: boolean) => Promise<unknown>;
+  removeProjectDirectory: (directory: string) => Promise<unknown>;
   onSelectDirectory: (directory: string | null) => Promise<void>;
   onPrepareIsolatedWorktree?: () => void;
   onPrepareWorktreeAction?: (action: 'inspect' | 'cleanup', worktreeKey: string) => void;
@@ -111,7 +112,7 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
 
   const options: SelectMenuOption<string>[] = [
     { value: noProject, label: '不在项目中工作', icon: folderIcon, description: '不绑定工作目录' },
-    ...projects.map((path) => ({ value: path, label: folderName(path), icon: folderIcon, description: path })),
+    ...projects.map((path) => ({ value: path, label: folderName(path), icon: folderIcon, description: path, deletable: true, deleteLabel: `从项目列表移除${folderName(path)}` })),
     ...(missing && directory ? [{ value: directory, label: `${folderName(directory)}（目录失效）`, description: directory, icon: folderIcon, disabled: true }] : []),
     ...(available ? [{ value: pickFolder, label: '选择本机文件夹…', icon: folderIcon, description: '只读加入项目；不自动授权命令或写入。' }]
       : access ? [{ value: refreshProjects, label: '请在主机本机或登录后的局域网模式选择项目', disabled: true }]
@@ -144,6 +145,14 @@ export default function AgentProjectAccessControl({ directory, approvalPolicy = 
           value={directory ?? noProject} options={options} disabled={busy || working}
           triggerLabel={<span>切换项目</span>}
           ariaLabel={directory ? `当前项目：${directory}，切换项目` : '选择工作项目'}
+          onDelete={(path) => {
+            if (busy || working || typeof window === 'undefined') return;
+            if (!window.confirm(`从 SANMAO.AI 项目列表移除“${folderName(path)}”？\n\n只会撤销对该目录的访问授权，不会删除本机文件夹或其中内容。正在使用该目录的任务后续将无法继续访问它。`)) return;
+            void apply(async () => {
+              await removeProjectDirectory(path);
+              if (directory === path) await onSelectDirectory(null);
+            });
+          }}
           onChange={(value) => void apply(async () => {
             if (value === refreshProjects) { await refresh(); return; }
             if (value === pickFolder) {

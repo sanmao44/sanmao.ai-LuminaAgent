@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTsRequire } from './ts-require.mjs';
 
-function loadTransport({ trusted = true, owner = 'owner-hash', schedules = [], createResult = null, changeResult = null, retryResult = null } = {}) {
+function loadTransport({ trusted = true, owner = 'owner-hash', schedules = [], createResult = null, changeResult = null, deleteResult = false, retryResult = null } = {}) {
   const calls = [];
   const transport = createTsRequire(process.cwd(), {
     '@/lib/auth': { isTrustedAppRequest: () => trusted },
@@ -11,6 +11,7 @@ function loadTransport({ trusted = true, owner = 'owner-hash', schedules = [], c
       listAgentSchedules: async (value) => { calls.push(['list', value]); return { schedules, projects: [] }; },
       createAgentSchedule: async (value, input) => { calls.push(['create', value, input]); return createResult; },
       changeAgentSchedule: async (value, id, action) => { calls.push(['change', value, id, action]); return changeResult; },
+      deleteAgentSchedule: async (value, id, version) => { calls.push(['delete', value, id, version]); return deleteResult; },
       editAgentSchedule: async (...args) => { calls.push(['edit', ...args]); return changeResult; },
       runAgentScheduleNow: async (...args) => { calls.push(['trial', ...args]); return changeResult; },
       readAgentScheduleOccurrence: async (...args) => { calls.push(['detail', ...args]); return changeResult; },
@@ -66,18 +67,30 @@ test('schedule retry reports a stale or unavailable occurrence as a conflict', a
 });
 
 test('schedule transport validates actions and keeps updates owner scoped', async () => {
-  const { transport, calls } = loadTransport({ owner: 'owner-b', changeResult: { id: 'schedule-2', state: 'paused' } });
+  const { transport, calls } = loadTransport({ owner: 'owner-b', changeResult: { id: 'schedule-2', state: 'paused' }, deleteResult: true });
   const invalid = await transport.handleAgentScheduleChangeRequest(new Request('http://localhost/api/agent/schedules/schedule-2', {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete' }),
   }), 'schedule-2');
   assert.equal(invalid.status, 400);
   assert.equal(calls.length, 0);
 
+  const deleted = await transport.handleAgentScheduleChangeRequest(new Request('http://localhost/api/agent/schedules/schedule-2', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', expectedUpdatedAt: 'v1' }),
+  }), 'schedule-2');
+  assert.equal(deleted.status, 204);
+  assert.deepEqual(calls[0], ['delete', 'owner-b', 'schedule-2', 'v1']);
+
+  const stale = loadTransport({ owner: 'owner-b', deleteResult: false });
+  const conflict = await stale.transport.handleAgentScheduleChangeRequest(new Request('http://localhost/api/agent/schedules/schedule-2', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', expectedUpdatedAt: 'stale' }),
+  }), 'schedule-2');
+  assert.equal(conflict.status, 409);
+
   const valid = await transport.handleAgentScheduleChangeRequest(new Request('http://localhost/api/agent/schedules/schedule-2', {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'pause' }),
   }), 'schedule-2');
   assert.equal(valid.status, 200);
-  assert.deepEqual(calls[0], ['change', 'owner-b', 'schedule-2', 'pause']);
+  assert.deepEqual(calls[1], ['change', 'owner-b', 'schedule-2', 'pause']);
 });
 
 test('edit, trial and full result transport require a trusted caller and forward only the authenticated owner', async () => {

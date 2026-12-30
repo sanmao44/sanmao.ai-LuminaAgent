@@ -657,7 +657,11 @@ export function imageTurnEvidence(input: string, hasReferences: boolean, context
   // A prompt label introduces content to read or write, including imperatives.
   const promptLabel = unquoted.match(/^([^：:]{0,160}(?:提示词|\bprompts?\b))\s*[:：]/iu);
   const text = promptLabel?.[1] || unquoted;
-  const mentionsPrompt = promptOnlyPattern.test(text);
+  // A prompt explicitly used as input to create an image is not a request to
+  // receive prompt text. Keep that distinction through the semantic policy so
+  // an uncertain model response cannot turn a clear image command into a
+  // redundant prompt-vs-image question.
+  const mentionsPrompt = promptOnlyPattern.test(text) && !isPromptInputForImage(text);
   const visualTopic = imageActionPattern.test(unquoted) || imageTargetPattern.test(unquoted) || imageBatchPattern.test(unquoted);
   const evidence = { instruction: text, mentionsPrompt, visualTopic };
   if (!text) return { ...evidence, correctsPreviousImage: false, currentImageAction: false, blocked: false };

@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
-import { isTrustedAppRequest } from '@/lib/auth';
+import { CanvasCollaboration } from '@/apps/api/canvas-collaboration';
+import { createHash, randomUUID } from 'node:crypto';
+import { isTrustedAppRequest, isLoopbackRequest, networkMode } from '@/lib/auth';
 import { ensureMediaLibrary } from '@/lib/media-library';
 import { validateWorkspaceShape } from '@/lib/workspace-format';
 import { ensureDataFoundation } from '@/lib/data-foundation';
@@ -7,6 +8,7 @@ import { serverWorkspaceRepository, type StoredWorkspaceSnapshot } from '@/lib/r
 
 export const runtime = 'nodejs';
 
+const collaboration = new CanvasCollaboration(serverWorkspaceRepository, randomUUID);
 const maxWorkspaceBytes = 80 * 1024 * 1024;
 let workspaceMutationChain: Promise<unknown> = Promise.resolve();
 
@@ -87,6 +89,7 @@ export async function PUT(request: Request) {
       if (hasExpectedRevision && expectedRevision !== currentRevision) {
         return Response.json({ ok: false, code: 'WORKSPACE_CONFLICT', error: '工作区已被其他窗口更新，请刷新后再保存', revision: currentRevision, updatedAt: previous?.updatedAt || null, contentHash: contentHashOf(previous) }, { status: 409, headers: { 'Cache-Control': 'no-store' } });
       }
+      collaboration.protect(previous, workspace);
       workspace.updatedAt = Math.max(
         Date.now(),
         Number(workspace.updatedAt),
@@ -100,5 +103,22 @@ export async function PUT(request: Request) {
     return result;
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : '保存工作区失败' }, { status: 400 });
+  }
+}
+
+/** Keep collaboration commits on the exact same CAS writer as snapshot PUTs. */
+export async function POST(request: Request) {
+  const headers = { 'Cache-Control': 'no-store' };
+  if (!isTrustedAppRequest(request)) return Response.json({ error: '需要重新登录' }, { status: 401, headers });
+  if (networkMode() !== 'lan') return Response.json({ lan: false, host: false }, { headers });
+  try {
+    if (Number(request.headers.get('content-length')) > maxWorkspaceBytes) throw new Error('协作操作过大');
+    const input = await request.json();
+    if (input?.action === 'start' || input?.action === 'join') await ensureDataFoundation();
+    const host = isLoopbackRequest(request);
+    const result = await runWorkspaceMutation(() => collaboration.exchange(input, host));
+    return Response.json(result, { headers });
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : '协作同步失败' }, { status: 400, headers });
   }
 }

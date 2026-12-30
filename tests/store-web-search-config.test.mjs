@@ -68,6 +68,12 @@ test('migrates a legacy AnySearch slot instead of dropping it', async () => {
   assert.ok(persistedState.webSearchConfigs.anysearch.encryptedApiKey);
 });
 
+test('opening settings cannot silently downgrade a future provider schema', async () => {
+  persistedState = emptyState(5);
+  await assert.rejects(store.getPublicState(), /高于当前程序支持的版本/);
+  assert.deepEqual(persistedState, emptyState(5));
+});
+
 test('keeps AnySearch and Qianfan independent for save, status, and clear', async () => {
   persistedState = emptyState();
   await store.setWebSearchApiConfig('anysearch', 'stored-anysearch-test-key');

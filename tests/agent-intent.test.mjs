@@ -212,12 +212,32 @@ test('understands prompt requests as text while preserving prompt-as-input gener
   ]) {
     assert.equal(isPromptOnlyRequest(input), false, input);
     assert.equal(intent.classifyAgentDeliverable(input).deliverable, 'IMAGE', input);
+    assert.equal(intent.imageTurnEvidence(input, false).mentionsPrompt, false, input);
     assert.equal(intent.imageTurnEvidence(input, false).currentImageAction, true, input);
   }
 
   const combined = '先给我一条生图提示词，然后按它生成图';
   assert.equal(intent.classifyAgentDeliverable(combined).deliverable, 'BOTH');
   assert.equal(intent.imageTurnEvidence(combined, false).currentImageAction, true);
+});
+
+test('a direct answer resolves only the Agent prompt-versus-image clarification', () => {
+  const { resolveAnsweredImageDeliveryClarification } = shared('./packages/tool-runtime/image-turn-policy');
+  const question = '我暂时无法判断这次是要给出提示词，还是现在生成图片。你希望收到提示词、图片，还是两者都要？';
+  const resolve = (answer) => resolveAnsweredImageDeliveryClarification([
+    { role: 'user', content: '雨夜都市法务主题海报，蓝紫色调，电影质感。' },
+    { role: 'assistant', content: question },
+    { role: 'user', content: answer },
+  ]);
+
+  assert.equal(resolve('图片')?.deliverable, 'IMAGE');
+  assert.equal(resolve('提示词就行')?.deliverable, 'TEXT');
+  assert.equal(resolve('两者都要')?.deliverable, 'BOTH');
+  assert.equal(resolve('换个话题')?.deliverable, undefined);
+  assert.equal(resolveAnsweredImageDeliveryClarification([
+    { role: 'assistant', content: '你想要红色还是蓝色？' },
+    { role: 'user', content: '图片' },
+  ]), null);
 });
 
 test('keeps mixed image and copy requests as two deliverables', () => {

@@ -54,6 +54,7 @@ function props(overrides = {}) {
     changeProjectAccess: async () => {},
     setProjectWriteAccess: async () => {},
     pickProjectDirectory: async () => null,
+    removeProjectDirectory: async () => {},
     onSelectDirectory: async () => {},
     ...overrides,
   };
@@ -73,6 +74,35 @@ function findElements(node, predicate, found = []) {
   }
   return found;
 }
+
+test('project picker exposes a confirmed remove action that revokes access without deleting the local folder', async (t) => {
+  hookValues = [];
+  filesystem = { working: false, loading: false, ready: true, status: null, enable: async () => {} };
+  const previousWindow = globalThis.window;
+  globalThis.window = { confirm: () => true };
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  let removedDirectory;
+  let selectedDirectory = directory;
+  const tree = renderTree(props({
+    removeProjectDirectory: async (value) => { removedDirectory = value; },
+    onSelectDirectory: async (value) => { selectedDirectory = value; },
+  }));
+  const [menu] = findElements(tree, (element) => element.type?.name === 'SelectMenu');
+  assert.ok(menu);
+  const [projectOption] = menu.props.options.filter((option) => option.value === directory);
+  const [noProjectOption] = menu.props.options.filter((option) => option.value === '');
+  assert.equal(projectOption.deletable, true);
+  assert.ok(projectOption.deleteLabel);
+  assert.equal(noProjectOption.deletable, undefined);
+
+  menu.props.onDelete(directory);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(removedDirectory, directory);
+  assert.equal(selectedDirectory, null, 'removing the active project also clears this conversation working-directory binding');
+});
 
 test('successful project access updates do not leave a floating confirmation over the composer', async () => {
   hookValues = [];

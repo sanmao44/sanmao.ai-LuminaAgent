@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { createClientUuid } from "@/lib/client-id";
 
 const HEARTBEAT_INTERVAL_MS = 2_000;
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];
@@ -81,7 +82,7 @@ export default function LocalLifecycle() {
         if (!response.ok) throw new Error(`Lifecycle probe failed: ${response.status}`);
         const data = await response.json() as { enabled?: unknown };
         if (cancelled || data.enabled !== true) return;
-        sessionId = crypto.randomUUID();
+        sessionId = createClientUuid();
         active = true;
         retryAttempt = 0;
         startHeartbeat();

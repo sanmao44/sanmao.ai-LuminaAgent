@@ -14,6 +14,7 @@ export type SelectMenuOption<T extends string | number> = {
   action?: ReactNode;
   disabled?: boolean;
   deletable?: boolean;
+  deleteLabel?: string;
 };
 
 type Props<T extends string | number> = {

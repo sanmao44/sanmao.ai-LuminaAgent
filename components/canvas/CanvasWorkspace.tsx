@@ -267,7 +267,9 @@ import {
   addExistingCanvasAssetToCollection,
   registerCanvasAssetInCollection,
 } from "@/lib/canvas/asset-library-service";
-import { startWorkspaceSync, type WorkspaceSyncStatus } from "@/lib/workspace";
+import { CollaborationMenu, CollaborationOverlay, useCanvasCollaboration } from "./CanvasCollaboration";
+import { useCanvasWorkspaceSync } from "./useCanvasWorkspaceSync";
+import { createClientUuid } from "@/lib/client-id";
 import { workspaceRepository } from "@/lib/repositories/workspace-repository";
 import CreationParameterEditor from "@/components/CreationParameterEditor";
 import OneTakeDurationPicker from "@/components/OneTakeDurationPicker";
@@ -1029,7 +1031,7 @@ export default function SuperCanvas() {
   });
   const [arrangeGroupMenuOpen, setArrangeGroupMenuOpen] = useState(false);
   const [saveError, setSaveError] = useState(false);
-  const [workspaceSyncStatus, setWorkspaceSyncStatus] = useState<WorkspaceSyncStatus>("idle");
+  const { status: workspaceSyncStatus, initial: initialSync, start: startCanvasSync, retry: retrySync, continueLocally, paused: collaborationActive } = useCanvasWorkspaceSync();
   const [generationKeys, setGenerationKeys] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<Notice | null>(null);
   const [snapGuides, setSnapGuides] = useState<CanvasSnapGuide[]>([]);
@@ -1599,6 +1601,10 @@ export default function SuperCanvas() {
       kind === "error" ? 5200 : 2800,
     );
   }, []);
+  const collaboration = useCanvasCollaboration(initialSync ? "" : activeProjectId, canvasCoreRef.current,
+    workspaceSyncStatus === "synced" && !saving && !saveError, collaborationActive, retrySync, notify);
+  const collaborationRef = useRef(collaboration);
+  collaborationRef.current = collaboration;
   const flushAutomaticProjectCheckpoints = useCallback(async () => {
     autoCheckpointTimerRef.current = null;
     if (autoCheckpointIntervalMinutesRef.current === -1) {
@@ -2182,6 +2188,10 @@ export default function SuperCanvas() {
     const session = canvasProjectSessionRef.current;
     const projectId = session.activeId;
     const core = canvasCoreRef.current;
+    if (leaving && !await collaborationRef.current.flush()) {
+      notify("协作改动尚未同步，请检查连接后再试", "error");
+      return null;
+    }
     const status = await session.flush(core);
     if (status === "superseded" || session.activeId !== projectId) return null;
     const dirty = session.hasUnsavedChanges(core.document());
@@ -2214,7 +2224,10 @@ export default function SuperCanvas() {
       else draft.markSaved();
     });
     const flushDraft = () => {
-      if (!canvasProjectSessionRef.current.hasUnsavedChanges(canvasCoreRef.current.document())) return true;
+      const live = collaborationRef.current;
+      const pending = live.pending();
+      if (pending) void live.flush();
+      if (!canvasProjectSessionRef.current.hasUnsavedChanges(canvasCoreRef.current.document())) return !pending;
       void persistCurrentCanvas();
       return false;
     };
@@ -2249,12 +2262,23 @@ export default function SuperCanvas() {
     let removeStorageListener = () => {};
     const start = async () => {
       const restoreLocalCanvas = async (showRecoveryNotice = false) => {
-        const storage = await canvasProjectSessionRef.current.refresh(canvasCoreRef.current.document());
+        if (collaborationActive.current) return;
+        const session = canvasProjectSessionRef.current;
+        const storage = await session.refresh(canvasCoreRef.current.document());
         if (cancelled) return;
         setProjects(storage.projects);
         setCreativeProjects(readCreativeProjects());
-        setActiveProjectId(storage.activeId);
-        const recovered = storage.document ? recoverInterruptedCanvasDocument(storage.document) : null;
+        const url = new URL(window.location.href);
+        const invite = url.searchParams.get("collab");
+        const invited = !showRecoveryNotice && invite && storage.projects.some(project => project.id === invite)
+          && (storage.document || !session.hasUnsavedChanges(canvasCoreRef.current.document()));
+        if (invited) {
+          url.searchParams.delete("collab");
+          window.history.replaceState(window.history.state, "", url);
+        }
+        const loaded = invited ? session.open(invite) : storage.document;
+        setActiveProjectId(session.activeId);
+        const recovered = loaded ? recoverInterruptedCanvasDocument(loaded) : null;
         if (recovered) {
           const initialDocument = syncCanvasVideoEditorReferences(recovered.document);
           canvasCoreRef.current.replace(initialDocument, { clearHistory: true });
@@ -2287,10 +2311,8 @@ export default function SuperCanvas() {
             await workspaceRepository.bootstrap();
             if (cancelled) return;
             await restoreLocalCanvas(false);
-            stopWorkspaceSync = startWorkspaceSync({
-              onStatus: setWorkspaceSyncStatus,
-              onRestored: () => { void restoreLocalCanvas(false); },
-            });
+            if (cancelled) return;
+            stopWorkspaceSync = startCanvasSync(() => { void restoreLocalCanvas(false); });
           } catch (error) {
             if (cancelled) return;
             notify(error instanceof Error ? error.message : describeCanvasSaveFailure(), "error");
@@ -2335,7 +2357,7 @@ export default function SuperCanvas() {
       pollAttemptsRef.current.clear();
       pollStartedAtRef.current.clear();
     };
-  }, [notify]);
+  }, [notify, startCanvasSync]);
 
   const archiveProjectImages = useRef<(() => void) | null>(null);
   // Runtime settings arrive after the document. Use the latest updater without
@@ -4771,7 +4793,7 @@ export default function SuperCanvas() {
     const session = canvasProjectSessionRef.current;
     const previousId = session.activeId;
     if (!await persistCurrentCanvas(true)) return;
-    const id = `canvas_${crypto.randomUUID()}`;
+    const id = `canvas_${createClientUuid()}`;
     const project: CanvasProject = {
       id,
       projectId: creativeProjectIdForCanvas(id),
@@ -4914,6 +4936,7 @@ export default function SuperCanvas() {
   }, [currentProject?.projectId, notify, projectVersions]);
   const deleteProject = useCallback(
     async (id: string) => {
+      if (id === collaborationRef.current.canvasId && collaborationActive.current) return notify("请先结束画布协作", "error");
       const latestProjects = readCanvasProjects();
       if (latestProjects.length <= 1) return notify("至少保留一个画布。", "error");
       const project = latestProjects.find((item) => item.id === id);
@@ -7609,7 +7632,8 @@ export default function SuperCanvas() {
     await runVideoContinuation(requestedDraft);
   }, [notify, runImageContinuation, runVideoContinuation]);
 
-  const runGeneration = useCallback(async (request?: CanvasGenerationRequest) => {
+  const runGeneration = useCallback(async (request?: CanvasGenerationRequest) => collaboration.runWithLease(
+    request?.nodeId || selectedSingle?.id || "", async () => {
     const projectTask = captureProjectTask();
     const { updateDoc, commit, readDocument, setSelectedIds, setSelectedGroupId } = projectTask;
     const requestedNode = request?.nodeId
@@ -8673,7 +8697,7 @@ export default function SuperCanvas() {
       generationKeysRef.current.delete(activeKey);
       setGenerationKeys(new Set(generationKeysRef.current));
     }
-  }, [captureProjectTask,
+  }), [collaboration, captureProjectTask,
     addLog,
     addNode,
     checkCanvasUpscaleResult,
@@ -14396,7 +14420,7 @@ export default function SuperCanvas() {
         if (projectMenuOpen) setProjectMenuOpen(false);
       }}
     >
-      <CanvasWorkspaceHeader currentProject={currentProject} projects={projects} activeProjectId={activeProjectId} projectMenuOpen={projectMenuOpen} onProjectMenuOpenChange={setProjectMenuOpen} topbarCollapsed={topbarCollapsed} onToggleTopbar={() => setTopbarCollapsed((value) => { const next=!value; try { window.localStorage.setItem("sanmao.canvas.topbar.collapsed",String(next)); } catch {} return next; })} canUndo={Boolean(canvasHistory.past.length)} canRedo={Boolean(canvasHistory.future.length)} onNavigateHome={navigateHome} onUndo={undo} onRedo={redo} snapEnabled={snapEnabled} onToggleSnap={toggleSnap} onOpenFilePicker={() => openFilePicker()} activePanel={activePanel} onTogglePanel={(panel) => activePanel === panel ? setActivePanel(null) : openCanvasPanel(panel)} onToggleAssetLibrary={toggleAssetLibrary} agentDockOpen={agentDockOpen} agentDockBusy={agentDockBusy} onToggleAgentDock={() => applyAgentDockOpen(!agentDockOpen)} theme={theme} onToggleTheme={toggleTheme} saving={saving} saveError={saveError} workspaceSyncStatus={workspaceSyncStatus} onOpenProject={openProject} onNewProject={newProject} onSaveProjectVersion={saveProjectVersion} projectVersions={projectVersions} onRestoreProjectVersion={restoreProjectVersion} onDeleteProjectVersion={deleteProjectVersion} onDeleteProject={deleteProject} onSaveProjectName={saveProjectName} projectBrief={projectBrief} onSaveProjectBrief={saveProjectBrief} projectReferenceAssetIds={projectReferenceAssetIds} projectReferenceAssets={projectVisualReferences} onRemoveProjectReference={removeProjectReference} />
+      <CanvasWorkspaceHeader collaboration={<CollaborationMenu key={activeProjectId} client={collaboration} />} currentProject={currentProject} projects={projects} activeProjectId={activeProjectId} projectMenuOpen={projectMenuOpen} onProjectMenuOpenChange={setProjectMenuOpen} topbarCollapsed={topbarCollapsed} onToggleTopbar={() => setTopbarCollapsed((value) => { const next=!value; try { window.localStorage.setItem("sanmao.canvas.topbar.collapsed",String(next)); } catch {} return next; })} canUndo={Boolean(canvasHistory.past.length)} canRedo={Boolean(canvasHistory.future.length)} onNavigateHome={navigateHome} onUndo={undo} onRedo={redo} snapEnabled={snapEnabled} onToggleSnap={toggleSnap} onOpenFilePicker={() => openFilePicker()} activePanel={activePanel} onTogglePanel={(panel) => activePanel === panel ? setActivePanel(null) : openCanvasPanel(panel)} onToggleAssetLibrary={toggleAssetLibrary} agentDockOpen={agentDockOpen} agentDockBusy={agentDockBusy} onToggleAgentDock={() => applyAgentDockOpen(!agentDockOpen)} theme={theme} onToggleTheme={toggleTheme} saving={saving} saveError={saveError} workspaceSyncStatus={workspaceSyncStatus} onRetrySync={retrySync} onOpenProject={openProject} onNewProject={newProject} onSaveProjectVersion={saveProjectVersion} projectVersions={projectVersions} onRestoreProjectVersion={restoreProjectVersion} onDeleteProjectVersion={deleteProjectVersion} onDeleteProject={deleteProject} onSaveProjectName={saveProjectName} projectBrief={projectBrief} onSaveProjectBrief={saveProjectBrief} projectReferenceAssetIds={projectReferenceAssetIds} projectReferenceAssets={projectVisualReferences} onRemoveProjectReference={removeProjectReference} />
       {composeDialogGroupId && (() => {
         const composeGroup = groupById(document, composeDialogGroupId);
         if (!composeGroup) return null;
@@ -14429,9 +14453,18 @@ export default function SuperCanvas() {
             if (started) middleButtonPanPointerIdRef.current = event.pointerId;
             return;
           }
+          const id = (event.target as HTMLElement).closest<HTMLElement>("[data-canvas-node-id]")?.dataset.canvasNodeId;
+          const owner = id && collaboration.owner(id);
+          if (owner) {
+            event.preventDefault();
+            event.stopPropagation();
+            return notify(`${owner.name} 正在编辑这个节点`, "error");
+          }
           handleStagePointerDownCapture(event);
         }}
+        onPointerLeave={() => collaboration.point()}
         onPointerMove={(event) => {
+          if (collaborationActive.current) collaboration.point(screenToWorld(event.clientX, event.clientY));
           if (referencePicker) {
             const hit = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-canvas-node-id]");
             const nodeId = hit?.dataset.canvasNodeId || null;
@@ -14597,6 +14630,7 @@ export default function SuperCanvas() {
           );
         }}
       >
+        <CollaborationOverlay client={collaboration} document={document} />
         <CanvasViewportOverlay
           camera={document.camera}
           fileDropActive={fileDropActive}
@@ -14607,6 +14641,9 @@ export default function SuperCanvas() {
           onOpenCloneDialog={() => setCloneDialogOpen(true)}
         />
         <CanvasEmptyState
+          initialSync={initialSync && projects.length <= 1 ? workspaceSyncStatus : undefined}
+          onRetrySync={retrySync}
+          onContinueLocally={continueLocally}
           visible={document.nodes.length === 0 && document.groups.length === 0}
           onImport={openFilePickerAtViewportCenter}
           onOpenCreateMenu={openCreateContextMenu}

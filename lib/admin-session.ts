@@ -36,12 +36,15 @@ export async function requestAdminSession() {
     const response = await fetch('/api/admin/session', { cache: 'no-store', signal: controller.signal });
     const data = await response.json().catch(() => ({})) as Partial<AdminSession> & { error?: string };
     if (!response.ok) throw new Error(data.error || '访问权限检查失败');
-    const session: AdminSession = {
-      required: Boolean(data.required),
-      authenticated: Boolean(data.authenticated),
-    };
+    if (typeof data.required !== 'boolean' || typeof data.authenticated !== 'boolean') {
+      throw new Error('未收到有效的登录状态，请检查主机地址后重试。');
+    }
+    const session: AdminSession = { required: data.required, authenticated: data.authenticated };
     cacheAdminSession(session);
     return session;
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) throw new Error('无法连接主机，请检查网络后重试。');
+    throw error;
   } finally {
     window.clearTimeout(timeoutId);
   }

@@ -16,6 +16,7 @@ export type CanvasViewportProps = {
   cursorTask: string;
   onPointerDown: PointerEventHandler<HTMLDivElement>;
   onPointerDownCapture: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
   onPointerUp: PointerEventHandler<HTMLDivElement>;
   onPointerCancel: PointerEventHandler<HTMLDivElement>;
@@ -42,6 +43,7 @@ const CanvasViewport = forwardRef<HTMLDivElement, CanvasViewportProps>(function 
   cursorTask,
   onPointerDown,
   onPointerDownCapture,
+  onPointerLeave,
   onPointerMove,
   onPointerUp,
   onPointerCancel,
@@ -64,6 +66,7 @@ const CanvasViewport = forwardRef<HTMLDivElement, CanvasViewportProps>(function 
       aria-keyshortcuts="Delete"
       onPointerDown={onPointerDown}
       onPointerDownCapture={onPointerDownCapture}
+      onPointerLeave={onPointerLeave}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}

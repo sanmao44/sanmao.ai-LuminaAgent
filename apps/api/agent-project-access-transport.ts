@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isAuthorizedHostRequest, isLoopbackRequest, networkMode } from '@/lib/auth';
 import { isLocalLifecycleEnabled } from '@/lib/local-lifecycle';
-import { addPickedLocalProject, eligibleLocalProjects, grantLocalProjectAccess, listLocalProjectDirectories, listLocalProjectWriteDirectories, readLocalProjectGrant, revokeLocalProjectAccess, setLocalProjectWriteAccess } from '@/lib/agent/project-access';
+import { addPickedLocalProject, eligibleLocalProjects, grantLocalProjectAccess, listLocalProjectDirectories, listLocalProjectWriteDirectories, readLocalProjectGrant, removeLocalProjectDirectory, revokeLocalProjectAccess, setLocalProjectWriteAccess } from '@/lib/agent/project-access';
 import { pickFolder } from '@/lib/mcp/pick-folder';
-import { AGENT_PROJECT_GRANT_HEADER, AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, isAgentProjectGrantRevision, type AgentProjectAccessState, type AgentProjectGrant, type AgentProjectPickResult } from '@/packages/contracts/project-command';
+import { closeStdioServer } from '@/lib/mcp/stdio';
+import { clearMcpToolCache } from '@/lib/mcp/tools';
+import { samePath } from '@/lib/mcp/filesystem-roots';
+import { AGENT_PROJECT_GRANT_HEADER, AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, isAgentProjectGrantRevision, type AgentProjectAccessRequest, type AgentProjectAccessState, type AgentProjectGrant, type AgentProjectPickResult } from '@/packages/contracts/project-command';
 
 const cookieName = 'sanmao_project_access';
 const noStore = { 'Cache-Control': 'no-store' };
@@ -86,13 +89,30 @@ export async function handleAgentProjectAccessRequest(request: Request, chooseFo
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
     return Response.json({ error: '项目授权请求必须使用 JSON。' }, { status: 400, headers: noStore });
   }
-  const input = await request.json().catch(() => null) as { action?: unknown; directory?: unknown; write?: unknown } | null;
+  const input = await request.json().catch(() => null) as (AgentProjectAccessRequest & { action?: unknown; directory?: unknown; write?: unknown }) | null;
   if (input?.action === 'write') {
     if (!isAgentProjectDirectory(input.directory) || typeof input.write !== 'boolean' || !setLocalProjectWriteAccess(input.directory, input.write)) {
       return Response.json({ error: '写入权限只能设置到当前已授权的具体项目目录。' }, { status: 400, headers: noStore });
     }
     const grant = await readLocalProjectGrant(binding, token);
     return Response.json(projectAccessState(grant), { headers: noStore });
+  }
+  if (input?.action === 'remove') {
+    if (!isAgentProjectDirectory(input.directory)) {
+      return Response.json({ error: '请选择要从项目列表移除的已授权目录。' }, { status: 400, headers: noStore });
+    }
+    const currentGrant = await readLocalProjectGrant(binding, token);
+    if (!removeLocalProjectDirectory(input.directory)) {
+      return Response.json({ error: '该目录已不在授权项目列表中，请刷新后重试。' }, { status: 400, headers: noStore });
+    }
+    const removingGrantedProject = currentGrant?.directory && samePath(currentGrant.directory, input.directory);
+    if (removingGrantedProject) await revokeLocalProjectAccess(binding, token);
+    closeStdioServer('filesystem');
+    clearMcpToolCache('filesystem');
+    const headers = removingGrantedProject
+      ? { ...noStore, 'Set-Cookie': grantCookie(request, '') }
+      : noStore;
+    return Response.json(projectAccessState(removingGrantedProject ? null : currentGrant), { headers });
   }
   if (input?.action === 'pick') {
     let picked: Awaited<ReturnType<typeof pickFolder>>;
@@ -105,8 +125,9 @@ export async function handleAgentProjectAccessRequest(request: Request, chooseFo
     const access = projectAccessState(await readLocalProjectGrant(binding, token));
     return Response.json({ directory, access } satisfies AgentProjectPickResult, { headers: noStore });
   }
-  const granted = isAgentProjectDirectory(input?.directory)
-    ? await grantLocalProjectAccess(binding, input.directory) : null;
+  const directory = input && 'directory' in input ? input.directory : undefined;
+  const granted = isAgentProjectDirectory(directory)
+    ? await grantLocalProjectAccess(binding, directory) : null;
   if (!granted) return Response.json({ error: '所选目录不是当前已授权的可信项目。' }, { status: 400, headers: noStore });
   return Response.json(projectAccessState(granted.grant),
     { headers: { ...noStore, 'Set-Cookie': grantCookie(request, granted.token) } });

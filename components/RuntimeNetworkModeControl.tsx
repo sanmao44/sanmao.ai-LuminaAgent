@@ -1,7 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { lanEntries, lanEntryAddresses, type LanEntry } from './lan-share-entry';
 import type { RuntimeNetworkMode, RuntimePresenceStatus, RuntimeRestartState, RuntimeRestartStatus, RuntimeServiceStatus } from '@/packages/contracts/runtime-service';
+import { copyText } from '@/lib/client-copy-text';
+import WorkspaceIcon from './WorkspaceIcon';
 import { getRuntimeStatusPollIntervalMs } from './runtime-network-mode-polling';
 import styles from './RuntimeNetworkModeControl.module.css';
 
@@ -27,9 +30,60 @@ function estimateRemaining(progressPercent: number, elapsedSeconds: number) {
   return `${formatDuration(lower)}–${formatDuration(upper)}（估算）`;
 }
 
+export function LanAddresses({ urls }: { urls: readonly string[] }) {
+  const group = useId();
+  const [entry, setEntry] = useState<LanEntry>(lanEntries[0]);
+  const addresses = lanEntryAddresses(urls, entry, typeof window !== 'undefined' ? window.location.origin : undefined);
+  const [receipt, setReceipt] = useState<{ url: string; copied: boolean } | null>(null);
+  useEffect(() => {
+    if (!receipt?.copied) return;
+    const timer = window.setTimeout(() => setReceipt(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [receipt]);
+
+  const copy = async (url: string, button: HTMLButtonElement) => {
+    try {
+      await copyText(url, button.parentElement || document.body);
+      setReceipt({ url, copied: true });
+    } catch {
+      setReceipt({ url, copied: false });
+    }
+  };
+  return (
+    <div className={styles.addresses} role="group" aria-label="局域网访问地址">
+      <div className={styles.entries} role="radiogroup" aria-label="打开链接后进入">
+        {lanEntries.map(option => (
+          <label key={option.id}>
+            <input type="radio" name={group} checked={entry.id === option.id} value={option.id}
+              onChange={() => { setEntry(option); setReceipt(null); }} />
+            <span><WorkspaceIcon name={option.id} size={16} />{option.label}</span>
+          </label>
+        ))}
+      </div>
+      {addresses.map(({ url, current }) => {
+        const copied = receipt?.url === url && receipt.copied;
+        return (
+          <div key={url} className={styles.addressRow}>
+            <div className={styles.addressText}>
+              {current && addresses.length > 1 && <small>当前连接</small>}
+              <a href={url} target="_blank" rel="noreferrer">{url}</a>
+            </div>
+            <button type="button" aria-label={(copied ? '已复制 ' : '复制地址 ') + url} onClick={(event) => void copy(url, event.currentTarget)}>
+              <WorkspaceIcon name={copied ? 'check' : 'copy'} size={15} />
+              {copied ? '已复制' : '复制地址'}
+            </button>
+            {receipt?.url === url && !receipt.copied && <span role="status">无法自动复制，请选中上方地址手动复制。</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function RuntimeNetworkModeControl({ compact = false }: { compact?: boolean }) {
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
-  const [connectedDevices, setConnectedDevices] = useState<number | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [connectedDevices, setConnectedDevices] = useState<number | null>();
   const [operationId, setOperationId] = useState('');
   const [targetMode, setTargetMode] = useState<NetworkMode | null>(null);
   const [password, setPassword] = useState('');
@@ -45,8 +99,9 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   const refresh = useCallback(async () => {
     try {
       const response = await fetch('/api/runtime', { cache: 'no-store' });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error('网络状态读取失败');
       const next = await response.json() as RuntimeStatus;
+      setRefreshFailed(false);
       setStatus(next);
       const restart = next.restartStatus;
       if (!operationId || restart?.operationId !== operationId || handledOperation.current === operationId) return;
@@ -71,6 +126,7 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
       }
     } catch {
       // 服务会在网络模式切换时短暂离线；保留状态并等它重新上线。
+      setRefreshFailed(true);
     }
   }, [operationId, status?.port]);
 
@@ -82,17 +138,19 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
 
   useEffect(() => {
     if (status?.networkMode !== 'lan') {
-      setConnectedDevices(null);
+      setConnectedDevices(undefined);
       return;
     }
     let active = true;
     const refreshPresence = async () => {
       try {
         const response = await fetch('/api/runtime/presence', { cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error('在线设备统计不可用');
         const data = await response.json() as RuntimePresenceStatus;
-        if (active && Number.isSafeInteger(data.connectedDevices) && data.connectedDevices >= 0) setConnectedDevices(data.connectedDevices);
-      } catch {}
+        if (active) setConnectedDevices(Number.isSafeInteger(data.connectedDevices) && data.connectedDevices >= 0 ? data.connectedDevices : null);
+      } catch {
+        if (active) setConnectedDevices(null);
+      }
     };
     void refreshPresence();
     const timer = window.setInterval(() => void refreshPresence(), 20_000);
@@ -112,6 +170,12 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
     if (mode === 'lan' && password.trim().length < 8) {
       setMessage('管理员密码至少需要 8 位。');
       return;
+    }
+    if (mode === 'local' && !force) {
+      const warning = loopbackHosts.has(window.location.hostname)
+        ? '其他设备将断开与主机的连接。'
+        : '当前页面和其他局域网设备将断开连接，之后只能在主机上访问。';
+      if (!window.confirm(warning + '请先确认各设备的改动已同步。\n\n关闭局域网共享？')) return;
     }
     setBusy(true);
     setLocalStartedAt(Date.now());
@@ -145,7 +209,8 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
       handledOperation.current = '';
       setOperationId(result.operationId || '');
       setTargetMode(mode);
-      setMessage(mode === 'lan' ? '正在准备局域网服务…' : '正在切回本机访问…');
+      setMessage(mode === 'lan' ? '正在准备局域网服务…' : loopbackHosts.has(window.location.hostname)
+        ? '正在切回本机访问…' : '已提交关闭请求。当前地址断开后，请在运行 SANMAO.AI 的主机上继续使用。');
     } catch (error) {
       setBusy(false);
       setLocalStartedAt(null);
@@ -156,7 +221,7 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
 
   const lan = status?.networkMode === 'lan';
   const lanUrls = status?.lanUrls || [];
-  const canSwitch = status?.canSwitchNetworkMode === true;
+  const canSwitch = !refreshFailed && status?.canSwitchNetworkMode === true;
   const restartStatus = status?.restartStatus;
   const parsedStartedAt = restartStatus?.startedAt ? Date.parse(restartStatus.startedAt) : NaN;
   const restartMatchesCurrent = Boolean(restartStatus && (
@@ -175,30 +240,36 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
   return (
     <section className={`${styles.card} ${compact ? styles.compact : ''}`} aria-live="polite">
       <div className={styles.heading}>
-        <div>
-          <span className={styles.eyebrow}>网络访问</span>
-          <h3>局域网共享</h3>
-        </div>
-        <span className={`${styles.badge} ${lan ? styles.enabled : styles.local}`}>
-          {lan ? '已开启' : status ? '仅本机' : '读取中'}
+        <h3>局域网共享</h3>
+        <span className={`${styles.badge} ${lan && !refreshFailed ? styles.enabled : styles.local}`}>
+          {refreshFailed && !switching ? '状态未知' : lan ? '已开启' : status ? '仅本机' : '读取中…'}
         </span>
       </div>
-      <p className={styles.description}>
-        {lan
-          ? '同一 Wi‑Fi 或有线网络内的设备可以访问 SANMAO.AI。关闭后，其他设备将立即断开。'
-          : '默认只允许这台电脑访问。开启后，同一网络内的设备也能访问，并需要管理员密码登录。'}
-      </p>
-      {lan && lanUrls.length > 0 ? (
-        <div className={styles.addresses} aria-label="局域网访问地址">
-          {lanUrls.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer">{url}</a>)}
+      {refreshFailed && !switching ? (
+        <div className={styles.actions}>
+          <p className={styles.description}>无法读取主机状态，请检查连接。</p>
+          <button type="button" className={styles.secondary} onClick={() => void refresh()}>重新检查</button>
         </div>
-      ) : null}
-      {lan && lanUrls.length === 0 ? <p className={styles.addressHint}>未检测到私有局域网地址，请确认电脑已连接 Wi‑Fi 或网线。</p> : null}
-      {lan ? <p className={styles.addressHint} aria-live="polite">
-        当前在线设备：{connectedDevices === null ? '统计中…' : `${connectedDevices} 台`}
-        <small title="同一浏览器设备的多个标签页只计 1 台">按已登录浏览器设备统计</small>
-      </p> : null}
-      {status?.canSwitchNetworkMode === false ? (
+      ) : status && (
+        <p className={styles.description}>
+          {lan
+            ? lanUrls.length > 0 && !refreshFailed
+              ? '选择打开的页面，把地址发给同一网络的设备。登录后，画布和对话都会同步。'
+              : '已登录的设备共用主机上的画布和对话。'
+            : '目前只有本机可以访问。开启后，同一网络内的设备可用管理员密码登录，共用这台主机的画布和对话。'}
+        </p>
+      )}
+      {lan && lanUrls.length > 0 && !refreshFailed && <LanAddresses urls={lanUrls} />}
+      {lan && !refreshFailed && (lanUrls.length === 0 ? (
+        <p className={styles.addressHint}>未检测到局域网地址，请确认主机已连接 Wi-Fi 或网线。</p>
+      ) : (
+        <p className={styles.addressHint}>链接不含密码。请避免在两台设备上同时编辑同一画布或对话。</p>
+      ))}
+      {lan && !refreshFailed && <p className={styles.presence}>
+        <strong>{connectedDevices === undefined ? '正在统计…' : connectedDevices === null ? '暂时无法统计' : `在线 ${connectedDevices} 台`}</strong>
+        <span>按最近 90 秒内活跃的浏览器统计</span>
+      </p>}
+      {!status ? null : status.canSwitchNetworkMode === false ? (
         <p className={styles.addressHint}>请在运行 SANMAO.AI 的 Windows 主机本机或已登录的局域网页面切换网络模式。</p>
       ) : passwordFormOpen ? (
         <form className={styles.passwordForm} onSubmit={(event) => { event.preventDefault(); void startSwitch('lan'); }}>
@@ -215,7 +286,7 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
             required
           />
           <div className={styles.actions}>
-            <button type="submit" disabled={switching || password.trim().length < 8}>{switching ? '正在开启…' : '确认并开启'}</button>
+            <button type="submit" disabled={!canSwitch || switching || password.trim().length < 8}>{switching ? '正在开启…' : '确认并开启'}</button>
             <button type="button" className={styles.secondary} disabled={switching} onClick={() => { setPasswordFormOpen(false); setPassword(''); setMessage(''); }}>取消</button>
           </div>
           <small>密码会加密保存在这台电脑上；设备首次访问时需要输入此密码。</small>
@@ -227,7 +298,7 @@ export default function RuntimeNetworkModeControl({ compact = false }: { compact
               {switching ? '正在切换…' : '关闭局域网共享'}
             </button>
           ) : (
-      <button type="button" disabled={switching || !canSwitch} onClick={() => { setPasswordFormOpen(true); setMessage(''); setOperationId(''); setTargetMode(null); setLocalStartedAt(null); }}>
+            <button type="button" disabled={switching || !canSwitch} onClick={() => { setPasswordFormOpen(true); setMessage(''); setOperationId(''); setTargetMode(null); setLocalStartedAt(null); }}>
               {switching ? '正在切换…' : '开启局域网共享'}
             </button>
           )}

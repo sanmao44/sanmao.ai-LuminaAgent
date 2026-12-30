@@ -658,6 +658,7 @@ export type CanvasDocument = {
 };
 
 export type CanvasProject = {
+  collaborationRevision?: number;
   id: string;
   /** Stable creative-project identity shared with chat, assets and tasks. */
   projectId?: string;

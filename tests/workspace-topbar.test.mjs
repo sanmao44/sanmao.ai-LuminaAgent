@@ -29,6 +29,8 @@ test('WorkspaceTopbar task summary prioritizes failures, then active work', () =
 test('WorkspaceTopbar keeps sync failures visible above task completion state', () => {
   const done = { total: 3, pending: 0, error: 0 };
   assert.equal(workspaceTopbarStatusTone(done, 'offline'), 'attention');
+  assert.equal(workspaceTopbarStatusTone(done, 'unauthorized'), 'attention');
+  assert.equal(workspaceSyncStatusLabel('unauthorized'), '需重新登录');
   assert.equal(workspaceTopbarStatusTone(done, 'error'), 'attention');
   assert.equal(workspaceTopbarStatusTone(done, 'conflict'), 'attention');
   assert.equal(workspaceTopbarStatusTone(done, 'syncing'), 'working');

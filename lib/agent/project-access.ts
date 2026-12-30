@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { AGENT_PROJECT_GRANT_TTL_MS, isAgentProjectDirectory, type AgentProjectGrant } from '@/packages/contracts/project-command';
-import { addFilesystemRoot, listFilesystemRoots, listFilesystemWriteRoots, samePath, setFilesystemRootWrite } from '@/lib/mcp/filesystem-roots';
+import { addFilesystemRoot, listFilesystemRoots, listFilesystemWriteRoots, removeFilesystemRoot, samePath, setFilesystemRootWrite } from '@/lib/mcp/filesystem-roots';
 import { createProjectCommandPort } from './project-command';
 import { createProjectTypecheckPort, validateAuthorizedDirectory } from './project-typecheck';
 
@@ -28,6 +28,13 @@ export function addPickedLocalProject(directory: string) {
   if (!isAgentProjectDirectory(checked.directory)) throw new Error('项目路径太长或不受支持，请选择另一个目录。');
   if (!listFilesystemRoots().some((root) => samePath(root, checked.directory))) addFilesystemRoot(checked.directory);
   return checked.directory;
+}
+
+/** Revoke an exact registered root without touching the directory or its contents. */
+export function removeLocalProjectDirectory(directory: string) {
+  if (!isTrustedLocalProject(directory)) return false;
+  removeFilesystemRoot(directory);
+  return true;
 }
 
 /** Use the existing exact, configured project roots; nothing is granted by a chat/model path. */

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import { copyText } from "@/lib/client-copy-text";
 
 type AgentLongTextDialogProps = {
   id: string;
@@ -10,25 +11,6 @@ type AgentLongTextDialogProps = {
   onClose: () => void;
   onNotify?: (message: string) => void;
 };
-
-async function copyText(text: string, container: HTMLElement) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "true");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  container.appendChild(textarea);
-  try {
-    textarea.select();
-    if (!document.execCommand("copy")) throw new Error("copy failed");
-  } finally {
-    textarea.remove();
-  }
-}
 
 export default function AgentLongTextDialog({ id, title, content, children, onClose, onNotify }: AgentLongTextDialogProps) {
   const section = useRef<HTMLElement>(null);

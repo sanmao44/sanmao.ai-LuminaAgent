@@ -7391,18 +7391,43 @@ test('creative decision model and stale UI cannot spend on quoted, deferred, or 
   assert.equal(agent.discoveryCalls.length, 0);
 });
 
-test('creative decision model invalid or low-confidence output does not guess on prompt and image ambiguity', async () => {
+test('low-confidence or invalid semantic output cannot override an explicit prompt-as-input image request', async () => {
   for (const answer of [creativeDecision('IMAGE', 'execute', 'low'), { content: 'not valid JSON' }]) {
     const agent = harness({ intentClassifierRuntime: creativeDecisionModel, reply: (_payload, _number, model) => model === 'jev-1.14'
       ? answer : { content: '不会自动出图。', tool_calls: [creativeDecisionImageCall] } });
     const data = await agent.post([{ role: 'user', content: '用这个提示词生成一张图：窗边橘猫' }]);
-    assert.equal(data.deliverable, 'CLARIFY');
-    assert.equal(data.needsInput, true);
+    assert.equal(data.deliverable, 'IMAGE');
+    assert.notEqual(data.needsInput, true);
     assert.equal(creativeDecisionCalls(agent).length, 1);
-    assert.equal(agent.modelCalls.length, 1, 'ambiguous spend must not loop through models');
-    assert.equal(agent.imageRuntimeRequests.length, 0);
-    assert.equal(agent.images.length, 0);
+    assert.equal(agent.imageRuntimeRequests.length, 1);
+    assert.equal(agent.images.length, 1);
   }
+});
+
+test('answering the Agent prompt-versus-image clarification with “图片” continues the chosen image task', async () => {
+  const reference = '/api/storage/file?name=clarified-image.png';
+  const agent = harness({
+    intentClassifierRuntime: creativeDecisionModel,
+    imageCapabilities: ['generate'],
+    generatedImageRef: reference,
+    reply: (_payload, _number, model) => model === 'jev-1.14'
+      ? creativeDecision('CLARIFY', 'ask', 'low')
+      : { content: null, tool_calls: [creativeDecisionImageCall] },
+  });
+  const brief = '雨夜都市法务主题海报：法院剪影、地铁线路和霓虹，蓝紫色调，标题 LATE CASES Diary。';
+  const data = await agent.post([
+    { role: 'user', content: brief },
+    { role: 'assistant', content: '我暂时无法可靠判断这次是要我给出提示词，还是现在生成图片。你希望收到提示词、图片，还是两者都要？' },
+    { role: 'user', content: '图片' },
+  ], { intentText: brief + '\n\n图片', imageModelId: 'test-image' });
+
+  assert.equal(data.deliverable, 'IMAGE');
+  assert.notEqual(data.needsInput, true);
+  assert.equal(agent.images.length, 1);
+  assert.equal(agent.images[0].mode, 'generate');
+  assert.equal(agent.imageRuntimeRequests[0].id, 'test-image');
+  assert.deepEqual(data.images.map((image) => image.url), [reference]);
+  assert.doesNotMatch(data.message, /提示词、图片还是两者都要|无法可靠判断/u);
 });
 
 test('a prompt body after its label does not authorize actions mentioned inside it', async () => {

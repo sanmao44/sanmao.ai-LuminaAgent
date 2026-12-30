@@ -110,6 +110,13 @@ export class CanvasCore<TDocument extends CanvasCoreDocument> {
     return { past: this.past, future: this.future };
   }
 
+  /** Rebase local undo/redo over accepted remote rows, never record a peer edit as our own. */
+  integrateRemote(project: (document: TDocument) => TDocument, valid: (document: TDocument) => boolean) {
+    this.past = this.past.map(project).filter(valid);
+    this.future = this.future.map(project).filter(valid);
+    return this.sync(project(this.current));
+  }
+
   /** Synchronize with a legacy adapter update without creating a second history entry. */
   sync(document: TDocument) {
     this.current = document;

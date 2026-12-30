@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -162,6 +162,16 @@ test('project access is local, browser-bound, temporary and independently revoca
   }));
   assert.ok(readEmptyGrant);
   assert.deepEqual(await readEmptyGrant(), emptyGrantState.grant);
-  removeFilesystemRoot(emptyPick.directory);
+  const removeResponse = await handleAgentProjectAccessRequest(request('POST', {
+    cookie: `browser=one; ${emptyGrantCookie}`,
+    body: { action: 'remove', directory: emptyPick.directory },
+  }));
+  assert.equal(removeResponse.status, 200);
+  assert.match(removeResponse.headers.get('set-cookie'), /Max-Age=0/);
+  const afterRemoval = await removeResponse.json();
+  assert.equal(afterRemoval.projects.includes(emptyPick.directory), false);
+  assert.equal(afterRemoval.grant, null);
+  assert.equal((await stat(emptyPick.directory)).isDirectory(), true, 'removing a project only revokes access; it does not delete the local folder');
+  assert.equal(readFilesystemRootEntries().some((entry) => entry.path === emptyPick.directory), false);
   assert.equal(await readEmptyGrant(), null, 'removing the trusted project root invalidates its grant');
 });

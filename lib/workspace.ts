@@ -29,6 +29,7 @@ import {
   workspaceHasData,
 } from './workspace-format';
 import { readWorkspaceContext } from './workspace-context';
+import { createClientUuid } from './client-id';
 import { assetRepository } from './repositories/asset-repository';
 
 const META_KEY = 'sanmao.workspace.sync.meta.v1';
@@ -55,7 +56,7 @@ export const WORKSPACE_PREFERENCE_KEYS = [
   'sanmao.canvas.minimap.collapsed.v2',
 ] as const;
 
-export type WorkspaceSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict';
+export type WorkspaceSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict' | 'unauthorized';
 
 type WorkspaceMeta = {
   clientId: string;
@@ -68,8 +69,10 @@ type WorkspaceMeta = {
 };
 
 type WorkspaceSyncOptions = {
+  paused?: () => boolean;
   onStatus?: (status: WorkspaceSyncStatus) => void;
-  onRestored?: () => void;
+  /** Already committed to the repositories. Observers only project these rows into their UI. */
+  onRestored?: (snapshot: WorkspaceSnapshot) => void;
 };
 
 type WorkspaceServerResponse = {
@@ -83,6 +86,18 @@ type WorkspaceMetadataResponse = {
   updatedAt?: number | null;
   revision?: number;
 };
+
+class WorkspaceResponseError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+function syncFailureStatus(error: unknown): WorkspaceSyncStatus {
+  if (error instanceof WorkspaceResponseError && error.status === 401) return 'unauthorized';
+  if (error instanceof WorkspaceResponseError && error.status === 0) return 'offline';
+  return 'error';
+}
 
 class WorkspaceConflictError extends Error {
   readonly code = 'WORKSPACE_CONFLICT';
@@ -121,7 +136,7 @@ function clientId() {
   try {
     const existing = window.localStorage.getItem(CLIENT_ID_KEY);
     if (existing) return existing;
-    const value = crypto.randomUUID();
+    const value = createClientUuid();
     window.localStorage.setItem(CLIENT_ID_KEY, value);
     return value;
   } catch { return `browser-${Date.now().toString(36)}`; }
@@ -178,18 +193,19 @@ function readPreferences() {
 }
 
 /**
- * Older LAN clients created this empty browser canvas before bootstrap and
- * marked it pending. It is an adapter placeholder, not user content, so it is
+ * New browsers create an empty canvas before bootstrap. Older LAN clients
+ * marked it pending even on a failed GET. It is not user content, so it is
  * safe to replace it with the server snapshot when no sync baseline exists.
  * Browser preferences are intentionally excluded: a fresh client can have
  * theme/model settings before its first workspace request, but those settings
  * do not turn an empty canvas into user content.
  */
-function isLegacyInitialCanvasPlaceholder(snapshot: WorkspaceSnapshot, meta: WorkspaceMeta) {
-  if (!meta.pending || meta.revision !== 0 || meta.serverUpdatedAt !== 0 || meta.contentSignature) return false;
+function isInitialCanvasPlaceholder(snapshot: WorkspaceSnapshot, meta: WorkspaceMeta) {
+  if ((meta.revision ?? 0) !== 0 || meta.serverUpdatedAt !== 0 || meta.contentSignature) return false;
   if (snapshot.gallery.length || snapshot.chatSessions.length || snapshot.assetIndex.length) return false;
   if (snapshot.assetCollections.some((item) => !item.builtin)) return false;
   if (Object.keys(snapshot.canvas.ui).length || snapshot.canvas.projects.length !== 1) return false;
+  if (snapshot.canvas.creativeProjects?.some((item) => item.brief || item.versions?.length || item.referenceAssetIds?.length)) return false;
   const project = snapshot.canvas.projects[0];
   const document = snapshot.canvas.documents[project.id];
   return snapshot.canvas.activeId === project.id
@@ -302,12 +318,17 @@ export function mergeWorkspaceSnapshots(
   remote: WorkspaceSnapshot,
   deletionTombstones: CanvasDeletionTombstones = {},
 ): WorkspaceSnapshot {
-  const projects = mergeWorkspaceRows(local.canvas.projects, remote.canvas.projects);
+  const projects = mergeWorkspaceRows(local.canvas.projects, remote.canvas.projects).map(project => ({ ...project }));
   const documents = Object.fromEntries(projects.flatMap((project) => {
     const localProject = local.canvas.projects.find((item) => item.id === project.id);
     const remoteProject = remote.canvas.projects.find((item) => item.id === project.id);
     const localDocument = local.canvas.documents[project.id];
     const remoteDocument = remote.canvas.documents[project.id];
+    // An older full-workspace draft must not resurrect rows deleted in a live room.
+    if (remoteProject && remoteDocument && (remoteProject.collaborationRevision || 0) > (localProject?.collaborationRevision || 0)) {
+      project.collaborationRevision = remoteProject.collaborationRevision;
+      return [[project.id, { ...remoteDocument, camera: localDocument?.camera ?? remoteDocument.camera }] as const];
+    }
     const localWins = Boolean(localProject && (!remoteProject || workspaceRowTimestamp(localProject) >= workspaceRowTimestamp(remoteProject)));
     const document = mergeCanvasDocuments(localDocument, remoteDocument, localWins, deletionTombstones[project.id]);
     return document ? [[project.id, document] as const] : [];
@@ -354,6 +375,18 @@ export async function collectWorkspaceSnapshot(updatedAt = Date.now()): Promise<
   };
 }
 
+async function fetchWorkspace(path: string, init: RequestInit) {
+  try {
+    return await fetch(path, init);
+  } catch (error) {
+    // A slow full save or a local storage TypeError does not prove the host is down.
+    if (error instanceof TypeError || (init.signal?.aborted && path.includes('?meta=1'))) {
+      throw new WorkspaceResponseError('无法连接工作区主机', 0);
+    }
+    throw error;
+  }
+}
+
 async function requestWorkspace(method: 'GET' | 'PUT', workspace?: WorkspaceSnapshot, keepalive = false, expectedRevision?: number) {
   const controller = new AbortController();
   // Metadata checks stay short; full snapshots can legitimately be large on
@@ -365,7 +398,7 @@ async function requestWorkspace(method: 'GET' | 'PUT', workspace?: WorkspaceSnap
     const payload = workspace && expectedRevision !== undefined ? { workspace, expectedRevision } : workspace ? { workspace } : undefined;
     const body = payload ? JSON.stringify(payload) : undefined;
     if (body && new TextEncoder().encode(body).byteLength > MAX_WORKSPACE_BYTES) throw new Error('工作区数据超过 80MB，暂时无法同步');
-    const response = await fetch('/api/workspace', {
+    const response = await fetchWorkspace('/api/workspace', {
       method,
       cache: 'no-store',
       signal: controller.signal,
@@ -375,7 +408,7 @@ async function requestWorkspace(method: 'GET' | 'PUT', workspace?: WorkspaceSnap
     });
     const data = await response.json().catch(() => ({})) as WorkspaceServerResponse & { error?: string; code?: string };
     if (!response.ok && (data.code === 'WORKSPACE_CONFLICT' || response.status === 409)) throw new WorkspaceConflictError(data.error || '工作区已被其他窗口更新，请刷新后再保存');
-    if (!response.ok) throw new Error(data.error || '读取工作区失败');
+    if (!response.ok) throw new WorkspaceResponseError(data.error || '读取工作区失败', response.status);
     return data;
   } finally { window.clearTimeout(timeoutId); }
 }
@@ -392,12 +425,12 @@ async function requestWorkspaceMetadataInternal(): Promise<WorkspaceMetadataResp
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 3000);
   try {
-    const response = await fetch('/api/workspace?meta=1', {
+    const response = await fetchWorkspace('/api/workspace?meta=1', {
       cache: 'no-store',
       signal: controller.signal,
     });
     const data = await response.json().catch(() => ({})) as WorkspaceMetadataResponse & { error?: string };
-    if (!response.ok) throw new Error(data.error || '读取工作区元数据失败');
+    if (!response.ok) throw new WorkspaceResponseError(data.error || '读取工作区元数据失败', response.status);
     return data;
   } finally { window.clearTimeout(timeoutId); }
 }
@@ -521,7 +554,7 @@ async function rebaseWorkspaceAfterConflict(
   if (!remote && revision === 0) {
     if (localStateChanged(state)) {
       preserveLocalChanges(state);
-      return { synced: false, rebased: false };
+      return { synced: false, restored: undefined };
     }
     // A missing server snapshot has no competing data; re-establish the CAS baseline at zero.
     const baseline = readMeta() || currentWorkspaceMeta();
@@ -532,12 +565,12 @@ async function rebaseWorkspaceAfterConflict(
       contentHash: undefined,
       pending: true,
     }, state.generation, keepalive);
-    return { synced, rebased: true };
+    return { synced, restored: undefined };
   }
   if (remote && revision < (localMeta.revision ?? 0) && localMeta.pending) {
     if (localStateChanged(state)) {
       preserveLocalChanges(state);
-      return { synced: false, rebased: false };
+      return { synced: false, restored: undefined };
     }
     const merged = mergeWorkspaceSnapshots(local, remote, readCanvasDeletionTombstones());
     const restored = await restoreWorkspaceSnapshotInternal(
@@ -548,17 +581,17 @@ async function rebaseWorkspaceAfterConflict(
       () => false,
       localMeta.revision ?? 0,
     );
-    if (!restored) return { synced: false, rebased: false };
+    if (!restored) return { synced: false, restored: undefined };
     const baseline = readMeta() || currentWorkspaceMeta();
     const synced = await saveWorkspace(merged, { ...baseline, revision, pending: true }, state.generation, keepalive);
-    return { synced, rebased: true };
+    return { synced, restored: merged };
   }
   if (!remote || revision < (localMeta.revision ?? 0)) {
     throw new WorkspaceConflictError('工作区版本变化过快，请刷新后再保存');
   }
   if (localStateChanged(state)) {
     preserveLocalChanges(state);
-    return { synced: false, rebased: false };
+    return { synced: false, restored: undefined };
   }
   const merged = mergeWorkspaceSnapshots(local, remote, readCanvasDeletionTombstones());
   const restored = await restoreWorkspaceSnapshotInternal(
@@ -567,7 +600,7 @@ async function rebaseWorkspaceAfterConflict(
     server.contentHash || undefined,
     state,
   );
-  if (!restored) return { synced: false, rebased: false };
+  if (!restored) return { synced: false, restored: undefined };
   const baseline = readMeta() || currentWorkspaceMeta();
   const synced = await saveWorkspace(merged, {
     ...baseline,
@@ -575,15 +608,18 @@ async function rebaseWorkspaceAfterConflict(
     serverUpdatedAt: Number(server.updatedAt || remote.updatedAt),
     pending: true,
   }, state.generation, keepalive);
-  return { synced, rebased: true };
+  return { synced, restored: merged };
 }
 
-async function uploadLocalWorkspace(keepalive = false, onRestored?: () => void) {
+async function uploadLocalWorkspace(keepalive = false, onRestored?: WorkspaceSyncOptions['onRestored']) {
   const meta = currentWorkspaceMeta();
   if (hasWorkspaceDraftPending()) return false;
   const state = captureLocalState();
   const local = await collectWorkspaceSnapshot(Math.max(meta.localUpdatedAt, Date.now()));
   if (localStateChanged(state)) { preserveLocalChanges(state); return false; }
+  // Older browsers can already have an empty pending record. Page hide skips
+  // reconciliation, so never let that path send the placeholder before a GET.
+  if (keepalive && isInitialCanvasPlaceholder(local, meta)) return false;
   try {
     return await saveWorkspace(local, meta, state.generation, keepalive);
   } catch (error) {
@@ -593,7 +629,9 @@ async function uploadLocalWorkspace(keepalive = false, onRestored?: () => void) 
     const conflictState = { ...state, meta: JSON.stringify(readMeta()) };
     if (localStateChanged(conflictState)) return false;
     const result = await rebaseWorkspaceAfterConflict(local, conflictState, keepalive);
-    if (result.rebased) onRestored?.();
+    if (result.synced && result.restored && !hasWorkspaceDraftPending() && state.generation === getWorkspaceMutationGeneration()) {
+      onRestored?.(result.restored);
+    }
     return result.synced;
   }
 }
@@ -619,14 +657,14 @@ async function bootstrapWorkspaceInternal() {
     writeMeta({
       ...currentMeta,
       clientId: local?.clientId || currentMeta.clientId,
-      pending: currentMeta.pending || Boolean(local && workspaceHasData(local)),
+      pending: currentMeta.pending || Boolean(local && workspaceHasData(local) && !isInitialCanvasPlaceholder(local, currentMeta)),
     });
     return { offline: true };
   }
 }
 
 /** Automatic sync only replaces a stable, persisted local baseline. */
-async function reconcileWorkspace(onRestored?: () => void, stopped = () => false, onSyncing?: () => void) {
+async function reconcileWorkspace(onRestored?: WorkspaceSyncOptions['onRestored'], stopped = () => false, onSyncing?: () => void) {
   await ensureCanvasStorage();
   const meta = currentWorkspaceMeta();
   if (hasWorkspaceDraftPending() || stopped()) return false;
@@ -640,7 +678,7 @@ async function reconcileWorkspace(onRestored?: () => void, stopped = () => false
   // a fresh remote revision must never turn a CAS conflict into an overwrite.
   // The one exception is the pre-bootstrap placeholder written by older LAN
   // clients; it has no baseline or user data and must be replaced by GET.
-  if (meta.pending && !isLegacyInitialCanvasPlaceholder(local, meta)) {
+  if (meta.pending && !isInitialCanvasPlaceholder(local, meta)) {
     onSyncing?.();
     return uploadLocalWorkspace(false, onRestored);
   }
@@ -666,7 +704,7 @@ async function reconcileWorkspace(onRestored?: () => void, stopped = () => false
     const restored = await restoreWorkspaceSnapshotInternal(remote, revision, server.contentHash || undefined, state, stopped);
     // Core edits during asynchronous history restore stay in the editor. Do
     // not reload its document over those edits via the UI restore callback.
-    if (restored && !stopped() && !hasWorkspaceDraftPending() && state.generation === getWorkspaceMutationGeneration()) onRestored?.();
+    if (restored && !stopped() && !hasWorkspaceDraftPending() && state.generation === getWorkspaceMutationGeneration()) onRestored?.(remote);
     return restored && !currentWorkspaceMeta().pending;
   }
   if (workspaceHasData(local)) {
@@ -679,7 +717,7 @@ async function reconcileWorkspace(onRestored?: () => void, stopped = () => false
 }
 
 export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
-  if (typeof window === 'undefined' || syncOwner) return () => {};
+  if (typeof window === 'undefined' || syncOwner) return Object.assign(() => {}, { retry: () => {} });
   const owner = Symbol('workspace-sync');
   syncOwner = owner;
   let stopped = false;
@@ -693,7 +731,15 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
     reportedStatus = status;
     options.onStatus?.(status);
   };
+  const publishRestored = (snapshot: WorkspaceSnapshot) => {
+    if (!stopped) options.onRestored?.(snapshot);
+  };
+  const reportActivity = () => {
+    // An autosave must not dismiss an open sign-in form or a recovery action.
+    if (!reportedStatus || reportedStatus === 'idle' || reportedStatus === 'synced') setStatus('syncing');
+  };
   const scheduleConflictRetry = () => {
+    if (stopped) return;
     if (retryTimer) window.clearTimeout(retryTimer);
     const delay = Math.min(30_000, CONFLICT_RETRY_MS * 2 ** Math.min(conflictRetryAttempt, 4));
     conflictRetryAttempt = Math.min(conflictRetryAttempt + 1, 4);
@@ -704,13 +750,15 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
   };
 
   const reconcile = async () => {
-    if (stopped || syncing) return;
+    if (stopped || syncing || options.paused?.()) return;
+    if (retryTimer) window.clearTimeout(retryTimer);
+    retryTimer = null;
     syncing = true;
     let completed = false;
     try {
       if (bootstrapPromise) await bootstrapPromise;
       if (stopped) return;
-      const synced = await reconcileWorkspace(options.onRestored, () => stopped, () => setStatus('syncing'));
+      const synced = await reconcileWorkspace(publishRestored, () => stopped, reportActivity);
       completed = true;
       conflictRetryAttempt = 0;
       setStatus(synced ? 'synced' : 'idle');
@@ -720,8 +768,8 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
         scheduleConflictRetry();
         return;
       }
-      setStatus('offline');
-      retryTimer = window.setTimeout(() => void reconcile(), SYNC_INTERVAL_MS);
+      // The regular poll already retries transport failures every five seconds.
+      setStatus(syncFailureStatus(error));
     } finally {
       syncing = false;
       if (completed) schedulePendingPush();
@@ -729,14 +777,14 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
   };
 
   const push = async (keepalive = false) => {
-    if (stopped || syncing || bootstrapPromise || hasWorkspaceDraftPending()) return;
+    if (stopped || syncing || options.paused?.() || bootstrapPromise || hasWorkspaceDraftPending()) return;
     const before = currentWorkspaceMeta();
     if (!before.pending) return;
     syncing = true;
     let completed = false;
-    setStatus('syncing');
+    reportActivity();
     try {
-      const synced = await uploadLocalWorkspace(keepalive);
+      const synced = await uploadLocalWorkspace(keepalive, publishRestored);
       completed = true;
       conflictRetryAttempt = 0;
       setStatus(synced ? 'synced' : 'idle');
@@ -747,7 +795,7 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
         setStatus('conflict');
         scheduleConflictRetry();
       } else {
-        setStatus('error');
+        setStatus(syncFailureStatus(error));
       }
     } finally {
       syncing = false;
@@ -763,6 +811,7 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
   };
 
   const markDirty = () => {
+    if (!options.paused?.() && reportedStatus === 'synced') setStatus('idle');
     const meta = readMeta() || { clientId: clientId(), localUpdatedAt: 0, serverUpdatedAt: 0, pending: false };
     writeMeta({ ...meta, localUpdatedAt: Date.now(), pending: true });
     if (timer) window.clearTimeout(timer);
@@ -770,6 +819,7 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
   };
   const handleVisibility = () => {
     if (document.visibilityState === 'hidden') void push(true);
+    else if (document.visibilityState === 'visible') void reconcile();
   };
   const handlePageHide = () => { void push(true); };
   const periodic = () => {
@@ -783,7 +833,12 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
   const interval = window.setInterval(periodic, SYNC_INTERVAL_MS);
   void reconcile();
 
-  return () => {
+  const retry = () => {
+    if (stopped || syncing) return;
+    setStatus('syncing');
+    void reconcile();
+  };
+  const stop = () => {
     if (syncOwner !== owner) return;
     stopped = true;
     syncOwner = null;
@@ -795,4 +850,5 @@ export function startWorkspaceSync(options: WorkspaceSyncOptions = {}) {
     document.removeEventListener('visibilitychange', handleVisibility);
     window.removeEventListener('pagehide', handlePageHide);
   };
+  return Object.assign(stop, { retry });
 }

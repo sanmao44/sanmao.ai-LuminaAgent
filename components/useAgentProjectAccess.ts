@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentProjectAccessState, AgentProjectPickResult } from '@/packages/contracts/project-command';
+import type { AgentProjectAccessRequest, AgentProjectAccessState, AgentProjectPickResult } from '@/packages/contracts/project-command';
 
 const endpoint = '/api/agent/project-access';
 
@@ -49,13 +49,14 @@ export function useAgentProjectAccess(enabled: boolean) {
     }
   }
 
-  const post = (body: { directory: string } | { action: 'pick' } | { action: 'write'; directory: string; write: boolean }) => ({
+  const post = (body: AgentProjectAccessRequest) => ({
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const changeProjectAccess = (directory: string | null) => update<AgentProjectAccessState>(directory ? post({ directory }) : { method: 'DELETE' }, (data) => data);
   const pickProjectDirectory = async () => (await update<AgentProjectPickResult>(post({ action: 'pick' }), (data) => data.access)).directory;
   const setProjectWriteAccess = (directory: string, write: boolean) => update<AgentProjectAccessState>(post({ action: 'write', directory, write }), (data) => data);
+  const removeProjectDirectory = (directory: string) => update<AgentProjectAccessState>(post({ action: 'remove', directory }), (data) => data);
 
   const projectGrant = access?.grant && access.grant.expiresAt > Date.now() ? access.grant : null;
-  return { access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess };
+  return { access, busy, projectGrant, refresh, changeProjectAccess, pickProjectDirectory, setProjectWriteAccess, removeProjectDirectory };
 }

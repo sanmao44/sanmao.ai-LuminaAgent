@@ -4,7 +4,7 @@ import { createClientUuid } from '@/lib/client-id';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentSchedule, AgentScheduleAction, AgentScheduleDefinition, AgentScheduleInput, AgentScheduleOccurrence } from '@/packages/contracts/agent-schedule';
 import { useScheduleInbox } from './AgentScheduleInbox';
-import { currentRun, formatTime, occurrenceLabel, ruleLabel, runKey, scheduleName, stateLabels, zoneLabel } from './agent-schedule-view';
+import { canDelete as canDeleteSchedule, currentRun, formatTime, occurrenceLabel, ruleLabel, runKey, scheduleName, stateLabels, zoneLabel } from './agent-schedule-view';
 import AgentScheduleEditor from './AgentScheduleEditor';
 import AgentScheduleResult from './AgentScheduleResult';
 import SelectMenu from './SelectMenu';
@@ -77,6 +77,11 @@ function Detail({ schedule, selection, busy, select, edit, act }: {
     if (!window.confirm(title + '\n这会真实执行任务，可能产生费用或改动项目，仍需遵守现有权限和审批。下次定时时间不变。')) return;
     act(runId ? { action: 'retry', runId } : { action: 'runNow', requestId: createClientUuid(), expectedUpdatedAt: schedule.updatedAt });
   };
+  const remove = () => {
+    if (window.confirm('确定删除此定时任务？任务记录和运行历史会从清单中移除，已产生的运行结果不会删除。此操作不可恢复。')) {
+      act({ action: 'delete', expectedUpdatedAt: schedule.updatedAt });
+    }
+  };
   return <>
     <div className={styles.head}>
       <div className={styles.heading}>
@@ -91,7 +96,10 @@ function Detail({ schedule, selection, busy, select, edit, act }: {
           title={active ? blockedReason : undefined}><Icon name="edit" size={15} />编辑</button>}
         {mutable ? <button type="button" className={styles.button} disabled={busy} onClick={() => act({ action: state === 'paused' ? 'resume' : 'pause' })}>
           <Icon name={state === 'paused' ? 'play' : 'pause'} size={15} />{state === 'paused' ? '恢复' : '暂停'}
-        </button> : <button type="button" className={styles.button} disabled={busy} onClick={() => edit(true)}><Icon name="copy" size={15} />复制任务</button>}
+        </button> : <>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => edit(true)}><Icon name="copy" size={15} />复制任务</button>
+          {canDeleteSchedule(schedule) && !active && <button type="button" className={styles.danger} disabled={busy} onClick={remove}>删除任务</button>}
+        </>}
       </div>
     </div>
     <ScheduleInfo schedule={schedule} busy={busy} onCopy={() => edit(true)} onCancel={() => {
@@ -167,6 +175,7 @@ export default function AgentScheduleManager() {
     setProblem('');
     setFeedback('');
     try {
+      const action = 'action' in body ? body.action : undefined;
       const response = await fetch(id ? endpoint + '/' + encodeURIComponent(id) : endpoint, {
         method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
@@ -175,12 +184,22 @@ export default function AgentScheduleManager() {
         if (response.status === 409) await refresh();
         throw new Error(failure?.error || '操作失败，请刷新后重试。');
       }
-      const saved: AgentSchedule = await response.json();
-      await refresh();
+      const refreshed = await refresh();
       setEditor(undefined);
+      if (action === 'delete') {
+        const next = refreshed?.schedules[0];
+        if (next) select({ id: next.id });
+        else {
+          setSelection({ id: '' });
+          window.history.replaceState(window.history.state, '', window.location.pathname);
+        }
+        setFeedback('定时任务已删除');
+        return;
+      }
+      const saved: AgentSchedule = await response.json();
       select({ id: saved.id });
-      setFeedback(!('action' in body) ? '任务已创建' : ({ edit: '修改已保存', pause: '计划已暂停', resume: '计划已恢复',
-        cancel: '计划已取消', runNow: '试跑已提交，下次运行时间不变', retry: '已提交重跑' })[body.action]);
+      setFeedback(!action ? '任务已创建' : ({ edit: '修改已保存', pause: '计划已暂停', resume: '计划已恢复',
+        cancel: '计划已取消', runNow: '试跑已提交，下次运行时间不变', retry: '已提交重跑' })[action]);
     } catch (reason) {
       setProblem(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : '操作结果未确认，请刷新任务后再试。');
     } finally { setBusy(false); }

@@ -29,7 +29,7 @@ type ScheduledRunRequest = { owner: string; runId: string; body: Record<string, 
 type ScheduleAction = 'pause' | 'resume' | 'cancel';
 
 export type AgentScheduleServiceDependencies = {
-  repository: Pick<TaskRepository<AgentScheduleRecord>, 'list' | 'find' | 'findByIdempotencyKey' | 'insert' | 'updateIf'>;
+  repository: Pick<TaskRepository<AgentScheduleRecord>, 'list' | 'find' | 'findByIdempotencyKey' | 'insert' | 'updateIf' | 'mutate'>;
   startRun: (request: ScheduledRunRequest) => Promise<AgentAssistantRunReply | null>;
   readRun: (owner: string, runId: string) => Promise<AgentAssistantRunReply | null>;
   controlRun: (owner: string, runId: string, action: 'pause' | 'resume' | 'cancel') => Promise<unknown>;
@@ -272,6 +272,19 @@ export function createAgentScheduleService(dependencies: AgentScheduleServiceDep
       if (!changed || changed.owner !== owner) return null;
       if (controlledRunId) await dependencies.controlRun(owner, controlledRunId, action).catch(() => undefined);
       return toPublic(changed);
+    },
+
+    async remove(owner: string, id: string, expectedUpdatedAt: string) {
+      const removed = await dependencies.repository.mutate(async (records) => {
+        const index = records.findIndex((record) => record.id === id);
+        const current = index >= 0 ? records[index] : undefined;
+        if (!current || current.owner !== owner || current.updatedAt !== expectedUpdatedAt
+          || (current.state !== 'completed' && current.state !== 'cancelled')
+          || current.pendingOccurrence || await isBusy(current)) return null;
+        const [deleted] = records.splice(index, 1);
+        return deleted ?? null;
+      });
+      return removed !== null;
     },
 
     async retry(owner: string, id: string, sourceRunId: string): Promise<AgentSchedule | null> {

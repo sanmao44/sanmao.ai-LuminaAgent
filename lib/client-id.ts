@@ -1,5 +1,10 @@
 type ClientCrypto = Pick<Crypto, 'getRandomValues'> & Partial<Pick<Crypto, 'randomUUID'>>;
 
+/** Keep the same chat, message, run and request ID format across browser origins. */
+export function createClientId(prefix = 'id'): string {
+  return `${prefix}-${createClientUuid()}`;
+}
+
 /** Create a UUID even when the page is served over HTTP from a LAN address. */
 export function createClientUuid(cryptoApi: ClientCrypto = globalThis.crypto): string {
   if (typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID();

@@ -65,3 +65,7 @@ export function canRetry(schedule: AgentSchedule, item: AgentScheduleOccurrence)
   return item.state === 'failed' && item.runId && schedule.state !== 'cancelled' && !currentRun(schedule)
     && !schedule.occurrences.some((other) => other.retryOfRunId === item.runId);
 }
+
+export function canDelete(schedule: Pick<AgentSchedule, 'state'>) {
+  return schedule.state === 'completed' || schedule.state === 'cancelled';
+}

@@ -25,6 +25,7 @@ export type AgentScheduleDefinition = {
 export type AgentScheduleInput = AgentScheduleDefinition & { requestId: string };
 export type AgentScheduleAction =
   | { action: 'pause' | 'resume' | 'cancel' }
+  | { action: 'delete'; expectedUpdatedAt: string }
   | { action: 'edit'; expectedUpdatedAt: string; definition: AgentScheduleDefinition }
   | { action: 'runNow'; expectedUpdatedAt: string; requestId: string }
   | { action: 'retry'; runId: string };

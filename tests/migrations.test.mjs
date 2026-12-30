@@ -3,20 +3,12 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import ts from 'typescript';
+import { createTsRequire } from './ts-require.mjs';
 
-async function loadTypeScript(sourcePath) {
-  const sourceUrl = new URL(sourcePath, import.meta.url);
-  const source = await readFile(sourceUrl, 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    fileName: sourceUrl.pathname,
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
-}
-
-const migrations = await loadTypeScript('../lib/migrations/framework.ts');
-const registry = await loadTypeScript('../lib/migrations/registry.ts');
+const load = createTsRequire(process.cwd());
+const migrations = load('./lib/migrations/framework');
+const registry = load('./lib/migrations/registry');
+const { CURRENT_DATA_COMPONENT_VERSIONS } = load('./lib/data-manifest');
 
 function baseManifest() {
   return {
@@ -168,21 +160,28 @@ test('provider state migrates through every registered schema step', async () =>
     await writeFile(path.join(dataDir, 'state.json'), JSON.stringify({
       providers: [{ id: 'legacy' }],
       models: [],
+      webSearch: { provider: 'baidu-qianfan', encryptedApiKey: 'legacy-ciphertext' },
+      webSearchConfigs: { anysearch: { encryptedApiKey: 'current-ciphertext' } },
     }));
     let saved = baseManifest();
     saved = { ...saved, components: { providerConfig: 0 } };
     const result = await migrations.runMigrations({
       dataDir,
       manifest: saved,
-      target: { providerConfig: 3 },
+      target: { providerConfig: CURRENT_DATA_COMPONENT_VERSIONS.providerConfig },
       steps: registry.LOCAL_DATA_MIGRATIONS,
       commit: async ({ dataDir: root, stagingDir }) => { await copyFile(path.join(stagingDir, 'state.json'), path.join(root, 'state.json')); },
       writeManifest: async (value) => { saved = value; },
     });
     assert.equal(result.migrated, true);
-    assert.equal(saved.components.providerConfig, 3);
+    assert.equal(saved.components.providerConfig, 4);
     const state = JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8'));
-    assert.equal(state.schemaVersion, 3);
+    assert.equal(state.schemaVersion, 4);
+    assert.equal(Object.hasOwn(state, 'webSearch'), false);
+    assert.deepEqual(state.webSearchConfigs, {
+      anysearch: { encryptedApiKey: 'current-ciphertext' },
+      'baidu-qianfan': { encryptedApiKey: 'legacy-ciphertext' },
+    });
     assert.deepEqual(state.providers, [{ id: 'legacy' }]);
     assert.deepEqual(state.upscaleConnections, []);
   } finally {

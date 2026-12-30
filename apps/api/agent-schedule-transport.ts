@@ -1,6 +1,6 @@
 import { isTrustedAppRequest } from '@/lib/auth';
 import { assistantRunOwner } from './agent-project-access-transport';
-import { changeAgentSchedule, createAgentSchedule, listAgentSchedules, retryAgentSchedule, editAgentSchedule, readAgentScheduleOccurrence, runAgentScheduleNow } from './agent-schedule-composition';
+import { changeAgentSchedule, createAgentSchedule, deleteAgentSchedule, listAgentSchedules, retryAgentSchedule, editAgentSchedule, readAgentScheduleOccurrence, runAgentScheduleNow } from './agent-schedule-composition';
 
 const noStore = { 'Cache-Control': 'no-store' };
 
@@ -43,13 +43,19 @@ export async function handleAgentScheduleChangeRequest(request: Request, id: str
     return Response.json({ error: '请求内容无效。' }, { status: 400, headers: noStore });
   }
   const action = (parsed as Record<string, unknown>).action;
-  if (action === 'edit' || action === 'runNow') {
+  if (action === 'edit' || action === 'runNow' || action === 'delete') {
     const { expectedUpdatedAt, definition, requestId } = parsed as Record<string, unknown>;
     if (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt || (action === 'runNow' && typeof requestId !== 'string')) {
       return Response.json({ error: '缺少计划版本或请求编号。' }, { status: 400, headers: noStore });
     }
     try {
       const owner = assistantRunOwner(request);
+      if (action === 'delete') {
+        const deleted = await deleteAgentSchedule(owner, id, expectedUpdatedAt);
+        return deleted
+          ? new Response(null, { status: 204, headers: noStore })
+          : Response.json({ error: '只能删除已取消或已结束、且没有运行中任务的计划，请刷新后重试。' }, { status: 409, headers: noStore });
+      }
       const schedule = action === 'edit' ? await editAgentSchedule(owner, id, expectedUpdatedAt, definition)
         : await runAgentScheduleNow(owner, id, expectedUpdatedAt, String(requestId));
       return schedule ? Response.json(schedule, { headers: noStore })

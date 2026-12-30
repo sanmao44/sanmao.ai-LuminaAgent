@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { DataProfile, DataProfileMode } from './data-paths';
+import { PROVIDER_STATE_SCHEMA_VERSION } from './provider-state-schema';
 
 export const DATA_MANIFEST_FORMAT = 'sanmao-local-data';
 export const DATA_MANIFEST_VERSION = 1;
@@ -12,7 +13,7 @@ export const CURRENT_DATA_COMPONENT_VERSIONS: DataComponentVersions = {
   workspace: 1,
   indexedDb: 4,
   canvas: 'sanmao-canvas-3',
-  providerConfig: 3,
+  providerConfig: PROVIDER_STATE_SCHEMA_VERSION,
   mediaRoots: 1,
   backupArchive: 2,
   autoSnapshot: 1,

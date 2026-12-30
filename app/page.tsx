@@ -1,9 +1,10 @@
 // @ts-nocheck
 'use client';
 /* __next_internal_client_entry_do_not_use__ default auto */ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from '@/components/WorkspaceIcon';
+import { createClientId as uid } from '@/lib/client-id';
 import WorkspaceEmptyArt from '@/components/WorkspaceEmptyArt';
 import AngleConsole from '@/components/AngleConsole';
 import ModelPicker from '@/components/ModelPicker';
@@ -132,7 +133,10 @@ import {
 } from '@/lib/generation-log-presentation';
 import { compressReferenceDataUrl } from '@/lib/canvas/api';
 import { loadImageDimensions, upscaleTargetDimensions } from '@/lib/canvas/upscale';
-import { startWorkspaceSync, type WorkspaceSyncStatus } from '@/lib/workspace';
+import { startWorkspaceSync } from '@/lib/workspace';
+import { AgentWorkspaceNotice, agentWorkspaceFeedback, agentSendHold } from '@/components/AgentWorkspaceNotice';
+import { projectWorkspaceHistory } from '@/components/workspace-history-projection';
+import { isAgentEntry } from '@/components/lan-share-entry';
 import { workspaceRepository } from '@/lib/repositories/workspace-repository';
 import { conversationRepository } from '@/lib/repositories/conversation-repository';
 import { requestAdminSession } from '@/lib/admin-session';
@@ -317,9 +321,6 @@ function emptyProviderForm() {
         authHeader: 'Authorization',
         authPrefix: 'Bearer '
     };
-}
-function uid(prefix = 'id') {
-    return `${prefix}-${crypto.randomUUID()}`;
 }
 function followUpsForMessage(value, sourceMessageId) {
     if (!Array.isArray(value)) return null;
@@ -1847,6 +1848,7 @@ function createStreamUpdateScheduler(apply, delay = 32) {
 export default function Page() {
     // 'boot'：还不知道本次安装是否看过开屏；'welcome'：首次进入展示开屏；'workspace'：直接进工作区。
     const [welcomeStage, setWelcomeStage] = useState('boot');
+    const [directAgent] = useState(()=>typeof window !== 'undefined' && isAgentEntry(window.location.search));
     const [section, setSectionState] = useState('agent');
     const projectAccess = useAgentProjectAccess(section === 'agent' && welcomeStage === 'workspace');
     const [managementNavOpen, setManagementNavOpen] = useState(false);
@@ -1885,11 +1887,21 @@ export default function Page() {
     const taskResultObserverRef = useRef<ReturnType<typeof createTaskResultObserver> | null>(null);
     const [state, setState] = useState(emptyState);
     const [loadingState, setLoadingState] = useState(true);
-    const [workspaceSyncStatus, setWorkspaceSyncStatus] = useState<WorkspaceSyncStatus>('idle');
+    const [workspaceFeedback, setWorkspaceFeedback] = useState<ReturnType<typeof agentWorkspaceFeedback>>({ status: 'idle', checking: false });
+    const sendHold = agentSendHold(workspaceFeedback);
+    const workspaceSyncRef = useRef<ReturnType<typeof startWorkspaceSync> | null>(null);
     const [toast, setToast] = useState('');
     const toastTimerRef = useRef(null);
     const [confirmState, setConfirmState] = useState(null);
     useEffect(()=>{
+        if (directAgent) {
+            // One visit only: leave the installation's welcome flag and previous section untouched.
+            setWelcomeStage('workspace');
+            const url = new URL(window.location.href);
+            url.searchParams.delete('section');
+            window.history.replaceState(window.history.state, '', url);
+            return;
+        }
         let active = true;
         const controller = new AbortController();
         const timeoutId = window.setTimeout(()=>controller.abort(), 2500);
@@ -2876,13 +2888,38 @@ export default function Page() {
     const generateBusy = activeGenerateTasks.length > 0;
     const agentWebSearchAvailable = Boolean(state.settings.webSearchConfigured) || Boolean(activeAgentChatModel?.capabilities.includes('web-search'));
     const nativeWebSearchModelActive = Boolean(activeAgentChatModel?.capabilities.includes('web-search'));
+    const showRestoredHistory = useEffectEvent(({ chatSessions: restored, gallery })=>{
+        const history = projectWorkspaceHistory(restored, readWorkspaceContext().creativeProjectId, {
+            sessions: chatSessions, activeId: activeChatIdRef.current,
+            busyIds: new Set([...busyChatIdsRef.current, ...agentRequestsRef.current.keys(), ...pendingChatMessagesRef.current.keys(),
+                ...chatSaveQueuesRef.current.keys(), ...queuedDrainRef.current, ...queueGuidanceRef.current]),
+            memories: chatMemoryRef.current, queues: queuedTurnsBySessionRef.current
+        });
+        displayWorkspaceHistory(history);
+        setGallery(gallery);
+        syncHistoryNotice(gallery);
+        if (history.active) {
+            agentPersonaRef.current = history.active.persona || '';
+            displayAgentSession(history.active.id, history.active.messages);
+        } else if (history.removed) {
+            activeChatIdRef.current = null;
+            agentPersonaRef.current = '';
+            setActiveChatId(null);
+            setAgentPersonaDraft('');
+            setMessages([]);
+            setActiveAssistantRunStatus(null);
+            setAgentFollowUp(null);
+            resetMessageSelection();
+            resetShareSelection();
+            notify('其他设备已删除当前对话。输入框内容已保留，可在新对话中发送。');
+        }
+    });
     useEffect(()=>{
         let cancelled = false;
-        let stopWorkspaceSync = ()=>{};
         const start = async ()=>{
             initializeNavNoticeState();
             try {
-            const savedSection = localStorage.getItem(LAST_SECTION_STORAGE_KEY);
+            const savedSection = directAgent ? null : localStorage.getItem(LAST_SECTION_STORAGE_KEY);
             if (isRememberedSection(savedSection)) {
                 if (savedSection === 'logs') setRecordTab('tasks');
                 if (savedSection === 'models' || savedSection === 'providers' || savedSection === 'settings') setManagementNavOpen(true);
@@ -2983,13 +3020,17 @@ export default function Page() {
                 })
                 .catch(() => undefined)
                 .finally(() => {
-                    if (!cancelled) stopWorkspaceSync = startWorkspaceSync({ onStatus: setWorkspaceSyncStatus });
+                    if (!cancelled) workspaceSyncRef.current = startWorkspaceSync({
+                        onStatus: status=>setWorkspaceFeedback(previous=>agentWorkspaceFeedback(previous, status)),
+                        onRestored: showRestoredHistory
+                    });
                 });
         };
         void start();
         return ()=>{
             cancelled = true;
-            stopWorkspaceSync();
+            workspaceSyncRef.current?.();
+            workspaceSyncRef.current = null;
         };
     }, []);
     useEffect(()=>{
@@ -4574,17 +4615,20 @@ export default function Page() {
         setMessages(visible);
         setActiveAssistantRunStatus(request ? request.runStatus || null : interruptedAssistantStatus(visible));
     }
+    function displayWorkspaceHistory(history) {
+        chatMemoryRef.current = history.memories;
+        queuedTurnsBySessionRef.current = history.queues;
+        setQueuedTurnCounts(history.counts);
+        setChatSessions(history.sessions);
+    }
     async function refreshChatSessions() {
         const originalActiveId = activeChatIdRef.current;
         try {
             const rawSessions = await conversationRepository.list();
             const fallbackProjectId = readWorkspaceContext().creativeProjectId;
-            const sessions = rawSessions.map((session)=>normalizeChatSession(session, fallbackProjectId));
-            chatMemoryRef.current = new Map(sessions.map((session)=>[session.id, validConversationMemory(session.memory, session.messages)]));
-            const queueMap = new Map(sessions.filter((session)=>session.queuedTurns?.length).map((session)=>[session.id, normalizeAgentQueuedTurns(session.queuedTurns)]));
-            queuedTurnsBySessionRef.current = queueMap;
-            setQueuedTurnCounts(Object.fromEntries([...queueMap.entries()].map(([id, queue])=>[id, queue.length])));
-            setChatSessions(sessions);
+            const history = projectWorkspaceHistory(rawSessions, fallbackProjectId);
+            const { sessions } = history;
+            displayWorkspaceHistory(history);
             // Persist the one-time migration so a stale pending marker cannot
             // return after the next reload or workspace reconciliation.
             await Promise.all(rawSessions.map((rawSession) => {
@@ -7580,6 +7624,10 @@ export default function Page() {
         }
     }
     async function sendAgent(text = agentDraftValue, task, overrideRefs, deliverableOverride, durationSeconds, queuedTurn, sessionIdOverride, storedMessages, sourceFollowUp) {
+        if (sendHold) {
+            if (queuedTurn) throw new Error('暂时无法连接主机，排队消息已保留。');
+            return notify(sendHold);
+        }
         closeAgentSkillMenu();
         const selectedSkill = agentSkills.find((skill)=>skill.id === agentSkillId);
         const explicitSkillId = queuedTurn ? queuedTurn.skillId : (selectedSkill && text.trimStart().startsWith(skillTriggerText(selectedSkill.name, selectedSkill.selectionKind)) ? selectedSkill.id : '');
@@ -9438,7 +9486,7 @@ export default function Page() {
                         section: section,
                         sidebarOpen: sidebarOpen,
                         theme: theme,
-                        syncStatus: workspaceSyncStatus,
+                        syncStatus: workspaceFeedback.status,
                         taskSummary: workspaceTaskSummary,
                         agentSources: section === 'agent' && /*#__PURE__*/ _jsx(AgentConversationSources, {
                             messages,
@@ -9892,6 +9940,10 @@ export default function Page() {
                                         children: /*#__PURE__*/ _jsxs("div", {
                                             className: "agent-composer",
                                             children: [
+                                                /*#__PURE__*/ _jsx(AgentWorkspaceNotice, {
+                                                    feedback: workspaceFeedback,
+                                                    onRetry: ()=>workspaceSyncRef.current?.retry()
+                                                }),
                                                 /*#__PURE__*/ _jsx(AgentTurnQueue, {
                                                     turns: activeChatId && queuedTurnCounts[activeChatId] ? queuedTurnsForSession(activeChatId) : [],
                                                     busy: activeAgentBusy,
@@ -10283,8 +10335,8 @@ export default function Page() {
                                                         }),
                                                         /*#__PURE__*/ _jsx(AgentSendButton, {
                                                                     busy: activeAgentBusy,
-                                                                    disabled: !agentDraftValue.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
-                                                                    title: activeAgentBusy ? '排队发送' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送',
+                                                                    disabled: Boolean(sendHold) || !agentDraftValue.trim() && !agentFiles.length && !agentRefs.length || agentMessageSelectionActive || agentRefs.some((ref)=>ref.pending) || agentTranscriptionSelection.requiresSelection,
+                                                                    title: sendHold || (activeAgentBusy ? '排队发送' : agentMessageSelectionMode ? '请先完成或取消删除选择' : shareSelectionMode ? '请先完成或取消分享选择' : agentRefs.some((ref)=>ref.pending) ? '参考图准备完成后才能发送' : agentTranscriptionSelection.requiresSelection ? '请先选择转写方式' : '发送'),
                                                                     Icon: Icon,
                                                                     onSend: ()=>void sendAgent(),
                                                                     onStop: ()=>void stopAgent(),

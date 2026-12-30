@@ -15,6 +15,20 @@ async function loadTypeScript(path) {
 
 const clientIds = await loadTypeScript('../lib/client-id.ts');
 
+test('Agent IDs for successive HTTP LAN messages work without crypto.randomUUID and retain their wire format', (t) => {
+  const native = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: { getRandomValues } });
+  t.after(() => Object.defineProperty(globalThis, 'crypto', native));
+  const ids = ['chat', 'msg', 'msg', 'run', 'agent-request', 'queued-turn', 'run'].map((prefix) => {
+    const id = clientIds.createClientId(prefix);
+    assert.ok(id.startsWith(prefix + '-'));
+    assert.match(id.slice(prefix.length + 1), /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    return id;
+  });
+  assert.equal(new Set(ids).size, ids.length);
+});
+
 test('createClientUuid prefers the native UUID API when available', () => {
   let calls = 0;
   const expected = '12345678-1234-4234-9234-123456789abc';

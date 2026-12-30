@@ -28,6 +28,7 @@ const scheduleService = createAgentScheduleService({
 export const listAgentSchedules = (owner: string) => scheduleService.list(owner);
 export const createAgentSchedule = (owner: string, input: unknown) => scheduleService.create(owner, input);
 export const changeAgentSchedule = (owner: string, id: string, action: 'pause' | 'resume' | 'cancel') => scheduleService.change(owner, id, action);
+export const deleteAgentSchedule = (owner: string, id: string, version: string) => scheduleService.remove(owner, id, version);
 export const retryAgentSchedule = (owner: string, id: string, runId: string) => scheduleService.retry(owner, id, runId);
 export const readAgentScheduleOccurrence = (owner: string, id: string, runId: string) => scheduleService.readOccurrence(owner, id, runId);
 export const editAgentSchedule = (owner: string, id: string, version: string, input: unknown) => scheduleService.edit(owner, id, version, input);
