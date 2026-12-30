@@ -1,0 +1,156 @@
+// All edits go to duplicates. Clone only the branches that contain selected art.
+function light(l,g,op,base,refs) {
+    var arc=base+arcEnvelope(), w=local("width",1,60)+"/100*"+master(3)+"/100",
+        bright="gain*"+master(2)+"/100*envelope*"+local("strength",0,150);
+    if (op.mode==="path" || op.mode==="grow") {
+        var trim=l.property("ADBE Root Vectors Group").addProperty("ADBE Vector Filter - Trim");
+        trim.name="流光 · 路径";
+        if (op.mode==="grow") {
+            var draw=arc+"var k0=clamp(z/.86,0,1),pct=100*k0*k0*(3-2*k0),back="+local("reverse",0,1)+">.5;\n";
+            applyExpression(trim.property("ADBE Vector Trim Start"),draw+"back?100-pct:0;",refs);
+            applyExpression(trim.property("ADBE Vector Trim End"),draw+"back?100:pct;",refs);
+        } else {
+            applyExpression(trim.property("ADBE Vector Trim End"),arc+"Math.min(85,100*"+w+");",refs);
+            // Keep the lit segment on the stroke, including the tail of an open arrow.
+            applyExpression(trim.property("ADBE Vector Trim Offset"),arc+"(1-Math.min(.85,"+w+"))*360*("+local("reverse",0,1)+">0.5?1-z:z);",refs,360);
+        }
+        applyExpression(prop(l,"Opacity"),arc+"Math.min(100,"+bright+");",refs);
+        return;
+    }
+    var effect=parade(l).addProperty("CC Light Sweep");
+    effect.name="流光 · 扫光";
+    effect.property(6).setValue(0);
+    effect.property(7).setValue(0);
+    effect.property(9).setValue(1);
+    var vec="var q=degreesToRadians("+local("degree")+"),dx=Math.cos(q),dy=Math.sin(q);\n"+
+        "var r=thisLayer.sourceRectAtTime(0,true), side=Math.abs(dx)*r.width+Math.abs(dy)*r.height;\n";
+    applyExpression(effect.property(2),arc+local("degree")+";",refs,360);
+    applyExpression(effect.property(4),arc+vec+"clamp(side*"+w+",0,4000);",refs);
+    applyExpression(effect.property(5),arc+"Math.min(750,"+bright+");",refs);
+    applyExpression(effect.property(8),arc+local("tint")+";",refs);
+    applyExpression(effect.property(1),arc+vec+"var v=(z-0.5)*(side+2*side*"+w+");\n"+
+        "[r.left+r.width/2+v*dx,r.top+r.height/2+v*dy];",refs);
+}
+function onLayer(root,l,item,op,order,rail) {
+    var beam=op.mode==="signal" || op.mode==="pulse";
+    var echo=op.fx==="WAVE" || op.mode==="path" || op.mode==="grow" || op.frame || beam, g=item.g, hollow=op.mode==="ripple";
+    if (echo) {
+        if (rail && (rail.containingComp.id!==l.containingComp.id || rail.index>=l.index))
+            throw Error("原边线和底板需要处于同一合成，边线在上方。");
+        if (op.frame || hollow) l=overlayShape(rail||l,item);
+        else l=l.duplicate();
+        var names={ring:"波纹",ripple:"波纹",pulse:"亮起",signal:"流光",grow:"描边生长",rim:"边框呼吸",path:"沿线"};
+        var label=names[op.mode];
+        if (op.mode==="frame") label=op.frame.dual?"双向环流":"环框流光";
+        var orderNo=op.cueNo||op.step;
+        var prefix=orderNo?(orderNo<10?"0":"")+orderNo+" · ":"";
+        l.name=prefix+(op.cue||label)+" · "+item.row.n;
+        l.blendingMode=op.blend==="tint"?BlendingMode.NORMAL:BlendingMode.SCREEN;
+    }
+    var base=timing(root,l,op.at), refs=[], settings={count:op.cycles,delay:fixed(((op.phase+order*op.stagger)%1)*10)};
+    l.label=op.fx==="SWEEP"?14:op.fx==="WAVE"?11:10;
+    if (op.frame) panelMotion(root,l,item,op,base,settings,refs);
+    else if (beam) signal(root,l,item,op,order,base,settings,refs);
+    else if (op.fx==="SWEEP") {
+        settings.strength=op.amp*100; if (op.mode!=="grow") settings.width=op.width*100; settings.travel=op.span*10;
+        if (op.mode==="path" || op.mode==="grow") settings.reverse=op.dir<0?1:0;
+        else {settings.degree=op.dir; settings.tint=op.color;}
+        addNumbers(l,settings);
+        light(l,g,op,base,refs);
+    } else if (op.fx==="WAVE") {
+        if (hollow) settings.tint=op.color;
+        else center(l,g);
+        settings.ring=op.amp*100;settings.strength=op.level*100;settings.travel=op.span*10;addNumbers(l,settings);
+        base+=arcEnvelope();
+        if (hollow) ripple(l,item,op,base,refs);
+        else {
+            applyExpression(prop(l,"Scale"),base+"value*(1+"+local("ring",0,80)+"/100*gain*(1-Math.pow(1-z,2)));",refs);
+            applyExpression(prop(l,"Opacity"),base+"clamp(value*gain*"+master(6)+"/100*"+local("strength",0,100)+"/100*envelope*Math.pow(1-z,1.5),0,100);",refs);
+        }
+    } else if (op.fx==="BREATHE") {
+        if (op.mode==="scale") {
+            center(l,g); settings.scale=op.amp*100;addNumbers(l,settings);
+            applyExpression(prop(l,"Scale"),base+"value*(1+gain*"+master(4)+"/100*"+local("scale",0,4)+"/100*Math.sin(a));",refs);
+        } else {
+            settings.breath=op.amp*100;addNumbers(l,settings);
+            var phase=((order+1)*2.399963+item.row.id*.721)%6.283185;
+            var wave=op.mode==="star"?"(.5+.34*Math.sin(a+"+phase+")+.16*Math.sin(2*a-"+phase+"))":"((1-Math.cos(a))/2)";
+            applyExpression(prop(l,"Opacity"),base+"value*(1-clamp(gain*"+master(4)+"/100*"+local("breath",0,80)+"/100,0,1)*"+wave+");",refs);
+        }
+    } else if (op.mode==="advance") {
+        settings.distance=op.amp*100;settings.degree=op.dir;settings.travel=op.span*10;
+        addNumbers(l,settings);
+        base+=arcEnvelope()+"var amount=clamp(gain*"+master(5)+"/100,0,1), progress=z<.84?Math.min(1,z/.82):0;\n";
+        var len=Math.min(root.width,root.height);
+        applyExpression(prop(l,"Position"),base+"var d="+len+"*"+local("distance",0,35)+"/100*progress*amount,b=degreesToRadians("+local("degree")+");\n"+
+            "[value[0]+d*Math.cos(b)/"+item.scale[0]+",value[1]+d*Math.sin(b)/"+item.scale[1]+"];",refs);
+        applyExpression(prop(l,"Opacity"),base+
+            "var fade=clamp(z<.84?(.82-z)/.18:(z-.86)/.14,0,1);value*(amount>0?fade*fade*(3-2*fade):1);",refs);
+    } else if (op.fx==="FLOAT") {
+        settings.drift=op.amp*1000;settings.degree=op.dir;addNumbers(l,settings);
+        applyExpression(prop(l,"Position"),base+"var d=gain*"+master(5)+"/100*"+local("drift",0,15)+"/1000*"+
+            (l.containingComp.id===root.id?"Math.min(thisComp.width,thisComp.height)":"Math.min("+root.width+","+root.height+")")+", b=degreesToRadians("+local("degree")+");\n"+
+            "var h=Math.sin(a),v=.16*Math.sin(2*a);value+[d*(h*Math.cos(b)-v*Math.sin(b))/"+item.scale[0]+
+            ",d*(h*Math.sin(b)+v*Math.cos(b))/"+item.scale[1]+"];",refs);
+    } else if (op.fx==="ROTATE") {
+        center(l,g);settings.turn=op.dir;addNumbers(l,settings);
+        applyExpression(prop(l,"Rotate Z"),base+"value+(gain>0?360*t*("+local("turn")+"<0?-1:1):0);",refs,360);
+    } else throw Error("未支持的动画类型。");
+    checkExpressions(refs,root.duration);
+    if (op.at) checkWindow(refs,op,root);
+    return {id:item.row.id,name:l.name,fx:op.fx,expressions:refs.length};
+}
+function animate(source,scan,plan) {
+    var root=source.duplicate(), branches={}, dest={}, report=[], folder=null;
+    track(root);
+    root.name=uniqueVersion(source.name,job.firstVersion);
+    root.comment="EXHIBIT/1 "+source.id+" · "+scan.data.rev;
+    function branch(co,index,key) {
+        if (branches[key]) return branches[key];
+        var inst=co.layer(index), clone=inst.source.duplicate();
+        track(clone);
+        if (!folder) {folder=app.project.items.addFolder(root.name+" · 动效分组");track(folder);}
+        clone.name=inst.source.name+" · "+root.name;
+        clone.parentFolder=folder;
+        clone.comment="EXHIBIT/1 branch";
+        inst.replaceSource(clone,false);
+        branches[key]=clone;
+        return clone;
+    }
+    fitStillTree(root,scan.clock,branch);
+    root.workAreaStart=0;root.workAreaDuration=10;
+    function target(item) {
+        var path=item.path, co=root,key="";
+        for (var i=0;i<path.length-1;i++) {
+            key+="/"+path[i];
+            co=branch(co,path[i],key);
+        }
+        return co.layer(path[path.length-1]);
+    }
+    var i,j,key,op,item;
+    // Bind original indices before adding a null or any echo layer. IDs change on duplicate.
+    for (i=0;i<plan.ops.length;i++) {
+        op=plan.ops[i]; if (op.fx==="STATIC") continue;
+        var bindings=op.frame && op.frame.rail?op.ids.concat([op.frame.rail]):op.ids;
+        for (j=0;j<bindings.length;j++) {
+            key="$"+bindings[j];item=scan.index[key];
+            if (!item || item.row.flags) throw Error("目标不可动 "+bindings[j]);
+            if (dest[key]) continue;
+            dest[key]=target(item);
+            if (dest[key].name!==item.layer.name) throw Error("副本图层映射不一致");
+        }
+    }
+    var ctrl=createMaster(root,plan.master);
+    for (i=0;i<plan.ops.length;i++) {
+        op=plan.ops[i]; if (op.fx==="STATIC") continue;
+        for (j=0;j<op.ids.length;j++) {
+            key="$"+op.ids[j];
+            try {report.push(onLayer(root,dest[key],scan.index[key],op,j,op.frame && dest["$"+op.frame.rail]));}
+            catch (error) {throw Error(op.mode+" · "+op.ids[j]+" · "+error.line+" "+error.message);}
+        }
+    }
+    if (!report.length) throw Error("没有合适的动态目标。");
+    markCues(root,plan);
+    focusMaster(root);
+    return {root:root,report:{comp:root.name,items:report,master:ctrl.name,framesTotal:Math.round(root.duration/root.frameDuration)}};
+}

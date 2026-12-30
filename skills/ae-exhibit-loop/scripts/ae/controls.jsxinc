@@ -1,0 +1,186 @@
+// Percentages, seconds and degrees are exposed directly in Effect Controls.
+var globalControls=[
+    ["power","01 · 总强度 (%)",100,0,160],
+    ["pace","02 · 周期倍率 (整数)",1,1,4],
+    ["light","03 · 流光强度 (%)",100,0,200],
+    ["width","04 · 光带宽度 (%)",100,10,240],
+    ["breath","05 · 呼吸幅度 (%)",100,0,200],
+    ["float","06 · 漂浮距离 (%)",100,0,200],
+    ["wave","07 · 波纹强度 (%)",100,0,200]
+];
+var localNames={count:"循环次数",delay:"延后 (秒)",strength:"亮度 (%)",degree:"方向 (度)",width:"光带宽度 (%)",
+    travel:"通过时间 (秒)",scale:"缩放幅度 (%)",drift:"漂浮距离 (短边 ‰)",breath:"明暗起伏 (%)",ring:"扩散半径 (%)",
+    turn:"方向 (1 或 -1)",tint:"光色",reverse:"沿路径反向 (0 或 1)",halo:"柔光半径 (短边 ‰)",
+    line:"框线粗细 (短边 ‰)",distance:"前进距离 (短边 %)",origin:"框线起点 (%)",reach:"沿框行程 (%)"};
+function uniqueVersion(base,first) {
+    var i,k=first||1,names={};
+    for (i=1;i<=app.project.numItems;i++) names["$"+app.project.item(i).name]=true;
+    base=base.replace(/_AUTO_v\d+$/i,"");
+    while (names["$"+base+"_AUTO_v"+k]) k++;
+    return base+"_AUTO_v"+k;
+}
+function prop(layer,id) { return layer.property("ADBE Transform Group").property("ADBE "+id); }
+function parade(layer) { return layer.property("ADBE Effect Parade"); }
+function addControl(l,name,val,color) {
+    var ctl=parade(l).addProperty(color?"ADBE Color Control":"ADBE Slider Control");
+    ctl.name=name;
+    ctl.property(1).setValue(val);
+}
+function masterLayer(root) {
+    var known={};
+    for (var j=1;j<=app.project.numItems;j++) known["$"+app.project.item(j).id]=1;
+    var ctrl=root.layers.addNull(root.duration);
+    if (ctrl.source && !known["$"+ctrl.source.id]) {
+        var bin=ctrl.source.parentFolder;
+        if (bin && bin!==app.project.rootFolder && !known["$"+bin.id]) track(bin);
+        track(ctrl.source);
+    }
+    ctrl.name="MASTER_CTRL";ctrl.label=9;ctrl.guideLayer=true;
+    ctrl.moveToBeginning();
+    return ctrl;
+}
+function createMaster(root,settings) {
+    var ctrl=masterLayer(root);
+    ctrl.comment="展厅胶片 · 总强度设为 0 可看静稿。周期倍率取整数，单层在效果控件内微调。";
+    for (var i=0;i<globalControls.length;i++) {
+        var d=globalControls[i];
+        addControl(ctrl,d[1],settings.hasOwnProperty(d[0])?settings[d[0]]:d[2]);
+    }
+    return ctrl;
+}
+function markCues(root,plan) {
+    if (!plan.story || !root.markerProperty) return;
+    var track=root.markerProperty, times=[], labels=[], i;
+    for (i=0;i<plan.ops.length;i++) {
+        var op=plan.ops[i];
+        if (!op.step || !op.cue || !op.at) continue;
+        var t=op.at[0], name=(op.cueNo||op.step)+" · "+op.cue;
+        if (times.length && times[times.length-1]===t) labels[labels.length-1]+=" / "+name;
+        else { times.push(t);labels.push(name); }
+    }
+    for (i=0;i<times.length;i++) {
+        if (track.numKeys && Math.abs(track.keyTime(track.nearestKeyIndex(times[i]))-times[i])<root.frameDuration*.5) continue;
+        track.setValueAtTime(times[i],new MarkerValue(labels[i]));
+    }
+}
+function focusMaster(root) {
+    for (var i=1;i<=root.numLayers;i++) if (root.layer(i).selected) root.layer(i).selected=false;
+    root.layer(1).selected=true;
+    root.time=0;
+}
+function showResult(root) {
+    var selected=app.project.selection;
+    for (var i=0;i<selected.length;i++) selected[i].selected=false;
+    root.selected=true;
+    var viewer=root.openInViewer();
+    if (viewer) viewer.setActive();
+    focusMaster(root);
+}
+function addNumbers(l,params) {
+    for (var name in params) if (params.hasOwnProperty(name)) addControl(l,localNames[name],params[name],name==="tint");
+}
+function local(key,lo,hi) {
+    var ref="effect("+quote(localNames[key])+")(1)";
+    return lo===undefined?ref:"clamp("+ref+","+lo+","+hi+")";
+}
+function master(i) {
+    var d=globalControls[i], ref="M.effect("+quote(d[1])+")(1)";
+    return "clamp("+ref+","+d[3]+","+d[4]+")";
+}
+function timing(root,l,timed) {
+    var m=l.containingComp.id===root.id?"thisComp":("comp("+quote(root.name)+")");
+    return "// EXHIBIT / 1\nvar M="+m+".layer(\"MASTER_CTRL\");\n"+
+        "var gain="+master(0)+"/100;\n"+
+        "var cycles=Math.round("+local("count",1,6)+")*Math.round("+master(1)+");\n"+
+        "var t="+(timed?"(time*cycles-"+local("delay",-10,10)+")/thisComp.duration":
+                    "(time-"+local("delay",-10,10)+")/thisComp.duration*cycles")+";\n"+
+        "var u=t-Math.floor(t), a=t*2*Math.PI;\n";
+}
+function applyExpression(p,code,refs,period) {
+    if (!p || !p.canSetExpression || p.numKeys || p.expression) throw Error("对应属性不可用或已有动画。");
+    p.expression=code.indexOf("// EXHIBIT")===0?code:"// EXHIBIT / 1\n"+code;
+    if (!p.expressionEnabled || p.expressionError) throw Error(p.name+" "+p.expressionError);
+    refs.push([p,period||0]);
+}
+function distance(a,b,period) {
+    if (a instanceof Array) {
+        var max=0;
+        for (var i=0;i<a.length;i++) max=Math.max(max,distance(a[i],b[i],0));
+        return max;
+    }
+    var diff=Math.abs(a-b);
+    return period ? Math.abs(diff-Math.round(diff/period)*period) : diff;
+}
+function checkExpressions(refs,d) {
+    for (var i=0;i<refs.length;i++) {
+        var p=refs[i][0],start=p.valueAtTime(0,false),end=p.valueAtTime(d,false), midpoint=p.valueAtTime(d*.379,false);
+        var delta=distance(start,end,refs[i][1]);
+        if (!isFinite(delta) || delta>.001 || !isFinite(distance(midpoint,midpoint,0)) || p.expressionError)
+            throw Error("循环属性检查失败 "+p.name+" "+p.expressionError+" "+delta);
+    }
+}
+function center(l,g) {
+    var a=prop(l,"Anchor Point"),p=prop(l,"Position"),pt=[g.left+g.width/2,g.top+g.height/2];
+    p.setValue([g.x+pt[0]*g.sx,g.y+pt[1]*g.sy]);
+    a.setValue(pt);
+}
+function arcEnvelope() {
+    return "var span="+local("travel",.28,10)+"/thisComp.duration;\n"+
+        "var z=Math.min(1,u/span), envelope=Math.pow(Math.sin(Math.PI*Math.min(1,Math.min(z,1-z)*6)*0.5),2);\n";
+}
+function sampleTimes(root,plan) {
+    var fps=root.frameRate,last=Math.round(root.duration*fps)-1, samples=[0,1,last-1,last], seen={"0":1,"1":1};
+    seen[""+last]=seen[""+(last-1)]=1;
+    var cap=plan && plan.story?32:15;
+    function add(t) {
+        var n=Math.round(((t%10+10)%10)*fps);
+        if (!seen[""+n] && n<last && n>0 && samples.length<cap) { seen[""+n]=1;samples.push(n); }
+    }
+    function eventTime(op,f) {
+        var period=root.duration/(op.cycles*plan.master.pace);
+        var span=op.fx==="SWEEP" || op.mode==="pulse" || op.fx==="WAVE" || op.mode==="advance"?op.span:1;
+        add(op.phase*root.duration+period*span*f);
+    }
+    if (plan) {
+        for (var pass=0;pass<2;pass++) for (var i=0;i<plan.ops.length;i++) {
+            var op=plan.ops[i], f=op.fx==="SWEEP" ? .28 : op.fx==="WAVE" ? .22 : op.mode==="pulse" ? .32 : .36;
+            if (pass && op.fx!=="SWEEP" && !op.step && op.mode!=="advance") continue;
+            if (op.mode==="ripple" && op.echoes>1) f=.19;
+            if (op.mode==="star") f=.25;
+            eventTime(op,pass?(op.fx==="SWEEP" ? .72 : .62):f);
+        }
+        // Sample the centre of individual arrows, including a tiny middle one in a long route.
+        for (i=0;i<plan.ops.length;i++) {
+            op=plan.ops[i];
+            if (op.frame && op.mode==="frame") {
+                eventTime(op,.125); eventTime(op,.375); eventTime(op,.625); eventTime(op,.875);
+            }
+            if (op.mode==="ripple" && op.echoes>1) {
+                eventTime(op,.37); eventTime(op,.54);
+            }
+            if (op.mode!=="signal" || op.segments.length<2) continue;
+            var w=Math.min(.65,Math.max(.01,op.width*(plan.master.width || 100)/100));
+            for (var j=0;j<op.segments.length;j++) {
+                var seg=op.segments[j];
+                eventTime(op,(seg[0]+seg[1]*.5+w)/(1+2*w));
+            }
+        }
+    }
+    cap=plan?Math.min(cap,Math.max(9,samples.length)):10;
+    for (var j=1;j<8;j++) add(10*j/7);
+    samples.sort(function(a,b){return a-b;});
+    for (var k=0;k<samples.length;k++) samples[k]=samples[k]/fps;
+    return samples;
+}
+function checkWindow(refs,op,root) {
+    var i=op.frame || op.mode==="advance"?0:(op.mode==="signal" || op.mode==="pulse" || op.fx==="WAVE"?1:2);
+    var p=refs[i][0], a=op.at[0], b=op.at[1];
+    if (op.mode==="advance") {
+        var home=p.valueAtTime(a,true), end=p.valueAtTime(b,false), mid=p.valueAtTime((a+b)/2,false);
+        if (distance(home,end,0)>.001 || distance(mid,home,0)<.001 || refs[1][0].valueAtTime(a+(b-a)*.84,false)>.001)
+            throw Error("箭头未在透明状态复位");
+        return;
+    }
+    if (Math.abs(p.valueAtTime(a,false))>.001 || Math.abs(p.valueAtTime(b,false))>.001 ||
+        !(p.valueAtTime((a+b)/2,false)>0)) throw Error("指定节拍未正确亮起或退场 "+a+"–"+b);
+}

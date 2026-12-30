@@ -1,0 +1,55 @@
+// Normalize still design comps on duplicates only. Never stretch existing footage or animation.
+function clockFor(root) {
+    var fps=root.frameRate;
+    if (Math.abs(10*fps-Math.round(10*fps))>.00001) fps=Math.round(fps);
+    var visited={},need={},safe=true;
+    function inspect(co,depth) {
+        if (depth>16) throw Error("合成嵌套过深");
+        var key="$"+co.id;
+        if (visited[key]) return need[key];
+        visited[key]=1;
+        var fit=Math.abs(co.duration-10)>.00001 || Math.abs(co.displayStartTime)>.00001 ||
+                Math.abs(fps-co.frameRate)>.00001;
+        for (var i=1;i<=co.numLayers;i++) {
+            var l=co.layer(i),src=l.source;
+            if (!l.enabled) continue;
+            if (compLike(src) && inspect(src,depth+1)) fit=true;
+            if (!safe) continue;
+            try {
+                if (l.timeRemapEnabled || l.stretch!==100 || Math.abs(l.startTime)>.0001 ||
+                    l.inPoint>.0001 || l.outPoint<co.duration-.001 || l.hasAudio ||
+                    (src && !compLike(src) && (!src.mainSource || !src.mainSource.isStill)) ||
+                    variable(l,0)) safe=false;
+            } catch (err) {safe=false;}
+        }
+        need[key]=fit;
+        return fit;
+    }
+    var fit=inspect(root,0);
+    var required=Math.abs(root.duration-10)>.00001 || Math.abs(root.frameRate-fps)>.00001 ||
+                 Math.abs(root.displayStartTime)>.00001;
+    if (required && !safe) throw Error("原合成时间不符合 10 秒整帧，且存在已有动画、素材时间或剪辑，不能按静稿改时长。");
+    return {fps:fps,fit:fit && safe,need:need};
+}
+function fitStillTree(root,clock,branch) {
+    if (!clock.fit) return;
+    function fit(c,path) {
+        c.displayStartTime=0;
+        c.frameRate=clock.fps;
+        c.duration=10;
+        c.workAreaStart=0;
+        c.workAreaDuration=10;
+        for (var i=1;i<=c.numLayers;i++) {
+            var l=c.layer(i), src=l.source;
+            if (!l.enabled) continue;
+            var locked=l.locked;
+            try {
+                if (locked) l.locked=false;
+                var key=path+"/"+i;
+                if (compLike(src) && clock.need["$"+src.id]) fit(branch(c,i,key),key);
+                l.outPoint=10;
+            } finally {if (locked) l.locked=true;}
+        }
+    }
+    fit(root,"");
+}

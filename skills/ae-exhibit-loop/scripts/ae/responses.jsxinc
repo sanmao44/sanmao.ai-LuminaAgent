@@ -1,0 +1,48 @@
+// Transparent artwork for the playback system. It is never inserted in the idle comp.
+function responseClips(root,scan,events) {
+    if (!events || !events.length) return [];
+    var bin=app.project.items.addFolder(root.name+" · 点击反馈"), result=[];
+    track(bin);
+    for (var i=0;i<events.length;i++) {
+        var ev=events[i], item=scan.index["$"+ev.ids[0]];
+        if (!item || item.row.flags || item.row.k!=="bitmap" || !item.row.flat) throw Error("点击素材无法独立提取 "+ev.cue);
+        var bg=ev.mode==="open" || ev.mode==="switch", b=item.row.b;
+        var co=app.project.items.addComp(root.name+" · "+ev.cue,root.width,root.height,root.pixelAspect,ev.seconds,root.frameRate);
+        track(co);co.parentFolder=bin;co.comment="EXHIBIT RESPONSE · "+ev.mode+" · 单次播放";
+        var art=co.layers.add(item.layer.source);
+        art.name=item.row.n;art.outPoint=co.duration;
+        prop(art,"Anchor Point").setValue([item.g.left+item.g.width/2,item.g.top+item.g.height/2]);
+        prop(art,"Position").setValue([(b[0]+b[2]/2)*co.width,(b[1]+b[3]/2)*co.height]);
+        prop(art,"Scale").setValue([100*item.g.sx*item.scale[0],100*item.g.sy*item.scale[1]]);
+        prop(art,"Opacity").setValue(item.g.opacity);
+        var ctl=masterLayer(co), refs=[];
+        ctl.comment="仅在交互时播放一次。由触控系统负责绑定。";
+        addControl(ctl,"反馈幅度 (%)",100);
+        if (!bg) {
+            addControl(ctl,"选中光色",ev.color,true);
+            var fill=parade(art).addProperty("ADBE Fill");
+            applyExpression(fill.property("ADBE Fill-0002"),'// EXHIBIT RESPONSE\nthisComp.layer("MASTER_CTRL").effect("选中光色")(1);',refs);
+        }
+        var code='// EXHIBIT RESPONSE\nvar m=thisComp.layer("MASTER_CTRL"),g=clamp(m.effect("反馈幅度 (%)")(1)/100,0,1.5);\n'+
+            'var t=clamp(time/(thisComp.duration-thisComp.frameDuration),0,1),ease01=t*t*(3-2*t),p='+ev.amp+'*g;\n';
+        if (ev.mode==="tap") {
+            applyExpression(prop(art,"Opacity"),code+"clamp(value*p*Math.pow(Math.sin(Math.PI*t),2),0,100);",refs);
+        } else if (ev.mode==="select") {
+            applyExpression(prop(art,"Opacity"),code+"clamp(value*p*ease01,0,100);",refs);
+        } else {
+            applyExpression(prop(art,"Opacity"),code+"value*ease01;",refs);
+            if (ev.mode==="open") applyExpression(prop(art,"Scale"),code+"var m0=1-p*(1-ease01);[value[0]*m0,value[1]*m0];",refs);
+            else applyExpression(prop(art,"Position"),code+
+                "var b=degreesToRadians("+ev.dir+"),u=Math.min(thisComp.width,thisComp.height)*p*(1-ease01);"+
+                "[value[0]-u*Math.cos(b),value[1]-u*Math.sin(b)];",refs);
+        }
+        var end=co.duration-co.frameDuration, times=[0,Math.round(end*co.frameRate/2)/co.frameRate,end];
+        for (var j=0;j<refs.length;j++) for (var k=0;k<times.length;k++) {
+            var prop0=refs[j][0],value0=prop0.valueAtTime(times[k],false);
+            if (!isFinite(distance(value0,value0,0)) || prop0.expressionError) throw Error("点击反馈表达式异常 "+ev.cue);
+        }
+        var frames=preview(co,times,job.images+"-response"+i,768);
+        result.push({name:co.name,mode:ev.mode,frames:frames,seconds:co.duration});
+    }
+    return result;
+}

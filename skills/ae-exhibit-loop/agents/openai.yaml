@@ -1,0 +1,4 @@
+interface:
+  display_name: "展厅胶片动效"
+  short_description: "按指定逻辑编排箭头、流光与节点响应，检查 10 秒循环并交付可编辑 AE 工程"
+  default_prompt: "用 $ae-exhibit-loop 直接处理当前 AE 合成。先完成我指定的逻辑，再按画面补足克制的微动效。自动检查方向、时序、文字和接缝，交付可编辑的 10 秒循环 AEP。"

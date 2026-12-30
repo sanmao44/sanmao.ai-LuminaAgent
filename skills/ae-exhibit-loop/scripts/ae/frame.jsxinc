@@ -1,0 +1,93 @@
+// Analytic design geometry only. No bitmap tracing or alteration of the panel itself.
+function panelOutline(w,h,r) {
+    var x=w/2,y=h/2,s=new Shape(),v=[],a=[],b=[],k=.55228474983*r;
+    function add(px,py,ax,ay,bx,by) {
+        v.push([px,py]);a.push([ax||0,ay||0]);b.push([bx||0,by||0]);
+    }
+    add(0,-y);
+    if (r>0) {
+        add(x-r,-y,0,0,k,0);add(x,-y+r,0,-k);
+        add(x,y-r,0,0,0,k);add(x-r,y,k,0);
+        add(-x+r,y,0,0,-k);add(-x,y-r,0,k);
+        add(-x,-y+r,0,0,0,-k);add(-x+r,-y,-k,0);
+    } else {
+        add(x,-y);add(x,y);add(-x,y);add(-x,-y);
+    }
+    s.vertices=v;s.inTangents=a;s.outTangents=b;s.closed=true;
+    return s;
+}
+function overlayShape(l,item) {
+    var g=item.g, shape=l.containingComp.layers.addShape();
+    shape.moveBefore(l);
+    prop(shape,"Anchor Point").setValue([0,0]);
+    prop(shape,"Position").setValue([g.x+(g.left+g.width/2)*g.sx,g.y+(g.top+g.height/2)*g.sy]);
+    prop(shape,"Scale").setValue([100/item.scale[0],100/item.scale[1]]);
+    return shape;
+}
+function panelMotion(root,l,item,op,base,settings,refs) {
+    var g=item.g, frame=op.frame, w=g.width*g.sx*item.scale[0], h=g.height*g.sy*item.scale[1];
+    var edge=Math.min(w,h), thickness=edge*frame.stroke, margin=edge*frame.inset+thickness/2;
+    var radius=Math.min(edge*.499-margin,Math.max(0,frame.radius*edge-margin));
+    var outline=panelOutline(w-2*margin,h-2*margin,radius);
+    var breathing=op.mode==="rim", grow=op.mode==="grow";
+    settings.strength=op.amp*100; settings.tint=op.color; settings.line=frame.stroke*1000;
+    if (!breathing) {
+        settings.travel=op.span*10;settings.reverse=op.dir<0?1:0;
+        if (!grow) {
+            settings.width=op.width*100;
+            settings.origin=frame.start*100;settings.reach=frame.reach*100;
+        }
+    }
+    if (op.halo) settings.halo=op.halo*1000;
+    addNumbers(l,settings);
+    var v=l.property("ADBE Root Vectors Group"), parts=breathing || grow?1:2;
+    var n=parts*(frame.dual?2:1), j, group, body, stroke, trim;
+    for (j=0;j<n;j++) {
+        group=v.addProperty("ADBE Vector Group");
+        group.name=(j>=parts?"反向":"正向")+" · "+(parts===1?"框线":["尾光","前缘"][j%parts]);
+        body=group.property("ADBE Vectors Group");
+        body.addProperty("ADBE Vector Shape - Group").property("ADBE Vector Shape").setValue(outline);
+        stroke=body.addProperty("ADBE Vector Graphic - Stroke");
+        stroke.property("ADBE Vector Stroke Line Cap").setValue(2);
+        stroke.property("ADBE Vector Stroke Opacity").setValue(parts===1?100:[52,94][j%parts]);
+        if (!breathing) body.addProperty("ADBE Vector Filter - Trim");
+    }
+    var arc=breathing?base:base+arcEnvelope();
+    var amp=breathing?"(.5-.5*Math.cos(a))":"envelope";
+    if (!breathing && !grow && !op.at)
+        amp="(span>.99999 && "+local("reach",2,100)+">99.999?1:envelope)";
+    var gain="gain*"+master(breathing?4:2)+"/100*"+local("strength",0,100);
+    applyExpression(prop(l,"Opacity"),arc+"clamp("+gain+"*"+amp+",0,100);",refs);
+    for (j=0;j<n;j++) {
+        body=v.property(j+1).property("ADBE Vectors Group");
+        stroke=body.property("ADBE Vector Graphic - Stroke");
+        applyExpression(stroke.property("ADBE Vector Stroke Color"),local("tint")+";",refs);
+        applyExpression(stroke.property("ADBE Vector Stroke Width"),base+edge+"*"+local("line",.5,25)+"/1000"+
+            (breathing?"*(1+.24*(.5-.5*Math.cos(a)));":";"),refs);
+        if (breathing) continue;
+        trim=body.property("ADBE Vector Filter - Trim");
+        var direction="var sign=("+local("reverse",0,1)+">.5?-1:1)*"+(j>=parts?"-1":"1")+";\n";
+        if (grow) {
+            var d=arc+direction+"var t0=clamp(z/.86,0,1), pct=100*t0*t0*(3-2*t0);\n";
+            applyExpression(trim.property("ADBE Vector Trim Start"),d+"sign>0?0:100-pct;",refs);
+            applyExpression(trim.property("ADBE Vector Trim End"),d+"sign>0?pct:100;",refs);
+        } else {
+            // Continuous taper follows the leading end through corners, including after a direction edit.
+            var len=[1,.46][j%parts], taper=stroke.property("ADBE Vector Stroke Taper");
+            var ease=j%parts===0?8:-18;
+            taper.property("ADBE Vector Taper Start Ease").setValue(ease);
+            taper.property("ADBE Vector Taper End Ease").setValue(ease);
+            applyExpression(taper.property("ADBE Vector Taper Start Length"),direction+"sign>0?98:0;",refs);
+            applyExpression(taper.property("ADBE Vector Taper End Length"),direction+"sign>0?0:98;",refs);
+            var f=arc+direction+"var tail=clamp("+local("width",1,60)+"/100*"+master(3)+"/100,.005,.35)*"+len+";\n";
+            applyExpression(trim.property("ADBE Vector Trim End"),f+"100*tail;",refs);
+            applyExpression(trim.property("ADBE Vector Trim Offset"),f+
+                "("+local("origin",0,100)+"/100+z*sign*"+local("reach",2,100)+"/100-(sign>0?tail:0))*360;",refs,360);
+        }
+    }
+    if (op.halo) {
+        var glow=parade(l).addProperty("ADBE Glo2");
+        glow.name="柔光 · 框线";glow.property(2).setValue(18);glow.property(4).setValue(.78);
+        applyExpression(glow.property(3),base+Math.min(root.width,root.height)+"*"+local("halo",0,20)+"/1000;",refs);
+    }
+}
