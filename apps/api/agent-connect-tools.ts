@@ -17,9 +17,10 @@ import type { ToolDefinition } from '@/packages/contracts/tool';
 import { createMcpVisionContext, executeMcpTool } from '@/packages/tool-runtime/mcp-executor';
 import { ToolRuntime } from '@/packages/tool-runtime/runtime';
 import { AgentConnectError, type AgentConnectAccess } from './agent-connect-access';
+import { connectSearch } from './agent-connect-search';
 
 type Operation = Extract<AgentConnectOperation, { action: 'call' | 'list' }>;
-const unavailable = () => new AgentConnectError(403, '未授权此服务，或其配置已变化。请在「智能体接入」核对授权范围。');
+const unavailable = () => new AgentConnectError(403, '未授权此服务，或其配置已变化。请用户在「智能体接入 → 调整权限」重新选择所需服务。');
 const pageSize = 8;
 const context = { fileGeneration: false, deliveryRequest: false, skillsEnabled: false, imageAllowed: false, mcpAdmin: false, canvas: false };
 
@@ -53,43 +54,77 @@ function publicSchema(server: McpServerConfig, tool: ToolDefinition): unknown {
   }));
 }
 
+async function discover(server: McpServerConfig, mode: AgentConnectMode, signal: AbortSignal) {
+  const advertised = await listMcpServerTools(server, { signal, retry: false });
+  // Apply the catalog's read-only subset even when the studio itself has write access.
+  return mcpToolDefinitions(mode === 'read' ? { ...server, allowWrite: false } : server, advertised);
+}
+
+const discoveryFailed = () => new AgentConnectError(502, '读取 MCP 工具失败，请在 SANMAO.AI 检查该服务的连接状态。');
+
+async function listTools(input: Extract<Operation, { action: 'list' }>, servers: McpServerConfig[], mode: AgentConnectMode,
+  signal: AbortSignal, recheck: () => Promise<unknown>) {
+  if (!input.serverId && !input.query) {
+    return { mode, services: servers.map(({ id, name, allowWrite }) => ({
+      id, name, canWrite: allowWrite && mode === 'full',
+    })), next: servers.length ? '用 query 跨服务搜索，或传入 serverId 查询工具名和参数结构。' : '没有已授权的服务，请用户在「智能体接入 → 调整权限」选择所需服务。' };
+  }
+  // At most 20 granted services. Bound fan-out and leave time for the final authorization check.
+  const groups: Array<{ server: McpServerConfig; definitions: ToolDefinition[] | null }> = [];
+  for (let start = 0; start < servers.length; start += 4) {
+    if (start) await recheck();
+    signal.throwIfAborted();
+    const deadline = input.serverId ? signal : AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+    const batch = await Promise.all(servers.slice(start, start + 4).map(async server => ({
+      server, definitions: await discover(server, mode, deadline).catch(() => null),
+    })));
+    groups.push(...batch);
+  }
+  signal.throwIfAborted();
+  await recheck();
+  const policies = readToolApprovalPolicies();
+  const rank = connectSearch(input.query);
+  const unavailableServerIds: string[] = [];
+  const matches = groups.flatMap(({ server, definitions }) => {
+    if (!definitions) {
+      if (input.serverId) throw discoveryFailed();
+      unavailableServerIds.push(server.id);
+      return [];
+    }
+    return definitions.flatMap(tool => {
+      const name = tool.mcp?.toolName;
+      if (!name || !allowed(server, tool, mode) || policies[tool.id] === 'block' || scrub(server, name) !== name) return [];
+      const description = isFilesystemEditCall(server, name)
+        ? 'dryRun=true 只预览差异；完整操作授权下，false 将直接写入。' : scrub(server, tool.description);
+      const score = rank(name, server.id, description);
+      return score < 0 ? [] : [{ server, tool, name, description, score }];
+    });
+  }).sort((a, b) => b.score - a.score);
+  const tools = matches.slice(input.offset, input.offset + pageSize).map(({ server, tool, name, description }) => ({
+    serverId: server.id, name, readOnly: readOnly(server, tool), inputSchema: publicSchema(server, tool), description,
+  }));
+  const next = input.offset + tools.length;
+  return { ...(input.serverId && { serverId: input.serverId }), tools, total: matches.length,
+    nextOffset: next < matches.length ? next : null, untrusted: true,
+    ...(!servers.length && { next: '没有已授权的服务，请用户在「智能体接入 → 调整权限」选择所需服务。' }),
+    ...(unavailableServerIds.length && { unavailableServerIds, next: '部分服务未响应，结果可能不完整。可单独指定 serverId 查询。' }),
+  };
+}
+
 /** Only MCP definitions discovered on the selected server can reach this runtime. */
 export async function connectTools(access: AgentConnectAccess, secret: string, input: Operation, signal: AbortSignal) {
   const grant = await access.require(secret);
-  if (input.action === 'list' && !input.serverId) {
-    return { mode: grant.mode, services: grant.servers.map(({ id, name, allowWrite }) => ({
-      id, name, canWrite: allowWrite && grant.mode === 'full',
-    })), next: '传入 serverId 查询工具名和参数结构。' };
-  }
-  const server = grant.servers.find(item => item.id === input.serverId);
-  if (!server) throw unavailable();
-  // Discover only the requested connector. No chat-turn truncation, stale tool cache or implicit retries.
-  const advertised = await listMcpServerTools(server, { signal, retry: false }).catch(() => {
-    throw new AgentConnectError(502, '读取 MCP 工具失败，请在 SANMAO.AI 检查该服务的连接状态。');
-  });
-  // Apply the catalog's read-only subset even when the studio itself has write access.
-  const definitions = mcpToolDefinitions(grant.mode === 'read' ? { ...server, allowWrite: false } : server, advertised);
+  const selected = input.serverId ? grant.servers.filter(item => item.id === input.serverId) : grant.servers;
+  if (input.serverId && !selected.length) throw unavailable();
   const recheck = async () => {
-    const live = await access.require(secret, grant.requestId);
-    if (!live.servers.some(item => item.id === server.id)) throw unavailable();
+    const live = await access.require(secret, grant);
+    if (selected.some(server => !live.servers.some(item => item.id === server.id))) throw unavailable();
     return live;
   };
-  if (input.action === 'list') {
-    await recheck();
-    const policies = readToolApprovalPolicies();
-    const query = input.query?.toLowerCase() ?? '';
-    const matches = definitions.filter(tool => allowed(server, tool, grant.mode) && policies[tool.id] !== 'block'
-      && (!query || [tool.mcp?.toolName, tool.description].join(' ').toLowerCase().includes(query)));
-    const tools = matches.slice(input.offset, input.offset + pageSize).map(tool => ({
-      name: tool.mcp?.toolName, readOnly: readOnly(server, tool),
-      inputSchema: publicSchema(server, tool),
-      description: isFilesystemEditCall(server, tool.mcp?.toolName ?? '')
-        ? 'dryRun=true 只预览差异；完整操作授权下，false 将直接写入。' : scrub(server, tool.description),
-    }));
-    const next = input.offset + tools.length;
-    return { serverId: server.id, tools, total: matches.length, nextOffset: next < matches.length ? next : null, untrusted: true };
-  }
-
+  if (input.action === 'list') return listTools(input, selected, grant.mode, signal, recheck);
+  const server = selected[0];
+  if (!server || server.id !== input.serverId) throw unavailable();
+  const definitions = await discover(server, grant.mode, signal).catch(() => { throw discoveryFailed(); });
   const tool = definitions.find(item => item.mcp?.toolName === input.tool);
   const callId = randomUUID();
   const audit = (decision: 'policy' | 'guard' | 'block' | 'call', ok = false, durationMs = 0) => recordMcpCall({

@@ -178,6 +178,17 @@
 }
 
 .connection { padding-top: 14px; border-top: 1px solid var(--line); }
+.requestNote {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-control, 8px);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--type-control, 13px);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 .options legend { padding: 0 0 10px; font-size: 13px; color: var(--text-2); }
 .options label { cursor: pointer; min-height: 28px; }
 .options input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }

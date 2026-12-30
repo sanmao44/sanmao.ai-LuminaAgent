@@ -234,6 +234,25 @@ test('explicit Agnes and Jimeng video transports do not inherit Cangyuan validat
   }
 });
 
+test('a scoped video request atomically reuses identical inputs and rejects collisions across connections and parameters', async () => {
+  const harness = createHarness([]);
+  const options = { modelId: 'model-1', requestScope: 'client-a', idempotencyKey: 'one-external-request',
+    input: { prompt: 'demo', seconds: 5, referenceImages: ['https://example.test/1.png'] } };
+  const otherWorker = harness.loadService();
+  const [first, second] = await Promise.all([
+    harness.service.createVideoGeneration(options), otherWorker.createVideoGeneration(options),
+  ]);
+  assert.equal(first.id, second.id);
+  assert.ok(harness.task().requestFingerprint);
+  assert.equal(harness.task().requestScope, undefined);
+  for (const changed of [{ requestScope: 'client-b' }, { requestScope: undefined }, { modelId: 'different' },
+    { input: { ...options.input, seconds: 8 } }, { input: { ...options.input, referenceImages: ['https://example.test/2.png'] } }]) {
+    await assert.rejects(() => otherWorker.createVideoGeneration({ ...options, ...changed }), /其他参数或连接/);
+  }
+  assert.equal(harness.submitCount(), 1);
+  assert.equal(harness.pollCount(), 0);
+});
+
 test('a background refresh cannot submit again while initial provider submission is awaiting its response', async () => {
   const harness = createHarness([]);
   const started = Promise.withResolvers();

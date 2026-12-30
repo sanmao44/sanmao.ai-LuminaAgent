@@ -15,6 +15,7 @@ export type VideoGenerationOptions = {
   exactModel?: boolean;
   input: VideoGenerationInput;
   idempotencyKey?: string;
+  requestScope?: string;
   source?: GenerationSource;
   projectId?: string;
   canvasId?: string;

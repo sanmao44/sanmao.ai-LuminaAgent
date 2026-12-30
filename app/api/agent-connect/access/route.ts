@@ -3,7 +3,10 @@ import { agentConnectAccess, runAgentConnect } from '@/apps/api/agent-connect-ap
 import { readConnectModels, saveConnectModels } from '@/apps/api/agent-connect-models';
 import { AgentConnectError } from '@/apps/api/agent-connect-access';
 import { isAuthorizedHostRequest, isLoopbackRequest } from '@/lib/auth';
-import { AGENT_CONNECT_MINUTES, type AgentConnectDecision, type AgentConnectOperation } from '@/packages/contracts/agent-connect';
+import {
+  AGENT_CONNECT_MINUTES, AGENT_CONNECT_MODEL_KINDS, AGENT_CONNECT_NEEDS, AGENT_CONNECT_SERVICE_LIMIT,
+  type AgentConnectDecision, type AgentConnectOperation,
+} from '@/packages/contracts/agent-connect';
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
@@ -12,8 +15,13 @@ const serverId = z.string().trim().min(1).max(128);
 const offset = z.number().int().min(0).max(1_000_000).default(0);
 const command: z.ZodType<AgentConnectOperation> = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('status') }),
-  z.strictObject({ action: z.literal('request'), client: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._/@()+-]+$/u) }),
-  z.strictObject({ action: z.literal('models') }),
+  z.strictObject({ action: z.literal('request'),
+    needs: z.array(z.enum(AGENT_CONNECT_NEEDS)).min(1).max(AGENT_CONNECT_NEEDS.length).optional(),
+    client: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._/@()+-]+$/u) }),
+  z.strictObject({ action: z.literal('models'), kind: z.enum(AGENT_CONNECT_MODEL_KINDS).optional(),
+    capability: z.string().trim().min(1).max(64).optional(), query: z.string().trim().max(256).optional(),
+    limit: z.number().int().min(1).max(50).optional(), offset }),
+  z.strictObject({ action: z.literal('videoSnapshot'), requestId: z.uuidv4() }),
   z.strictObject({ action: z.literal('chat'), prompt: z.string().trim().min(1).max(20000), modelId: z.string().trim().min(1).max(256).optional() }),
   z.strictObject({ action: z.literal('history'), limit: z.number().int().min(1).max(50).default(10), offset }),
   z.strictObject({ action: z.literal('list'), serverId: serverId.optional(), query: z.string().trim().max(120).optional(), offset }),
@@ -21,10 +29,14 @@ const command: z.ZodType<AgentConnectOperation> = z.discriminatedUnion('action',
 ]);
 const modelId = z.string().trim().min(1).max(256);
 const models = z.strictObject({ chat: modelId, image: modelId, video: modelId, audio: modelId });
+const permissions = {
+  requestId: z.uuid(), mode: z.enum(['read', 'full']), mediaModels: z.boolean(), history: z.boolean(), chat: z.boolean(),
+  services: z.array(z.strictObject({ id: serverId, revision: z.string().regex(/^[a-f0-9]{64}$/u) })).max(AGENT_CONNECT_SERVICE_LIMIT),
+};
 const decision: z.ZodType<AgentConnectDecision> = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('revoke'), requestId: z.uuid() }),
-  z.strictObject({ action: z.literal('approve'), requestId: z.uuid(), mode: z.enum(['read', 'full']), mediaModels: z.boolean(), history: z.boolean(), chat: z.boolean(),
-    minutes: z.literal(AGENT_CONNECT_MINUTES), services: z.array(z.strictObject({ id: serverId, revision: z.string().regex(/^[a-f0-9]{64}$/u) })).max(20) }),
+  z.strictObject({ action: z.literal('approve'), ...permissions, minutes: z.literal(AGENT_CONNECT_MINUTES) }),
+  z.strictObject({ action: z.literal('update'), ...permissions, revision: z.number().int().nonnegative() }),
 ]);
 
 async function readBody(request: Request) {

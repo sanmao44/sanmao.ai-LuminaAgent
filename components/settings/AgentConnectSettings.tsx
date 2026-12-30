@@ -19,7 +19,7 @@ const installInstruction = [
   'MCP 名称为 sanmao，使用客户端支持的本机 stdio；把 SANMAO_AGENT_PORT 设为返回的 port，调用超时设为 900 秒。模型以用户在「智能体接入」中保存的设置为准，未指定时使用自动选择。',
   '读取返回的 skillPath，并按当前客户端约定安装到用户级 Skill 目录。',
   '只新增或更新 sanmao 配置，保留其他设置。无需下载额外软件；完成后按需重载客户端，并调用 sanmao_platform_status 验证连接。',
-  '如需额外权限，调用 sanmao_request_access，展示配对码并等我本人在 SANMAO.AI 设置中确认。不要替我批准。',
+  '如需额外权限，调用 sanmao_request_access，用 needs 说明所需能力。告诉我配对码、用途和具体服务，等我本人在 SANMAO.AI 设置中确认。不要替我批准。',
   '如果找不到本机健康检查，报告需要先在这台电脑启动 SANMAO.AI；如果客户端不能访问本机终端/文件或不支持 stdio，说明具体限制并停止。不要让我手动编辑文件或执行命令，也不要声称未验证的安装已成功。',
 ].join('\n');
 

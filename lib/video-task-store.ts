@@ -24,6 +24,8 @@ export type VideoTask = {
   source?: GenerationSource;
   status: VideoTaskStatus;
   idempotencyKey: string;
+  /** Optional binding for caller-supplied request IDs; never sent to the provider. */
+  requestFingerprint?: string;
   input: VideoGenerationInput;
   videoUrls: string[];
   remoteVideoUrls: string[];

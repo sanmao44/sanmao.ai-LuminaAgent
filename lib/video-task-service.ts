@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
+import { VideoRequestConflictError } from '@/packages/contracts/video-generation';
 import { finishGenerationLog, startGenerationLog } from './generation-log';
 import { getPublicState, getProviderWithKey, getRuntimeVideoModel, markProviderCredentialFailure } from './store';
 import { persistGeneratedVideos } from './video-storage';
 import { reviewStoredVideoArtifact } from './creative-review/video';
 import { reviewCreativeVisualsLocally } from './creative-review/local-vision';
 import { resolveFfmpeg } from './video-trim-service';
-import { canRecoverVideoTaskResult, claimFailedVideoTaskRetry, claimVideoTaskSubmission, createVideoTask, findVideoTask, releaseFailedVideoTaskRetry, resumeVideoTaskResultRecovery, updateActiveVideoTask, updateVideoTask, VIDEO_TASK_SUBMISSION_TIMEOUT_MS, type VideoTask } from './video-task-store';
+import { canRecoverVideoTaskResult, claimFailedVideoTaskRetry, claimVideoTaskSubmission, createVideoTask, findVideoTask, findVideoTaskByIdempotencyKey, releaseFailedVideoTaskRetry, resumeVideoTaskResultRecovery, updateActiveVideoTask, updateVideoTask, VIDEO_TASK_SUBMISSION_TIMEOUT_MS, type VideoTask } from './video-task-store';
 import { idempotencyKey, pollJimengVideo, pollRemoteVideo, runJimengVideo, submitRemoteVideo, VideoProviderError, type VideoProviderTask } from './video-providers';
 import type { GeneratedVideo, VideoGenerationInput } from './types';
 import type { CreativeReviewReport } from '@/packages/contracts/creative-review';
@@ -447,7 +449,19 @@ async function keepVideoSubmissionPending(task: VideoTask, error: unknown, provi
   });
 }
 
-export async function createVideoGeneration(options: { modelId?: string; exactModel?: boolean; input: VideoGenerationInput; idempotencyKey?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
+export async function createVideoGeneration(options: { modelId?: string; exactModel?: boolean; input: VideoGenerationInput; idempotencyKey?: string; requestScope?: string; source?: GenerationSource; retryOf?: string; projectId?: string; canvasId?: string; nodeId?: string }) {
+  const key = options.idempotencyKey?.trim() || idempotencyKey();
+  // Bind the original, unprepared input, not provider URLs or transformed reference media.
+  const requestFingerprint = options.requestScope ? createHash('sha256')
+    .update(JSON.stringify([options.requestScope, key, options.modelId, options.exactModel, options.input])).digest('hex') : undefined;
+  function reuse(task: VideoTask) {
+    if (task.requestFingerprint !== requestFingerprint) throw new VideoRequestConflictError();
+    return task;
+  }
+  if (requestFingerprint) {
+    const existing = await findVideoTaskByIdempotencyKey(key);
+    if (existing) return reuse(existing);
+  }
   const runtime = await getRuntimeVideoModel(options.modelId || 'auto');
   if (options.exactModel && runtime?.model.id !== options.modelId) throw new Error('指定的视频模型不可用，未改用其他模型。');
   if (!runtime) throw new Error('没有可用的视频模型。请先在模型库启用并发布视频模型。');
@@ -481,9 +495,10 @@ export async function createVideoGeneration(options: { modelId?: string; exactMo
     const inlineBytes = inlineMediaBytes(input);
     if (inlineBytes > 64 * 1024 * 1024) throw new Error(`65535 原生接口的本地素材请求不能超过 64 MiB（当前约 ${(inlineBytes / (1024 * 1024)).toFixed(1)} MiB）。请换用更小的素材；任务尚未提交，不会扣费。`);
   }
-  const key = options.idempotencyKey?.trim() || idempotencyKey();
-  const existing = await (await import('./video-task-store')).findVideoTaskByIdempotencyKey(key);
-  if (existing) return existing;
+  if (!requestFingerprint) {
+    const existing = await findVideoTaskByIdempotencyKey(key);
+    if (existing) return reuse(existing);
+  }
   const created = await createVideoTask({
     providerId: runtime.provider.id,
     modelId: runtime.model.id,
@@ -495,13 +510,14 @@ export async function createVideoGeneration(options: { modelId?: string; exactMo
     errorCode: 'VIDEO_SUBMISSION_IN_PROGRESS',
     nextPollAt: Date.now() + VIDEO_TASK_SUBMISSION_TIMEOUT_MS,
     idempotencyKey: key,
+    ...(requestFingerprint ? { requestFingerprint } : {}),
     input,
     ...(options.projectId ? { projectId: options.projectId } : {}),
     ...(options.canvasId ? { canvasId: options.canvasId } : {}),
     ...(options.nodeId ? { nodeId: options.nodeId } : {}),
     ...(options.retryOf ? { retryOf: options.retryOf } : {}),
   });
-  if (!created.created) return created.task;
+  if (!created.created) return reuse(created.task);
   const task = created.task;
   await startGenerationLog({ mode: 'video', mediaKind: 'video', source: task.source || 'workspace', prompt: input.prompt, modelId: runtime.model.id, modelName: runtime.model.displayName, providerName: runtime.provider.name, operation: input.operation || 'generate', idempotencyKey: key, ...(task.projectId ? { projectId: task.projectId } : {}), ...(task.canvasId ? { canvasId: task.canvasId } : {}), ...(task.nodeId ? { nodeId: task.nodeId } : {}) }, task.id);
   try {

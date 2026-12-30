@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -37,7 +37,7 @@ let runtimeId;
 const load = createTsRequire(process.cwd(), {
   '@/lib/mcp/store': { listMcpServers: () => servers },
   '@/lib/mcp/client': {
-    listMcpServerTools: async () => { await duringDiscovery?.(); return tools; },
+    listMcpServerTools: async (target, options) => { await duringDiscovery?.(target, options); return tools; },
     callMcpTool: async (target, name, args) => {
       calls.push({ server: target.id, name, args });
       return { text: 'ok fake-fixture-value', isError: false };
@@ -155,6 +155,138 @@ test('full access still respects server restrictions, tool blocks, configuration
   assert.equal(calls.length, before + 1);
 });
 
+test('global tool search applies authorization before discovery and searches only redacted, callable results', async t => {
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { requestId } = await approve(code, { mode: 'full' });
+  const visits = [];
+  const search = (query, extra) => agent(secret, { action: 'list', query, ...extra });
+  t.after(async () => { duringDiscovery = undefined; await revoke(requestId); });
+  duringDiscovery = (target, options) => visits.push([target.id, options.retry]);
+  await search('   ');
+  assert.deepEqual(visits, []);
+  const all = await (await search('LOOKUP')).json();
+  assert.deepEqual(visits, [['notes', false], ['viewer', false]]);
+  assert.deepEqual(all.tools.map(tool => tool.serverId), ['notes', 'viewer']);
+  assert.ok(all.untrusted && all.tools.every(tool => tool.readOnly && tool.inputSchema.properties.title));
+  assert.doesNotMatch(JSON.stringify(all), /fake-fixture|private/);
+  assert.equal((await (await search('viewer lookup')).json()).total, 1);
+  assert.equal((await (await search('fake-fixture')).json()).total, 0);
+  assert.equal((await (await search('hidden')).json()).total, 0);
+  assert.deepEqual((await (await search('write')).json()).tools.map(tool => tool.serverId), ['notes']);
+  setToolApprovalPolicy('mcp:notes:write', 'block');
+  try { assert.equal((await (await search('write')).json()).total, 0); }
+  finally { setToolApprovalPolicy('mcp:notes:write', 'ask'); }
+  duringDiscovery = target => { if (target.id === 'viewer') throw new Error('private failure'); };
+  const partial = await (await search('lookup')).json();
+  assert.deepEqual(partial.unavailableServerIds, ['viewer']);
+  assert.deepEqual(partial.tools.map(tool => tool.serverId), ['notes']);
+  assert.doesNotMatch(JSON.stringify(partial), /private failure/);
+  assert.equal((await search('lookup', { serverId: 'viewer' })).status, 502);
+  duringDiscovery = () => { server.name = 'Changed'; };
+  try { assert.equal((await search('lookup')).status, 403); } finally { server.name = 'Notes'; }
+  duringDiscovery = target => target.id === 'viewer' && revoke(requestId);
+  assert.equal((await search('lookup')).status, 403);
+});
+
+test('cross-service discovery is bounded, ordered and paginated, and never contacts an ungranted connector', async t => {
+  const extra = Array.from({ length: 9 }, (_, i) => ({ ...server, id: 'other-' + i }));
+  servers.push(...extra);
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { services } = await (await browser()).json();
+  const granted = services.filter(item => item.id !== 'viewer').map(({ id, revision }) => ({ id, revision }));
+  const { requestId } = await approve(code, { services: granted });
+  t.after(async () => { duringDiscovery = undefined; servers.splice(-extra.length); await revoke(requestId); });
+  let running = 0, max = 0;
+  const visited = new Set();
+  duringDiscovery = async target => {
+    visited.add(target.id);
+    max = Math.max(max, ++running);
+    await new Promise(resolve => setTimeout(resolve, target.id === 'notes' ? 8 : 1));
+    running--;
+  };
+  const page = async offset => (await agent(secret, { action: 'list', query: 'lookup', offset })).json();
+  const first = await page(0);
+  assert.equal(first.total, 10);
+  assert.equal(first.nextOffset, 8);
+  const last = await page(first.nextOffset);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual([...first.tools, ...last.tools].map(tool => tool.serverId), granted.map(item => item.id));
+  assert.deepEqual([...visited], granted.map(item => item.id));
+  assert.ok(max > 1 && max <= 4);
+});
+
+test('needs are advisory; only local edits can change active grants, without renewing them', async () => {
+  const secret = key();
+  const needs = ['chat', 'mcpWrite'];
+  for (const invalid of [[], ['all'], ['chat', 'approve'], ['mcpRead', 'mcpWrite', ...needs, ...needs]]) {
+    assert.equal((await agent(secret, { ...apply, needs: invalid })).status, 400);
+  }
+  const request = await (await agent(secret, { ...apply, needs: [...needs, 'chat'] })).json();
+  async function row() {
+    return (await (await browser()).json()).connections.find(item => item.code === request.code);
+  }
+  const pending = await row();
+  assert.deepEqual(pending.needs, needs);
+  assert.equal(pending.state, 'pending');
+  const change = { action: 'update', requestId: pending.requestId, mode: 'read', chat: false, mediaModels: true,
+    history: false, services: [], revision: pending.revision };
+  assert.equal((await browser(change)).status, 409);
+  const approval = await approve(request.code, { history: true, services: [] });
+  const prior = await row();
+  assert.equal(prior.needs, undefined);
+  assert.equal(prior.history, true);
+  assert.equal(prior.chat, false);
+  const repeat = await (await agent(secret, { ...apply, client: 'Other', needs: ['mediaModels'] })).json();
+  assert.equal(repeat.code, request.code);
+  assert.equal(repeat.mediaModels, false);
+  assert.equal(repeat.expiresAt, prior.expiresAt);
+  assert.equal(repeat.revision, undefined);
+  assert.equal(repeat.requestId, undefined);
+  assert.deepEqual((await row()).needs, ['mediaModels']);
+  assert.equal((await row()).client, apply.client);
+  assert.match((await (await agent(secret, { action: 'models' })).json()).next, /调整权限/);
+  const update = { ...change, revision: prior.revision };
+  assert.equal((await agent(secret, update)).status, 400);
+  assert.equal((await browser(update, '', { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await browser({ ...update, minutes: 480 })).status, 400);
+  assert.equal((await browser({ ...update, mediaModels: false })).status, 400);
+  assert.equal((await browser({ ...update, services: [{ id: 'notes', revision: '0'.repeat(64) }] })).status, 409);
+  assert.equal((await browser(update)).status, 200);
+  const edited = await row();
+  assert.equal(edited.requestId, approval.requestId);
+  assert.equal(edited.code, request.code);
+  assert.equal(edited.expiresAt, prior.expiresAt);
+  assert.equal(edited.needs, undefined);
+  assert.equal(edited.mediaModels, true);
+  assert.equal(edited.history, false);
+  assert.equal((await browser({ ...update, chat: true })).status, 409);
+  assert.equal((await agent(secret, { action: 'history' })).status, 403);
+  assert.ok((await (await agent(secret, { action: 'models' })).json()).models.length);
+  assert.equal((await revoke(approval.requestId)).status, 200);
+  assert.equal((await browser({ ...update, revision: edited.revision })).status, 409);
+});
+
+test('changing to read only during discovery invalidates an earlier full-access call without losing the connection', async () => {
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { requestId, services } = await approve(code, { mode: 'full' });
+  const active = (await (await browser()).json()).connections.find(item => item.code === code);
+  const before = calls.length;
+  duringDiscovery = async () => {
+    const response = await browser({ action: 'update', requestId, revision: active.revision, services,
+      mode: 'read', chat: false, mediaModels: false, history: false });
+    assert.equal(response.status, 200);
+  };
+  try { assert.equal((await agent(secret, invoke('write'))).status, 403); } finally { duringDiscovery = undefined; }
+  assert.equal(calls.length, before);
+  assert.equal((await agent(secret, invoke('write'))).status, 403);
+  assert.equal((await agent(secret, invoke('lookup'))).status, 200);
+  assert.equal(calls.length, before + 1);
+  await revoke(requestId);
+});
+
 test('pairing expires without renewal; changes to filesystem write roots invalidate both pending and active grants', async () => {
   let time = Date.now(), roots = [];
   const access = createAgentConnectAccess({ now: () => time, servers: () => [{ ...server, catalogId: 'filesystem' }], writeRoots: () => roots });
@@ -175,9 +307,15 @@ test('pairing expires without renewal; changes to filesystem write roots invalid
   roots = [];
   assert.equal((await access.require(secret)).servers.length, 0);
   time += 3599999;
-  await access.request(secret, 'Fixture');
+  const active = (await access.settings()).connections[0];
+  const update = { action: 'update', requestId: active.requestId, revision: active.revision, mode: 'read', mediaModels: true,
+    history: false, chat: false, services: [] };
+  await access.decide(update);
+  assert.equal((await access.status(secret)).expiresAt, active.expiresAt);
+  await access.request(secret, 'Fixture', ['chat']);
   time++;
   await assert.rejects(access.require(secret), { status: 403 });
+  await assert.rejects(access.decide({ ...update, revision: active.revision + 1 }), { status: 409 });
 });
 
 test('directory-scoped access performs real text edits only with explicit write permission and stops on root change', async t => {
@@ -212,6 +350,33 @@ test('directory-scoped access performs real text edits only with explicit write 
   setFilesystemRootWrite(dir, false);
   assert.equal((await agent(secret, edit(file, false))).status, 403);
   await revoke(full.requestId);
+});
+
+test('model search ranks exact IDs above fuzzy hits, filters before paging and hides other grants and inactive models', async t => {
+  const secret = key();
+  const { code } = await (await agent(secret, apply)).json();
+  const { requestId } = await approve(code, { services: [], mediaModels: true });
+  const additions = Array.from({ length: 23 }, (_, i) => ({ ...model('image', 'art-' + i, ['edit']), displayName: '海报 Art ' + i }));
+  additions.push(model('image', 'art', ['edit']));
+  state.models.push(...additions);
+  t.after(async () => { state.models.splice(-additions.length); await revoke(requestId); });
+  const search = async filters => (await agent(secret, { action: 'models', ...filters })).json();
+  const results = await search({ kind: 'image', capability: 'EDIT', query: 'ＡＲＴ' });
+  assert.equal(results.total, 24);
+  assert.equal(results.models[0].id, 'art');
+  assert.equal(results.nextOffset, 20);
+  const last = await search({ query: 'art', offset: results.nextOffset });
+  assert.equal(last.models.length, 4);
+  assert.equal(last.nextOffset, null);
+  assert.equal((await search({ query: '海报 art', limit: 1 })).nextOffset, 1);
+  assert.equal((await search({})).models.length, 27);
+  assert.equal((await search({ query: 'draft' })).total, 0);
+  assert.equal((await search({ query: 'custom' })).total, 0);
+  assert.match((await search({ kind: 'chat' })).next, /调整权限/);
+  assert.doesNotMatch(JSON.stringify(results), /providerName|Studio|custom|draft/);
+  for (const invalid of [{ kind: 'all' }, { limit: 51 }, { offset: -1 }, { capability: '' }]) {
+    assert.equal((await agent(secret, { action: 'models', ...invalid })).status, 400);
+  }
 });
 
 test('custom selections only accept published models of the right kind and do not change studio defaults', async () => {
@@ -265,14 +430,40 @@ test('external video and speech routes enforce user choices, but normal platform
 
 test('real MCP stdio transport pairs, discovers services, invokes approved tools and chat, and loses access on revoke', async t => {
   await browser(pins, '?view=models');
-  const images = [];
+  const images = [], upstream = [];
+  let refreshes = 0;
+  const store = load('@/lib/video-task-store');
+  // Exercise the real HTTP, worker, task service and repository; only the provider and media IO are fixtures.
+  const videoLoad = createTsRequire(process.cwd(), {
+    '@/lib/runtime-operation': load('@/lib/runtime-operation'),
+    '@/apps/api/agent-connect-models': load('@/apps/api/agent-connect-models'),
+    '@/apps/worker/task-entry': { runVideoGeneration: options => videoLoad('./apps/worker/video-task')
+      .runVideoGeneration(options, undefined, { emit() {} }) },
+    './video-task-store': store,
+    './generation-log': load('@/lib/generation-log'),
+    './store': { getRuntimeVideoModel: async () => ({ model: state.models.find(item => item.id === 'clip'),
+      provider: { id: 'studio', name: 'Studio', platform: 'custom', videoTransport: 'openai-videos' } }) },
+    './video-input-media': { prepareVideoInputMedia: async input => input },
+    './video-providers': {
+      VideoProviderError: class extends Error {},
+      submitRemoteVideo: async (_provider, _model, input, key) => {
+        upstream.push(key);
+        if (input.prompt === 'reject') return { status: 'failed', error: 'private upstream rejection', videos: [] };
+        return { status: 'pending', providerTaskId: 'private-upstream', videos: [] };
+      },
+    },
+  });
+  const videoRoute = videoLoad('./app/api/video/generate/route');
   const http = createServer(async (req, res) => {
     try {
       if (req.url === '/api/health') return res.end(JSON.stringify({ service: 'sanmao-ai-studio', version: 'test' }));
-      if (req.url === '/api/video/tasks/v1') return res.end(JSON.stringify({ task: {
-        id: 'v1', status: 'done', input: { prompt: 'private' }, providerResponse: { detail: 'private' },
-        localVideoPaths: ['private'], videoUrls: ['/api/storage/video?name=demo.mp4'],
-      } }));
+      if (req.url.startsWith('/api/video/tasks/')) {
+        refreshes++;
+        return res.end(JSON.stringify({ task: {
+          id: req.url.split('/').at(-1), status: 'done', input: { prompt: 'private' }, providerResponse: { detail: 'private' },
+          localVideoPaths: ['private'], videoUrls: ['/api/storage/video?name=demo.mp4'],
+        } }));
+      }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -282,7 +473,10 @@ test('real MCP stdio transport pairs, discovers services, invokes approved tools
         return res.end(await response.text());
       }
       if (req.url === '/api/video/generate') {
-        return res.end(JSON.stringify({ ok: true, task: { id: 'v1', modelId: body.model, status: 'pending', input: body.input } }));
+        const response = await videoRoute.POST(request('http://' + req.headers.host + req.url, 'POST', req.headers, body));
+        if (body.input.prompt === 'disconnect') return res.destroy();
+        res.writeHead(response.status);
+        return res.end(await response.text());
       }
       if (req.url === '/api/generate') {
         images.push({ body, source: req.headers['x-sanmao-agent-connect'] });
@@ -318,11 +512,20 @@ test('real MCP stdio transport pairs, discovers services, invokes approved tools
   assert.equal(images[0].source, 'stdio');
   const pending = await call('sanmao_request_access');
   assert.equal(pending.state, 'pending');
+  const hinted = await call('sanmao_request_access', { needs: ['mediaModels', 'mcpRead'] });
+  assert.equal(hinted.code, pending.code);
+  const currentRow = async () => (await (await browser()).json()).connections.find(item => item.code === pending.code);
+  assert.deepEqual((await currentRow()).needs, ['mediaModels', 'mcpRead']);
   const { requestId } = await approve(pending.code, { mediaModels: true, history: true, chat: true });
   assert.equal((await call('sanmao_platform_status')).connection.state, 'active');
   const list = await call('sanmao_list_models');
   assert.deepEqual(list.models.map(item => item.id), ['custom', 'photo', 'clip']);
   assert.ok(list.models.every(item => item.pinned));
+  const filtered = await call('sanmao_list_models', { kind: 'video', query: 'CLIP', capability: 'video-generate', limit: 1 });
+  assert.deepEqual(filtered.models.map(item => item.id), ['clip']);
+  assert.equal((await call('sanmao_list_models', { kind: 'chat', query: 'another' })).total, 0);
+  const found = await call('sanmao_list_tools', { query: 'lookup' });
+  assert.deepEqual(found.tools.map(tool => tool.serverId), ['notes', 'viewer']);
   assert.equal((await call('sanmao_list_tools')).services.length, 2);
   assert.equal((await call('sanmao_list_tools', { serverId: 'notes', query: 'lookup' })).total, 1);
   const toolArgs = { serverId: 'notes', tool: 'lookup', arguments: { title: 'demo' } };
@@ -348,9 +551,55 @@ test('real MCP stdio transport pairs, discovers services, invokes approved tools
   const submission = await call('sanmao_generate_video', { prompt: 'private', modelId: 'clip' });
   assert.equal(submission.task.modelId, 'clip');
   assert.doesNotMatch(JSON.stringify(submission), /private/u);
+  const receipt = { requestId: submission.requestId };
+  assert.ok(receipt.requestId);
+  const duplicate = await call('sanmao_generate_video', { ...receipt, prompt: 'private', modelId: 'clip' });
+  assert.equal(duplicate.task.id, submission.task.id);
+  const conflict = await call('sanmao_generate_video', { ...receipt, prompt: 'different' }, true);
+  assert.match(conflict, /409/);
+  assert.ok(!conflict.includes(submission.task.id));
+  assert.equal(upstream.length, 1);
+  await call('sanmao_get_video_task', {}, true);
+  await call('sanmao_get_video_task', { ...receipt, taskId: 'other' }, true);
+  await call('sanmao_get_video_task', { requestId: 'invalid' }, true);
+  assert.match(await call('sanmao_get_video_task', { requestId: randomUUID() }, true), /勿自动重发/);
+  const lost = JSON.parse(await call('sanmao_generate_video', { prompt: 'disconnect' }, true));
+  assert.ok(lost.requestId && !lost.taskId);
+  const recovered = await call('sanmao_get_video_task', { requestId: lost.requestId });
+  assert.ok(recovered.snapshot && recovered.task.id);
+  assert.equal(recovered.task.status, 'pending');
+  await store.updateVideoTask(recovered.task.id, { status: 'done', providerResponse: { detail: 'private' },
+    videoUrls: ['/api/storage/video?name=safe.mp4&signature=private', 'https://invalid.test/private'] });
+  const saved = await call('sanmao_get_video_task', { requestId: lost.requestId });
+  assert.deepEqual(saved.task.videoUrls, [url + '/api/storage/video?name=safe.mp4']);
+  assert.doesNotMatch(JSON.stringify([lost, recovered, saved]), /requestFingerprint|private|disconnect|idempotencyKey/);
+  assert.equal(upstream.length, 2);
+  const failed = JSON.parse(await call('sanmao_generate_video', { prompt: 'reject' }, true));
+  assert.ok(failed.taskId && failed.requestId);
+  assert.doesNotMatch(JSON.stringify(failed), /private/);
+  assert.equal((await call('sanmao_get_video_task', { requestId: failed.requestId })).task.id, failed.taskId);
+  assert.equal(upstream.length, 3);
+  assert.equal(refreshes, 0);
   const task = await call('sanmao_get_video_task', { taskId: submission.task.id });
   assert.deepEqual(task.task.videoUrls, [url + '/api/storage/video?name=demo.mp4']);
   assert.doesNotMatch(JSON.stringify(task), /private/u);
+  const active = await call('sanmao_request_access', { needs: ['mcpWrite'] });
+  assert.equal(active.mode, 'read');
+  assert.match(active.message, /调整权限/);
+  const { revision } = await currentRow();
+  assert.equal((await browser({ action: 'update', requestId, revision, services: [], mode: 'read',
+    chat: false, mediaModels: true, history: false })).status, 200);
+  const { connection } = await call('sanmao_platform_status');
+  assert.equal(connection.code, pending.code);
+  assert.equal(connection.expiresAt, active.expiresAt);
+  assert.equal(connection.chat, false);
+  assert.equal(connection.history, false);
+  assert.match(await call('sanmao_get_video_task', receipt, true), /生成记录/);
+  assert.equal(refreshes, 1);
+  assert.equal(upstream.length, 3);
+  assert.deepEqual(connection.services, []);
+  assert.match((await call('sanmao_list_tools')).next, /调整权限/);
+  await call('sanmao_chat', { prompt: 'test' }, true);
   await revoke(requestId);
   await call('sanmao_call_tool', toolArgs, true);
   await call('sanmao_chat', { prompt: 'test' }, true);

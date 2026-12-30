@@ -2,7 +2,8 @@ import { isInternalIntentModel } from '@/lib/intent-classifier';
 import { activeProviderIds } from '@/lib/provider-availability';
 import { providerConfigRepository } from '@/lib/repositories/provider-config-repository';
 import { patchSettings } from '@/lib/store';
-import { AGENT_CONNECT_MODEL_KINDS, type AgentConnectModelKind, type AgentConnectModelSettings, type AgentConnectModels } from '@/packages/contracts/agent-connect';
+import { AGENT_CONNECT_MODEL_KINDS, type AgentConnectModelKind, type AgentConnectModelQuery, type AgentConnectModelSettings, type AgentConnectModels } from '@/packages/contracts/agent-connect';
+import { connectSearch } from './agent-connect-search';
 
 export async function readConnectModels(): Promise<AgentConnectModelSettings> {
   const { providers, models, settings } = await providerConfigRepository.getPublicState();
@@ -48,14 +49,27 @@ export async function connectModelPolicy() {
   const { options, selection } = await readConnectModels();
   return Object.fromEntries(AGENT_CONNECT_MODEL_KINDS.map(kind => {
     const id = selection[kind];
-    if (id === 'off' || id === 'auto') return [kind, id];
-    return [kind, options.some(item => item.kind === kind && item.id === id) ? 'pinned' : 'unavailable'];
+    if (id === 'off') return [kind, 'off'];
+    const available = options.some(item => item.kind === kind && (id === 'auto' || item.id === id));
+    return [kind, available ? (id === 'auto' ? 'auto' : 'pinned') : 'unavailable'];
   }));
 }
 
-export async function visibleConnectModels(mediaModels: boolean, chat: boolean) {
+export async function visibleConnectModels(mediaModels: boolean, chat: boolean, filter: AgentConnectModelQuery = {}) {
   const { options, selection } = await readConnectModels();
-  const models = options.filter(({ kind, id }) => (kind === 'chat' ? chat : mediaModels)
-    && (selection[kind] === 'auto' || selection[kind] === id));
-  return { models: models.map(({ providerName: _provider, ...model }) => ({ ...model, pinned: selection[model.kind] === model.id })) };
+  const rank = connectSearch(filter.query);
+  const capability = filter.capability?.toLowerCase();
+  const matches = options.flatMap(({ kind, id, displayName, capabilities }) => {
+    if (!(kind === 'chat' ? chat : mediaModels) || (filter.kind && filter.kind !== kind)) return [];
+    const pin = selection[kind];
+    if (pin === 'off' || (pin !== 'auto' && pin !== id) || (capability && !capabilities.includes(capability))) return [];
+    const score = rank(id, displayName, capabilities.join(' '));
+    return score < 0 ? [] : [{ score, model: { id, kind, displayName, capabilities, pinned: pin === id } }];
+  }).sort((a, b) => b.score - a.score);
+  const offset = filter.offset ?? 0;
+  // Keep the original unfiltered call complete. Only targeted searches default to a page.
+  const limit = filter.limit ?? (filter.kind || filter.query || capability || offset ? 20 : matches.length);
+  const models = matches.slice(offset, offset + limit).map(item => item.model);
+  const next = offset + models.length;
+  return { models, total: matches.length, nextOffset: next < matches.length ? next : null };
 }

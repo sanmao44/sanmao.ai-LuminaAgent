@@ -41,3 +41,32 @@ test('agent selectors distinguish providers, isolate kinds and preserve unavaila
   video.onChange('auto');
   assert.deepEqual(draft, { ...selection, video: 'auto' });
 });
+
+const { AgentConnectPermissionForm } = load('./components/settings/AgentConnectPermissions');
+const services = [
+  { id: 'docs', name: '文档', allowWrite: true, revision: '1'.repeat(64) },
+  { id: 'other', name: '其他', allowWrite: true, revision: '2'.repeat(64) },
+];
+const pending = { requestId: 'fixture', state: 'pending', client: 'Client', revision: 0, code: 'ABCDE123',
+  expiresAt: 123456, needs: ['chat', 'history', 'mediaModels', 'mcpWrite'] };
+const form = connection => renderToStaticMarkup(createElement(AgentConnectPermissionForm, {
+  connection, services, busy: false, decide: () => assert.fail('rendering must never apply a grant'),
+}));
+
+test('first pairing cannot preselect any capability or write access based on client hints', () => {
+  const markup = form(pending);
+  assert.doesNotMatch(markup, /checked=""|type="radio"/);
+  assert.match(markup, /aria-label="授权有效期"/);
+  assert.match(markup, /disabled="">授权所选能力/);
+});
+
+test('editing preselects only granted scopes and cannot extend an active grant', () => {
+  const markup = form({ ...pending, state: 'active', revision: 1, chat: false, history: true, mediaModels: false,
+    mode: 'read', services: [services[0]] });
+  assert.equal(markup.match(/checked=""/g)?.length, 3);
+  assert.match(markup, /checked=""\/>查看媒体生成记录/);
+  assert.match(markup, /checked=""\/><span>文档/);
+  assert.match(markup, /checked=""\/>只读/);
+  assert.doesNotMatch(markup, /授权有效期|允许完整操作/);
+  assert.match(markup, /disabled="">保存调整/);
+});

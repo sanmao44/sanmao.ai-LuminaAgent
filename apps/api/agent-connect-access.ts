@@ -3,7 +3,9 @@ import { createTaskRepository } from '@/lib/repositories/task-repository';
 import { catalogEntryToolsets, catalogEntryWriteGates } from '@/lib/mcp/catalog';
 import { listMcpServers } from '@/lib/mcp/store';
 import { listFilesystemWriteRoots } from '@/lib/mcp/filesystem-roots';
-import type { AgentConnectDecision, AgentConnectSettingsState, AgentConnectStatus } from '@/packages/contracts/agent-connect';
+import type {
+  AgentConnectDecision, AgentConnectNeed, AgentConnectPermissions, AgentConnectSettingsState, AgentConnectStatus,
+} from '@/packages/contracts/agent-connect';
 import type { McpServerConfig } from '@/packages/contracts/mcp';
 import type { TaskRepository } from '@/packages/contracts/storage';
 import { approvalServerDigest } from './agent-mcp-job';
@@ -12,11 +14,12 @@ export class AgentConnectError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-type Permission = Omit<Extract<AgentConnectDecision, { action: 'approve' }>, 'requestId' | 'action' | 'minutes'>;
 // id is a hash of the stdio process secret. Neither one is a pairing code or a browser identifier.
 type Connection = {
   id: string; requestId: string; client: string; createdAt: string; expiresAt: number;
-  permission?: Permission;
+  permission?: AgentConnectPermissions;
+  revision?: number;
+  needs?: AgentConnectNeed[];
 };
 const MAX_CONNECTIONS = 16;
 const pendingLifetime = 5 * 60_000;
@@ -44,7 +47,7 @@ export function createAgentConnectAccess(options: {
       return { server, revision: digest(JSON.stringify([approvalServerDigest(server), roots, toolsets, gates])) };
     });
   }
-  function permitted(permission: Permission, live = available()) {
+  function permitted(permission: AgentConnectPermissions, live = available()) {
     return live.filter(({ server, revision }) => permission.services.some(item => item.id === server.id && item.revision === revision))
       .map(item => item.server);
   }
@@ -65,7 +68,8 @@ export function createAgentConnectAccess(options: {
       return {
         services: live.map(({ server, revision }) => ({ ...describe(server), revision })),
         connections: records.filter(record => record.expiresAt > now()).map(record => ({
-          requestId: record.requestId, client: record.client, ...project(record, live),
+          requestId: record.requestId, client: record.client, revision: record.revision ?? 0,
+          needs: record.needs, ...project(record, live),
         })),
       };
     },
@@ -73,15 +77,20 @@ export function createAgentConnectAccess(options: {
       const record = await current(secret);
       return record ? project(record) : { state: 'unpaired' };
     },
-    async request(secret: string, client: string) {
+    async request(secret: string, client: string, requested?: AgentConnectNeed[]) {
+      const needs = requested?.length ? [...new Set(requested)] : undefined;
       const id = digest(secret);
       const record = await store.mutate(records => {
         const time = now();
         for (let i = records.length - 1; i >= 0; i--) if (records[i].expiresAt <= time) records.splice(i, 1);
         const previous = records.find(item => item.id === id);
-        if (previous) return previous; // Repeated requests never renew, rename or widen a grant.
+        if (previous) {
+          // Hints never preselect a permission, rename a client or extend a session.
+          if (needs) previous.needs = needs;
+          return previous;
+        }
         if (records.length >= MAX_CONNECTIONS) throw new AgentConnectError(429, '连接过多，请先撤销不用的连接。');
-        const next: Connection = { id, requestId: randomUUID(), client, createdAt: new Date(time).toISOString(), expiresAt: time + pendingLifetime };
+        const next: Connection = { id, requestId: randomUUID(), client, needs, createdAt: new Date(time).toISOString(), expiresAt: time + pendingLifetime };
         records.unshift(next);
         return next;
       });
@@ -93,18 +102,31 @@ export function createAgentConnectAccess(options: {
         const record = records[index];
         if (!record || record.expiresAt <= now()) throw new AgentConnectError(409, '配对已过期或已撤销，请重新申请。');
         if (input.action === 'revoke') { records.splice(index, 1); return; }
-        if (record.permission) throw new AgentConnectError(409, '此连接已有授权，请先撤销再重新申请。');
+        if (input.action === 'approve' && record.permission) throw new AgentConnectError(409, '此连接已授权，请使用「调整权限」。');
+        if (input.action === 'update' && (!record.permission || input.revision !== (record.revision ?? 0))) {
+          throw new AgentConnectError(409, '授权已变化，请刷新并重新核对。');
+        }
         if (!input.mediaModels && !input.history && !input.chat && !input.services.length) throw new AgentConnectError(400, '请至少选择一项能力。');
-        if (new Set(input.services.map(item => item.id)).size !== input.services.length || permitted(input).length !== input.services.length) throw new AgentConnectError(409, '服务配置已变化，请刷新后重新选择。');
-        record.permission = { mode: input.mode, mediaModels: input.mediaModels, history: input.history, chat: input.chat, services: input.services };
-        record.expiresAt = now() + input.minutes * 60_000;
+        const servers = permitted(input);
+        if (new Set(input.services.map(item => item.id)).size !== input.services.length || servers.length !== input.services.length) {
+          throw new AgentConnectError(409, '服务配置已变化，请刷新后重新选择。');
+        }
+        const mode = servers.some(server => server.allowWrite) ? input.mode : 'read';
+        record.permission = { mode, mediaModels: input.mediaModels, history: input.history, chat: input.chat, services: input.services };
+        record.revision = (record.revision ?? 0) + 1;
+        delete record.needs;
+        if (input.action === 'approve') record.expiresAt = now() + input.minutes * 60_000;
       });
     },
-    async require(secret: string, requestId?: string) {
+    async require(secret: string, expected?: { requestId: string; revision: number }) {
       const record = await current(secret);
-      if (!record?.permission || (requestId && requestId !== record.requestId)) throw missing();
+      if (!record?.permission || (expected && expected.requestId !== record.requestId)) throw missing();
+      const revision = record.revision ?? 0;
+      if (expected && expected.revision !== revision) {
+        throw new AgentConnectError(403, '用户已调整权限，请用 sanmao_platform_status 重新核对。');
+      }
       const { mode, mediaModels, history, chat } = record.permission;
-      return { requestId: record.requestId, mode, mediaModels, history, chat, servers: permitted(record.permission) };
+      return { requestId: record.requestId, revision, mode, mediaModels, history, chat, servers: permitted(record.permission) };
     },
   };
 }

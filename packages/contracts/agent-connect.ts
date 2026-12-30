@@ -9,6 +9,10 @@ export type AgentConnectModelSettings = {
 };
 export type AgentConnectMode = 'read' | 'full';
 export const AGENT_CONNECT_MINUTES = [60, 480] as const;
+/** Display-only suggestions. Only a local user's decision may set permissions. */
+export const AGENT_CONNECT_NEEDS = ['chat', 'mediaModels', 'history', 'mcpRead', 'mcpWrite'] as const;
+export type AgentConnectNeed = typeof AGENT_CONNECT_NEEDS[number];
+export const AGENT_CONNECT_SERVICE_LIMIT = 20;
 export type AgentConnectService = {
   id: string;
   name: string;
@@ -21,18 +25,31 @@ export type AgentConnectStatus =
 
 export type AgentConnectSettingsState = {
   services: Array<AgentConnectService & { revision: string }>;
-  connections: Array<Exclude<AgentConnectStatus, { state: 'unpaired' }> & { requestId: string; client: string }>;
+  connections: Array<Exclude<AgentConnectStatus, { state: 'unpaired' }> & {
+    requestId: string; client: string; revision: number; needs?: AgentConnectNeed[];
+  }>;
+};
+export type AgentConnectPermissions = {
+  mode: AgentConnectMode; mediaModels: boolean; history: boolean; chat: boolean;
+  services: Array<{ id: string; revision: string }>;
 };
 export type AgentConnectDecision =
   | { action: 'revoke'; requestId: string }
-  | {
-    action: 'approve'; requestId: string; mode: AgentConnectMode;
-    minutes: typeof AGENT_CONNECT_MINUTES[number]; mediaModels: boolean; history: boolean; chat: boolean;
-    services: Array<{ id: string; revision: string }>;
-  };
+  | (AgentConnectPermissions & { action: 'approve'; requestId: string; minutes: typeof AGENT_CONNECT_MINUTES[number] })
+  | (AgentConnectPermissions & { action: 'update'; requestId: string; revision: number });
+/** Stable across client restarts; request IDs alone do not grant access to history. */
+export function agentVideoRequestKey(requestId: string) {
+  return 'sanmao-mcp-video-' + requestId.toLowerCase();
+}
+
+export type AgentConnectModelQuery = {
+  kind?: AgentConnectModelKind; capability?: string; query?: string; limit?: number; offset?: number;
+};
 export type AgentConnectOperation =
-  | { action: 'status' | 'models' }
-  | { action: 'request'; client: string }
+  | { action: 'status' }
+  | ({ action: 'models' } & AgentConnectModelQuery)
+  | { action: 'videoSnapshot'; requestId: string }
+  | { action: 'request'; client: string; needs?: AgentConnectNeed[] }
   | { action: 'chat'; prompt: string; modelId?: string }
   | { action: 'history'; limit: number; offset: number }
   | { action: 'list'; serverId?: string; query?: string; offset: number }

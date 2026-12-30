@@ -3,7 +3,7 @@ import { runVideoGeneration } from '@/apps/worker/task-entry';
 import type { VideoGenerationInput } from '@/lib/types';
 import { normalizeGenerationSource } from '@/lib/generation-source';
 import { beginRuntimeRequest, RuntimeDrainingError } from '@/lib/runtime-operation';
-import { parseVideoModelParameterValues } from '@/packages/contracts/video-generation';
+import { parseVideoModelParameterValues, VideoRequestConflictError } from '@/packages/contracts/video-generation';
 
 export const runtime = 'nodejs';
 export const maxDuration = 1800;
@@ -66,11 +66,16 @@ export async function POST(request: Request) {
     const external = request.headers.get('x-sanmao-agent-connect') === 'stdio'
       ? await (await import('@/apps/api/agent-connect-models')).resolveConnectModel('video', body.model) : null;
     if (external && 'error' in external) return Response.json({ error: external.error }, { status: 403 });
+    const requestScope = external ? body.requestScope : undefined;
+    if (requestScope !== undefined && (typeof requestScope !== 'string' || !/^[a-f0-9]{64}$/u.test(requestScope) || !key)) {
+      return Response.json({ error: '视频请求标识无效。' }, { status: 400 });
+    }
     const task = await runVideoGeneration({
       modelId: external?.id ?? String(body.model || 'auto'),
       ...(external?.exact ? { exactModel: true } : {}),
       input,
       idempotencyKey: key,
+      ...(requestScope ? { requestScope } : {}),
       source: normalizeGenerationSource(body.source, 'workspace'),
       ...(typeof body.projectId === 'string' && body.projectId.trim() ? { projectId: body.projectId.trim() } : {}),
       ...(typeof body.canvasId === 'string' && body.canvasId.trim() ? { canvasId: body.canvasId.trim() } : {}),
@@ -81,6 +86,7 @@ export async function POST(request: Request) {
     }
     return Response.json({ ok: true, task }, { status: 202 });
   } catch (error) {
+    if (error instanceof VideoRequestConflictError) return Response.json({ error: error.message }, { status: 409 });
     if (error instanceof RuntimeDrainingError) return Response.json({ error: error.message, retryable: true }, { status: 409 });
     return Response.json({ error: error instanceof Error ? error.message : '视频生成失败' }, { status: 400 });
   } finally {

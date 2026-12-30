@@ -2,6 +2,11 @@
 export type VideoModelParameterValue = string | number | boolean | string[];
 export type VideoModelParameterValues = Record<string, VideoModelParameterValue>;
 
+/** A reused submission key must never silently select a different request. */
+export class VideoRequestConflictError extends Error {
+  constructor() { super('该视频请求标识已用于其他参数或连接。请查询原任务，未再次提交。'); }
+}
+
 /** Observation of an active video task, derived from the existing Worker record. */
 export type VideoTaskWait =
   | { phase: 'submitting' | 'accepted' }
