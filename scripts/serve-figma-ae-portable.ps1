@@ -90,7 +90,15 @@ try {
             $res.Headers['X-Sanmao-Figma-Relay'] = 'svg-v1'
             $res.Headers['Cache-Control'] = 'no-store'
             $res.Headers['X-Content-Type-Options'] = 'nosniff'
-            if ($context.Request.HttpMethod -eq 'POST' -and $page -eq '/api/figma-psd/asset') {
+            $pluginNames = @{ '/figma-ae-plugin/manifest.json' = 'manifest.json'; '/figma-ae-plugin/code.js' = 'code.js'; '/figma-ae-plugin/ui.html' = 'ui.html'; '/figma-ae-plugin/README.txt' = 'README.txt' }
+            if ($context.Request.HttpMethod -eq 'GET' -and $pluginNames.ContainsKey($page)) {
+                $asset = Join-Path (Join-Path $base 'figma-ae-plugin') $pluginNames[$page]
+                if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { $res.StatusCode = 404; continue }
+                $bytes = [IO.File]::ReadAllBytes($asset)
+                $res.ContentType = switch ([IO.Path]::GetExtension($asset)) { '.json' { 'application/json; charset=utf-8' } '.js' { 'text/javascript; charset=utf-8' } '.html' { 'text/html; charset=utf-8' } default { 'text/plain; charset=utf-8' } }
+                $res.ContentLength64 = $bytes.Length
+                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+            } elseif ($context.Request.HttpMethod -eq 'POST' -and $page -eq '/api/figma-psd/asset') {
                 Send-Asset $context
             } elseif ($context.Request.HttpMethod -eq 'GET' -and $page -in @('/', '/index.html')) {
                 $bytes = [IO.File]::ReadAllBytes($index)

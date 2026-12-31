@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $base = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
 $port = 41731
 $url = "http://127.0.0.1:$port/index.html"
-foreach ($file in @('index.html', 'serve.ps1', 'stop.ps1')) {
+foreach ($file in @('index.html', 'serve.ps1', 'stop.ps1', 'figma-ae-plugin\manifest.json', 'figma-ae-plugin\code.js', 'figma-ae-plugin\ui.html', 'figma-ae-plugin\README.txt')) {
     if (!(Test-Path -LiteralPath (Join-Path $base $file) -PathType Leaf)) { throw '请先完整解压工具 ZIP，再运行 Start.bat。' }
 }
 # Run the same verified stop path on upgrade, including a previous copy whose temp file was lost.

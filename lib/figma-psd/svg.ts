@@ -3,12 +3,129 @@ import { cleanLabel } from '@/packages/tool-runtime/figma-psd';
 import { sectionName } from '@/packages/tool-runtime/figma-motion-folders';
 import { textInfo } from './svg-text';
 import { measureReadback } from './svg-readback';
+import { figmaDropShadowAlphaRepairs } from './fidelity';
 
 const namespace = 'http://www.w3.org/2000/svg';
 const graphic = new Set(['g', 'svg', 'a', 'rect', 'path', 'image', 'text', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'use', 'switch']);
 const group = new Set(['svg', 'a', 'g']);
 const atomic = new Set(['TEXT', 'VECTOR', 'STAR', 'POLYGON', 'RECTANGLE', 'ELLIPSE', 'BOOLEAN_OPERATION', 'LINE']);
 type Part = { item: Element; node?: DesignNode; name: string; text?: ArtworkText; section?: string; image?: boolean; rasterBounds?: PixelBounds };
+
+export function filteredShapeRendering(value: string | null) {
+  return value?.trim().toLowerCase() === 'crispedges' ? 'geometricPrecision' : value;
+}
+
+type SvgFilterPrimitive = { localName: string; input?: string | null; input2?: string | null; result?: string | null };
+type FilterFlow = { alpha: boolean; morphology: boolean; blur: boolean };
+
+export function filterHasSoftAlphaDependency(primitives: readonly SvgFilterPrimitive[]) {
+  const sourceAlpha: FilterFlow = { alpha: true, morphology: false, blur: false };
+  const sourceGraphic: FilterFlow = { alpha: false, morphology: false, blur: false };
+  const results = new Map<string, FilterFlow>([['SourceAlpha', sourceAlpha], ['SourceGraphic', sourceGraphic]]);
+  let previous = sourceGraphic;
+  for (const primitive of primitives) {
+    const first = primitive.input ? results.get(primitive.input) : previous;
+    const second = primitive.input2 ? results.get(primitive.input2) : undefined;
+    const inputs = [first, second].filter((flow): flow is FilterFlow => !!flow);
+    const alpha = inputs.some(flow => flow.alpha);
+    const morphology = inputs.some(flow => flow.morphology) || (primitive.localName === 'feMorphology' && alpha);
+    const blur = inputs.some(flow => flow.blur) || (primitive.localName === 'feGaussianBlur' && alpha && inputs.some(flow => flow.morphology));
+    previous = { alpha, morphology, blur };
+    if (primitive.result) results.set(primitive.result, previous);
+  }
+  return previous.blur;
+}
+
+function usesSoftAlphaFilter(element: Element, definitions: ReadonlyMap<string, Element>) {
+  const inline = element.getAttribute('style') || '';
+  const value = element.getAttribute('filter') || /(?:^|;)\s*filter\s*:\s*([^;]+)/i.exec(inline)?.[1] || '';
+  const reference = /url\(\s*["']?#([a-z_][\w.-]*)["']?\s*\)/i.exec(value);
+  const filter = reference && definitions.get(reference[1]);
+  if (!filter || filter.namespaceURI !== namespace || filter.localName !== 'filter') return false;
+  return filterHasSoftAlphaDependency([...filter.children].map(primitive => ({
+    localName: primitive.localName,
+    input: primitive.getAttribute('in'),
+    input2: primitive.getAttribute('in2'),
+    result: primitive.getAttribute('result'),
+  })));
+}
+
+const filterDefinitions = new Set(['defs', 'filter', 'clipPath', 'linearGradient', 'radialGradient', 'pattern', 'marker', 'symbol']);
+function isFilterPaintSource(element: Element, source: Element) {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (current !== source && filterDefinitions.has(current.localName)) return false;
+    if (current === source) return true;
+  }
+  return false;
+}
+
+function softenFilteredGeometry(source: Element, definitions: ReadonlyMap<string, Element>) {
+  if (!usesSoftAlphaFilter(source, definitions)) return;
+  for (const shape of [source, ...source.querySelectorAll('[shape-rendering], [style]')]) {
+    if (!graphic.has(shape.localName) || !isFilterPaintSource(shape, source)) continue;
+    const rendering = shape.getAttribute('shape-rendering');
+    const adjusted = filteredShapeRendering(rendering);
+    if (adjusted !== rendering && adjusted) shape.setAttribute('shape-rendering', adjusted);
+    const inline = shape.getAttribute('style');
+    if (inline) {
+      const next = inline.replace(/(^|;)(\s*shape-rendering\s*:\s*)crispEdges(?=\s*(?:;|$))/gi, '$1$2geometricPrecision');
+      if (next !== inline) shape.setAttribute('style', next);
+    }
+  }
+}
+
+function repairReferencedFilters(root: Element, definitions: ReadonlyMap<string, Element>) {
+  const visited = new Set<string>();
+  const pending: string[] = [];
+  function enqueue(element: Element) {
+    for (const attribute of Array.from(element.attributes)) {
+      for (const match of attribute.value.matchAll(/url\(\s*["']?#([a-z_][\w.-]*)["']?\s*\)/gi)) pending.push(match[1]);
+      if (/^(?:href|xlink:href)$/i.test(attribute.name)) {
+        const match = /^#([a-z_][\w.-]*)$/i.exec(attribute.value);
+        if (match) pending.push(match[1]);
+      }
+    }
+  }
+  for (const element of root.querySelectorAll('*')) {
+    let definitionContent = false;
+    for (let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (filterDefinitions.has(parent.localName)) { definitionContent = true; break; }
+    }
+    if (definitionContent) continue;
+    enqueue(element);
+    const style = element.getAttribute('style') || '';
+    if (element.hasAttribute('filter') || /(?:^|;)\s*filter\s*:/.test(style)) softenFilteredGeometry(element, definitions);
+  }
+  for (let index = 0; index < pending.length && visited.size < 60000; index++) {
+    const id = pending[index];
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const definition = definitions.get(id);
+    if (!definition) continue;
+    const elements = [definition, ...definition.querySelectorAll('*')];
+    for (const element of elements) {
+      const style = element.getAttribute('style') || '';
+      if (element.hasAttribute('filter') || /(?:^|;)\s*filter\s*:/.test(style)) softenFilteredGeometry(element, definitions);
+      enqueue(element);
+    }
+  }
+}
+
+function repairFigmaDropShadowAlpha(definitions: ReadonlyMap<string, Element>) {
+  for (const definition of definitions.values()) {
+    if (definition.namespaceURI !== namespace || definition.localName !== 'filter') continue;
+    const primitives = [...definition.children];
+    const repairs = figmaDropShadowAlphaRepairs(primitives.map(primitive => ({
+      localName: primitive.localName,
+      input: primitive.getAttribute('in'),
+      input2: primitive.getAttribute('in2'),
+      result: primitive.getAttribute('result'),
+      operator: primitive.getAttribute('operator'),
+      values: primitive.getAttribute('values'),
+    })));
+    for (const [index, input] of repairs) primitives[index].setAttribute('in', input);
+  }
+}
 
 function checkLinks(value: string) {
   const clean = value.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -29,7 +146,7 @@ function parse(source: string, warnings: Set<string>) {
   if (elements.length > 60000) throw new Error('矢量节点过多，请按画板导出。');
   for (const el of elements) {
     if (el.namespaceURI !== namespace || /^(?:script|foreignObject|animate.*|set|discard|iframe|audio|video)$/i.test(el.localName)) {
-      el.remove(); warnings.add('已忽略 SVG 动态或嵌入网页内容，请检查背景模糊等效果。'); continue;
+      el.remove(); warnings.add('已跳过 SVG 动画、背景模糊或嵌入网页内容；相关区域可能与原稿不同，请检查预览。'); continue;
     }
     if (el.localName === 'style') checkLinks(el.textContent || '');
     for (const a of Array.from(el.attributes)) {
@@ -97,6 +214,10 @@ export function inspectSvg(source: string, meta: DesignNode | undefined, options
   if (meta) indexNode(meta);
   const definitions = new Map<string, Element>();
   for (const element of root.querySelectorAll('[id]')) definitions.set(element.id, element);
+  if (options.split === 'fidelity') {
+    repairReferencedFilters(root, definitions);
+    repairFigmaDropShadowAlpha(definitions);
+  }
   const imageCache = new Map<string, boolean>();
   function hasEmbeddedImage(element: Element, seen = new Set<string>()): boolean {
     if (element.localName === 'image') return true;
@@ -126,15 +247,18 @@ export function inspectSvg(source: string, meta: DesignNode | undefined, options
     const id = el.getAttribute('data-node-id') || '';
     const node = index.get(id);
     if (node?.visible === false || el.getAttribute('display') === 'none') return;
+    if (el.localName === 'text' && el.getAttribute('visibility') === 'hidden' && el.parentElement?.hasAttribute('data-sanmao-editable')) return;
     const child = [...el.children].filter(c => graphic.has(c.localName));
     const label = node?.name || el.getAttribute('data-name') || el.id;
     const wrapper = el === root || (depth === 1 && (node === meta && !!meta || onlyChild));
     const style = el.getAttribute('style') || '';
     const effects = el.hasAttribute('filter') || /(?:opacity|filter)\s*:/.test(style) || Number(el.getAttribute('opacity') ?? '1') < 1;
+    const filtered = el.hasAttribute('filter') || /(?:^|;)\s*filter\s*:/.test(style);
+    if (options.split === 'fidelity' && filtered) softenFilteredGeometry(el, definitions);
     const composite = options.split === 'fidelity' && !wrapper && (el.hasAttribute('mask') ||
       /(?:mask|mix-blend-mode|isolation)\s*:/.test(style) || (el.hasAttribute('clip-path') && child.length > 1 &&
         !el.querySelector('text') && ![...el.querySelectorAll('[data-node-id]')].some(c => index.get(c.getAttribute('data-node-id') || '')?.type === 'TEXT')));
-    const retain = el !== root && (effects || composite || (!wrapper && options.split === 'groups' && (!!label || child.length > 1)));
+    const retain = el !== root && (effects || composite || el.hasAttribute('data-sanmao-editable') || (!wrapper && options.split === 'groups' && (!!label || child.length > 1)));
     if (group.has(el.localName) && !atomic.has(node?.type ?? '') && !retain) {
       const section = !wrapper && child.length > 1 && label ? sectionName(cleanLabel(label, '')) : '';
       for (const c of child) visit(c, depth + 1, context || section);
@@ -152,6 +276,11 @@ export function inspectSvg(source: string, meta: DesignNode | undefined, options
     if (parts.length > FIGMA_LIMIT.layers) throw new Error('可拆元素超过 600 个，请改为按组拆分或选更小的画板。');
   }
   visit(root, 0, '');
+  if (!meta) {
+    const nativeText = [...root.querySelectorAll('text')].filter(t => t.textContent?.trim() && !t.closest('defs,clipPath,mask,metadata,[display="none"]'));
+    if (!nativeText.length) warnings.add('未检测到原生文字。若画面中有字，可能已转曲或合并成图片。请用保字插件重导，或在 Figma 导出 SVG 时关闭「轮廓化文本」。');
+    else if (nativeText.length > parts.filter(p => p.text).length) warnings.add('部分文字已合并进原稿组或特效组。可改用「动画元素」或单独导出文字所在的图层。');
+  }
   measureReadback(root, parts, width, height, meta);
   return { width, height, parts, warnings, serialize: serializer(root, definitions) };
 }

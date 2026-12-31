@@ -1,0 +1,114 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:18px;background:var(--figma-color-bg,#fff);color:var(--figma-color-text,#151721);font:13px/1.6 Inter,system-ui,sans-serif}h1{font-size:18px;margin:0}p{margin:6px 0 12px;color:var(--figma-color-text-secondary,#626679)}button,a{display:block;text-align:center;font:inherit;text-decoration:none;border:none;border-radius:8px;padding:9px;cursor:pointer;overflow-wrap:anywhere}button{background:#5945d6;color:white;font-weight:600;width:100%}button:disabled{opacity:.5;cursor:default}a{margin:0 0 7px;color:var(--figma-color-text);background:var(--figma-color-bg-secondary,#f1f1fa);border:1px solid var(--figma-color-border,#e1e1ea);text-align:left}a:hover,a:focus-visible{border-color:#8776fc}small{display:block;opacity:.82}#status{margin:10px 0}#out{max-height:207px;overflow:auto}
+</style><h1>sanmao鸽 · AE 保字导出</h1><p>先在画布选中画板，再导出。SVG 保留原生文字，并匹配同一画板的原稿字形。本地运行，不用 API 令牌，也不消耗 Figma REST 接口额度。</p><button id="run" disabled>请在画布中选择画板</button><div id="status" role="status"></div><div id="out"></div>
+<script>
+const run = document.getElementById('run');
+const progress = document.getElementById('status');
+const out = document.getElementById('out');
+let count = 0, busy = false;
+function update() {
+  run.disabled = busy || !count || count > 48;
+  run.textContent = busy ? '正在导出…' : !count ? '请先选中画板' : count > 48 ? '最多支持 48 个画板' : `导出 ${count} 个画板`;
+}
+function unique(entries, key) {
+  const map = new Map();
+  for (const entry of entries) {
+    const id = key(entry);
+    if (id) map.set(id, map.has(id) ? null : entry);
+  }
+  return map;
+}
+function parse(source) {
+  const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+  if (doc.documentElement.localName !== 'svg' || doc.querySelector('parsererror')) throw Error('Figma SVG 解析失败');
+  return doc.documentElement;
+}
+function build(art) {
+  const svg = parse(art.live);
+  const editable = [...svg.querySelectorAll('text')].filter(x => x.textContent.trim() && !x.closest('defs,mask,clipPath,metadata'));
+  const original = unique(svg.querySelectorAll('[id]'), x => x.id);
+  const normalize = text => text.replace(/\s/g, '');
+  const styles = unique(art.styles, x => x.name);
+  const byContent = unique(art.styles, x => normalize(x.value));
+  let shapes = new Map();
+  if (art.outline) {
+    try {
+      const outlined = parse(art.outline);
+      if (['width', 'height', 'viewBox'].every(k => svg.getAttribute(k) === outlined.getAttribute(k))) {
+        shapes = unique(outlined.querySelectorAll('[id]'), x => x.id);
+      }
+    } catch (_) { /* Unusable outline: leave the live SVG untouched. */ }
+  }
+  let matched = 0;
+  for (const text of editable) {
+    const value = normalize(text.textContent);
+    const entry = styles.get(text.id) || byContent.get(value);
+    if (entry && normalize(entry.value) === value) {
+      if (entry.font) text.setAttribute('data-sanmao-font', entry.font);
+      if (entry.leading > 0) text.setAttribute('data-sanmao-leading', String(entry.leading));
+      if (entry.align) text.setAttribute('data-sanmao-align', entry.align);
+      if (entry.mixed) text.setAttribute('data-sanmao-mixed', '1');
+    }
+    // Never replace a title on the basis of content alone: same words can have different art.
+    const shape = shapes.get(text.id);
+    if (!shape || original.get(text.id) !== text || !['g', 'path'].includes(shape.localName) ||
+        shape.closest('defs,mask,clipPath,metadata') || shape.parentElement?.id !== text.parentElement?.id || !text.parentNode) continue;
+    const group = svg.ownerDocument.createElementNS(svg.namespaceURI, 'g');
+    group.id = text.id;
+    group.setAttribute('data-name', text.id);
+    group.setAttribute('data-sanmao-editable', '1');
+    const copy = svg.ownerDocument.importNode(shape, true);
+    copy.removeAttribute('id');
+    text.setAttribute('visibility', 'hidden');
+    text.removeAttribute('id');
+    text.parentNode.replaceChild(group, text);
+    group.append(copy, text);
+    matched++;
+  }
+  const asBlob = data => new Blob([data], { type: 'image/svg+xml;charset=utf-8' });
+  let blob = asBlob(new XMLSerializer().serializeToString(svg));
+  if (blob.size > 48 * 1024 * 1024) { blob = asBlob(art.live); matched = 0; }
+  if (blob.size > 48 * 1024 * 1024) throw Error('导出文件超过 48 MB，请拆小画板');
+  return { blob, text: editable.length, matched };
+}
+function addBoard(art, index) {
+  const result = build(art);
+  const name = art.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 88) || '画板';
+  const a = document.createElement('a'), small = document.createElement('small');
+  a.download = `${String(index).padStart(2,'0')} - ${name}.svg`;
+  a.textContent = '↓  ' + a.download;
+  small.textContent = result.text ? `${result.text} 处原生文字 · ${result.matched} 处匹配 Figma 字形` : '未发现原生文字，请检查源文件是否已转曲。';
+  a.append(small);
+  a.href = URL.createObjectURL(result.blob);
+  out.append(a);
+}
+function failure(message) {
+  const d = document.createElement('div');
+  d.textContent = message;
+  out.append(d);
+}
+window.onmessage = e => {
+  const m = e.data?.pluginMessage;
+  if (e.source !== parent || !m) return;
+  if (m.kind === 'selection') { count = m.count; update(); }
+  else if (m.kind === 'progress') progress.textContent = `正在导出 ${m.index} / ${m.total}`;
+  else if (m.kind === 'failure') failure(m.message);
+  else if (m.kind === 'board') {
+    try { addBoard(m.art, m.index); } catch (error) { failure(error.message); }
+  } else if (m.kind === 'done') {
+    busy = false;
+    progress.textContent = out.querySelector('a') ? '点击文件名保存 SVG，拖入「动画分层」→「本地 SVG」，下载 AE 动画包。' : '没有可导出的画板。';
+    update();
+  }
+};
+run.onclick = () => {
+  for (const link of out.querySelectorAll('a')) URL.revokeObjectURL(link.href);
+  out.replaceChildren();
+  progress.textContent = '';
+  busy = true;
+  update();
+  parent.postMessage({pluginMessage: {kind: 'export'}}, '*');
+};
+parent.postMessage({pluginMessage: {kind: 'ready'}}, '*');
+</script></html>
