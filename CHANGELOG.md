@@ -1,3 +1,11 @@
+# 0.7.118 Figma、After Effects 与 Agent 工作流改进
+
+- 新增 Figma 到 After Effects 的图层化导出并提升图层还原度；改进 PS2AE 素材预览、Alpha Matte 传递和 After Effects 冷启动导入，并扩展可编辑动效技能。
+- 扩展 MCP 受控授权、自定义模型选择、授权模型与工具检索及视频任务恢复；完善 Agent 定时任务、工作区、画布和启动体验。
+- 修复更新包 404 回退与发布资产校验，改进素材存储目录选择及图片结果布局。
+
+完整安装包、校验值和构建来源见 [GitHub Release v0.7.118](https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.118)。
+
 # 0.7.117 画布媒体恢复与 PS2AE 动画改进
 
 - 增强画布图片归档、恢复和多浏览器同步保护，降低素材缺失及并发保存造成的数据丢失。

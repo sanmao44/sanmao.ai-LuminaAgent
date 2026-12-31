@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "latestVersion": "0.7.117",
-  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.117",
+  "latestVersion": "0.7.118",
+  "releaseUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/tag/v0.7.118",
   "projectUrl": "https://github.com/sanmao44/sanmao.ai-LuminaAgent",
-  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
+  "packageUrl": "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.118/SANMAO.AI-0.7.118.zip",
   "mirrorUrls": [
-    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
-    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip",
-    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.117/SANMAO.AI-0.7.117.zip"
+    "https://ghfast.top/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.118/SANMAO.AI-0.7.118.zip",
+    "https://gh-proxy.com/https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.118/SANMAO.AI-0.7.118.zip",
+    "https://github.com/sanmao44/sanmao.ai-LuminaAgent/releases/download/v0.7.118/SANMAO.AI-0.7.118.zip"
   ],
-  "sha256": "511d43786b2b22aff0396af6a5cbbe21793b6a1bbe087a4cd38a05551651ceca",
+  "sha256": "e80de5ba8cb92e086128952c9a0399795e5d9d7c63fd47062f584188d6324516",
   "notes": [
-    "增强画布图片归档、恢复和多浏览器同步保护，降低素材缺失及并发保存造成的数据丢失。",
-    "扩展 PS2AE 导入、图层检查和 AE 动效流程，支持更完整的结构检查、定位与运动处理。",
-    "改进 Agent 请求路由、项目隔离开发、定时任务与搜索，并增强执行失败后的恢复能力。"
+    "新增 Figma 到 After Effects 的图层化导出并提升图层还原度，改进 PS2AE 素材预览、Alpha Matte 传递与导入稳定性。",
+    "扩展 MCP 受控授权、自定义模型选择、模型和工具检索及视频任务恢复，并完善 Agent 定时任务、工作区与画布流程。",
+    "修复更新包下载回退和 SHA-256 校验边界，优化启动体验、图片结果布局与素材存储目录设置。"
   ]
 }
