@@ -15,7 +15,8 @@ export async function fetchBoards({ key, node }: DesignLink, token: string, sign
     `files/${key}/nodes?ids=${encodeURIComponent(node)}`)).nodes?.[node]?.document
     : (await api<{ document: DesignNode }>(`files/${key}`)).document;
   const boards = artboards(root);
-  // One vector render per board, in a single batched request, not one API call per layer.
+  // The JSON node is the editable manuscript. Outline just the reference artwork so a missing
+  // browser font cannot change the PSD or its backup layer. data-node-id joins the two.
   const params = new URLSearchParams({ ids: boards.map(b => b.id).join(','), format: 'svg', svg_include_id: 'true',
     svg_include_node_id: 'true', svg_outline_text: 'true', use_absolute_bounds: 'true', contents_only: 'true' });
   const { images } = await api<{ images: Record<string, string | null> }>(`images/${key}?${params}`);

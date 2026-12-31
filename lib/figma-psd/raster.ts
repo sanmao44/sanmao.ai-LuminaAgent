@@ -1,4 +1,4 @@
-import type { DesignPorts, MotionLayer, MotionBoard } from '@/packages/contracts/figma-psd';
+import type { DesignPorts, MotionLayer, MotionBoard, PixelBounds } from '@/packages/contracts/figma-psd';
 import { FIGMA_LIMIT } from '@/packages/contracts/figma-psd';
 import { visibleBounds } from '@/packages/tool-runtime/figma-psd';
 import { inspectSvg } from './svg';
@@ -24,6 +24,30 @@ async function paint(ctx: CanvasRenderingContext2D, svg: string, signal: AbortSi
   } finally { URL.revokeObjectURL(url); signal.removeEventListener('abort', abort); }
 }
 
+// Keep the original viewport for gradients, percentages and antialiasing. A clipped
+// read is just an optimization: if its inner edges touch paint, scan the full surface.
+function readLayer(ctx: CanvasRenderingContext2D, region?: PixelBounds): Pick<MotionLayer, 'bounds' | 'pixels'> | undefined {
+  const { width, height } = ctx.canvas;
+  const area = region || { left: 0, top: 0, width, height };
+  const rgba = ctx.getImageData(area.left, area.top, area.width, area.height).data;
+  const local = visibleBounds(rgba, area.width, area.height);
+  if (region && (!local ||
+    (area.left > 0 && !local.left) || (area.top > 0 && !local.top) ||
+    (area.left + area.width < width && local.left + local.width === area.width) ||
+    (area.top + area.height < height && local.top + local.height === area.height))) return readLayer(ctx);
+  if (!local) return;
+  const bounds = { ...local, left: local.left + area.left, top: local.top + area.top };
+  const stride = local.width * 4, length = stride * local.height;
+  const pixels = length === rgba.length ? rgba : new Uint8ClampedArray(length);
+  if (pixels !== rgba) {
+    for (let row = 0; row < local.height; row++) {
+      const start = ((row + local.top) * area.width + local.left) * 4;
+      pixels.set(rgba.subarray(start, start + stride), row * stride);
+    }
+  }
+  return { bounds, pixels };
+}
+
 export const renderBoard: DesignPorts['render'] = async (svg, source, options, signal, report) => {
   const { width, height, parts, serialize, warnings } = inspectSvg(svg, source.root, options);
   const ctx = surface(width, height);
@@ -33,24 +57,12 @@ export const renderBoard: DesignPorts['render'] = async (svg, source, options, s
     for (const [i, part] of parts.entries()) {
       signal.throwIfAborted(); report(`渲染 ${i + 1} / ${parts.length}`);
       await paint(ctx, serialize(part.item), signal);
-      // A scaled probe can lose hairlines, detached dots and faint shadows. Read alpha at
-      // the actual output resolution so each AE anchor is at the real content center.
-      const rgba = ctx.getImageData(0, 0, width, height).data;
-      const bounds = visibleBounds(rgba, width, height);
-      if (!bounds) continue;
-      const length = bounds.width * bounds.height * 4;
-      byteCount += length;
+      const channel = readLayer(ctx, part.rasterBounds);
+      if (!channel) continue;
+      byteCount += channel.pixels.byteLength;
       if (byteCount > FIGMA_LIMIT.layerBytes) throw new Error('分层数据超过 160 MB，请改为 1× 或按组拆分。');
-      const pixels = length === rgba.length ? rgba : new Uint8ClampedArray(length);
-      if (pixels !== rgba) {
-        const stride = bounds.width * 4;
-        for (let y = 0; y < bounds.height; y++) {
-          const start = ((y + bounds.top) * width + bounds.left) * 4;
-          pixels.set(rgba.subarray(start, start + stride), y * stride);
-        }
-      }
       const name = String(layers.length + 1).padStart(3, '0') + '  ' + part.name;
-      layers.push({ name, bounds, pixels, text: part.text, section: part.section, image: part.image });
+      layers.push({ name, ...channel, text: part.text, section: part.section, image: part.image });
       if ((i + 1) % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
   } finally { ctx.canvas.width = 0; }

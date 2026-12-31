@@ -30,7 +30,8 @@ async function transfer(url: string, signal: AbortSignal, options: {
       const wait = Number(response.headers.get('Retry-After'));
       throw new Error('Figma 接口已限流。' + (wait > 0 ? `约 ${Math.ceil(wait / 60)} 分钟后再试，` : '请稍后重试，') + '也可直接导入 SVG。');
     }
-    if (token && [401, 403].includes(response.status)) throw new Error('Figma API 未接受令牌（HTTP 401/403）。可能是令牌失效、缺少 file_content:read 权限，或账号没有此文件的读取权。');
+    if (token && response.status === 401) throw new Error('Figma 令牌无效或已失效（HTTP 401）。请在独立工具中点“更改”重新输入，只需 file_content:read 权限。不要把令牌发到聊天。');
+    if (token && response.status === 403) throw new Error('Figma 拒绝读取（HTTP 403）。请检查令牌有 file_content:read 权限，且令牌所属账号能打开这个文件。无需把令牌发到聊天。');
     if (token && response.status === 404) throw new Error('Figma 找不到该文件，或当前账号无权读取；请检查链接、令牌所属账号和文件分享权限。');
     if (response.status === 413) throw new Error('画板文件超过大小限制，请选择单独的图层组。');
     if (!response.ok || !response.body) {

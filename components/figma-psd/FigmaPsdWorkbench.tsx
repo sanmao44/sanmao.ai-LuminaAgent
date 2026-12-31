@@ -16,6 +16,11 @@ import { MotionPreview } from './MotionPreview';
 import s from './workbench.module.css';
 
 type Mode = 'svg' | 'link';
+const strategies = [
+  { value: 'elements', label: '动画元素', hint: '拆出独立元素，方便分别做动画。复杂插画会产生更多图层。' },
+  { value: 'groups', label: '原稿分组', hint: '以原稿中的组为单位导出，适合整体移动版块。组内文字不再单独拆出。' },
+  { value: 'fidelity', label: '画面保真', hint: '合并复杂效果与蒙版，集中整理文字。被前景遮挡的字保留原位。' },
+] as const;
 const sampleImage = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sampleSvg);
 
 export default function FigmaPsdWorkbench({ portable = false }: { portable?: boolean }) {
@@ -23,7 +28,7 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
   const [url, setUrl] = useState('');
   const { token, remember, saved, showAuth, setShowAuth, saving, storageError, update } = useFigmaConnection();
   const [dark, setDark] = useState(false);
-  const [options, setOptions] = useState<DesignOptions>({ scale: 1, split: 'elements' });
+  const [options, setOptions] = useState<DesignOptions>({ scale: 1, split: 'fidelity' });
   const [output, setOutput] = useState('ae');
   const [boards, setBoards] = useState<MotionBoard[]>([]);
   const [example, setExample] = useState(false);
@@ -48,13 +53,20 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
   }
 
   function download(list: MotionBoard[], ae: boolean) {
-    try { setStatus('已请求下载 ' + downloadBundle(list, ae) + '，请查看浏览器下载列表。'); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : '导出失败，请降低倍率后再试。'); }
+    try {
+      const filename = downloadBundle(list, ae);
+      setStatus('已请求下载 ' + filename + '，请查看浏览器下载列表。');
+      return filename;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '导出失败，请降低倍率后再试。');
+      return '';
+    }
   }
 
   async function run(demo = false) {
     if (controller.current) return;
     const abort = new AbortController(); controller.current = abort;
+    const started = performance.now();
     setBusy(true); setError(''); setStatus('正在准备…');
     try {
       const link = !demo && mode === 'link';
@@ -65,13 +77,18 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
       abort.signal.throwIfAborted();
       const { boards: ready, errors } = result;
       setExample(demo); setBoards(ready);
-      setStatus('已生成 ' + ready.length + ' 个画板，' + ready.reduce((n, b) => n + b.layers.length, 0) + ' 个独立图层。');
+      const layers = ready.reduce((n, board) => n + board.layers.length, 0);
+      const text = ready.flatMap(board => board.layers).filter(layer => layer.text);
+      const folders = ready.reduce((n, board) => n + (board.folders?.length ?? 0), 0);
+      const preserved = text.filter(layer => layer.text?.preserveAppearance).length;
       setError(errors.length ? '以下画板未导出，其他画板可手动下载：\n' + errors.join('\n') : '');
-      if (!demo && !errors.length && output !== 'preview') download(ready, output === 'ae');
+      const filename = !demo && !errors.length && output !== 'preview' ? download(ready, output === 'ae') : '';
+      const spent = Math.max(0, (performance.now() - started) / 1000).toFixed(1);
+      setStatus(`${demo ? '示例已拆分' : '拆分完成'} · ${ready.length} 个画板 · ${layers} 个图层${folders ? ` · ${folders} 组` : ''} · 识别 ${text.length} 处文字${preserved ? `（${preserved} 处优先保留外观）` : ''} · ${spent} 秒${filename ? ' · 已请求下载 ' + filename : ''}`);
     } catch (cause) {
       setError(abort.signal.aborted ? '' : cause instanceof Error ? cause.message : '转换失败，请重试。');
       setStatus(abort.signal.aborted ? '已停止处理。' : '');
-      if (cause instanceof Error && cause.message.includes('令牌失效')) setShowAuth(true);
+      if (cause instanceof Error && (cause.message.includes('HTTP 401') || cause.message.includes('令牌失效'))) setShowAuth(true);
     } finally { controller.current = null; setBusy(false); }
   }
 
@@ -86,6 +103,7 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
     setStatus(''); setError(''); setBoards([]);
     requestAnimationFrame(() => sourceInput.current?.focus());
   }
+  const strategy = strategies.find(item => item.value === options.split);
   const ready = mode === 'link' ? !!url.trim() && !!token.trim() : !!files.length;
   return <main className={s.page} onDragOver={e => { e.preventDefault(); if (!busy && e.dataTransfer.types.includes('Files')) setDrag(true); }}
     onDragLeave={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDrag(false); }} onDrop={onDrop}>
@@ -125,10 +143,14 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
                 <span>{files.length ? files.map(f => f.name).join('、') : '支持多选，无需 Figma 令牌'}</span></button>
               <p className={s.help}>Figma 选中画板 → 导出 SVG。建议勾选「包含 id 属性」，以保留更多图层名称。</p>
             </>}
+            <div className={s.label}>分层方式</div>
+            <div role="group" aria-label="分层方式" className={s.strategies}>
+              {strategies.map(({ value, label }) => <button key={value} type="button" aria-pressed={options.split === value}
+                onClick={() => setOptions(o => ({ ...o, split: value }))}>{label}</button>)}
+            </div>
+            <p className={s.help}>{options.split === 'fidelity' && options.organize === false
+              ? '合并复杂效果与蒙版，文字留在原位。' : strategy?.hint}</p>
             <div className={s.options}>
-              <div>拆分方式<SelectMenu<DesignOptions['split']> ariaLabel="拆分方式" value={options.split} disabled={busy}
-                className={s.select} menuClassName={s.menu} onChange={split => setOptions(o => ({ ...o, split }))}
-                options={[{ value:'elements', label:'按可见元素' }, { value:'groups', label:'按组拆分' }]}/></div>
               <div>输出倍率<SelectMenu<DesignOptions['scale']> ariaLabel="输出倍率" value={options.scale} disabled={busy}
                 className={s.select} menuClassName={s.menu} onChange={scale => setOptions(o => ({ ...o, scale }))}
                 options={[{ value:1, label:'1× 原尺寸' }, { value:2, label:'2× 放大' }]}/></div>
@@ -136,7 +158,7 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
                 className={s.select} menuClassName={s.menu} onChange={setOutput}
                 options={[{ value:'ae', label:'下载 AE 包' }, { value:'psd', label:'下载 PSD' }, { value:'preview', label:'仅预览' }]}/></div>
             </div>
-            <label className={s.check}><input type="checkbox" checked={options.organize !== false} onChange={e => setOptions({...options, organize: e.target.checked})}/>智能分组（最多 5 组，保留图层顺序）</label>
+            <label className={s.check}><input type="checkbox" checked={options.organize !== false} onChange={e => setOptions({...options, organize: e.target.checked})}/>智能分组（每板最多 5 组，保留遮挡关系）</label>
             <button disabled={!ready} className={s.primary} type="submit"><WorkspaceIcon name={output === 'preview' ? 'preview' : 'download'} size={17}/>{busy ? '正在拆分…' : output === 'preview' ? '拆分并预览' : output === 'ae' ? '拆分并下载 AE 动画包' : '拆分并下载分层 PSD'}</button>
           </fieldset>
         </form>
@@ -150,7 +172,7 @@ export default function FigmaPsdWorkbench({ portable = false }: { portable?: boo
       <details className={s.notes}><summary>读取授权和导出范围</summary>
         <p>Figma 链接读取需要你自己的 Figma API 令牌。这不是 SANMAO 平台授权。Figma 网页登录不会自动授权独立工具。这与 SANMAO 平台账号或套餐权限无关。用能打开原稿的 Figma 账号，在设置 → 安全 → 个人访问令牌中只选 file_content:read。请勿把令牌发到聊天或放进链接。</p>
         <p>令牌仅用于浏览器直连 api.figma.com。本机服务可转发画板 SVG 的临时下载地址，不接收令牌。加密记录只在当前浏览器和地址下可用，独立版与平台版不共享。公用设备请勿勾选，隐私窗口关闭后可能丢失。</p>
-        <p>按可见画板输出，隐藏层不导出。已合并的位图不会再拆开。滤镜或透明度组可能合成一层，混合模式和背景模糊可能与原稿不同。每批最多 48 个画板，每板 600 层、2400 万像素。</p>
+        <p>画面保真策略先保留复杂蒙版/效果组，按实际像素判断遮挡关系，只将不影响前景的文字归到上方。文件夹只包含连续图层。文字必须在 Figma 节点可读；本地 SVG 文字若已转成路径就无法还原字稿。每批最多 48 个画板，每板 600 层、2400 万像素。</p>
         <p>设计与开发：sanmao鸽。工具不会给导出的 PSD 或 AE 素材添加水印。原稿及素材权利归各自权利人，Figma、Adobe 和 After Effects 为各自权利人的商标。</p>
       </details>
       <footer className={s.footer}>© 2026 sanmao鸽 · 保留所有权利</footer>

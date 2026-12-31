@@ -26,10 +26,11 @@ export function MotionPreview({ boards, demo, download }: { boards: MotionBoard[
   function layerRow(index: number) {
     const layer = active.layers[index];
     const off = hidden.has(index);
-    return <button type="button" key={index} className={s.layer} title={layer.name} aria-pressed={!off}
+    const type = layer.text ? (layer.text.preserveAppearance ? '文字 · 保留原稿外观' : '文字 · AE 导入时检查字体') : '';
+    return <button type="button" key={index} className={s.layer} title={type ? `${type}：${layer.name}` : layer.name} aria-pressed={!off}
       aria-label={(off ? '显示 ' : '隐藏 ') + layer.name} onClick={() => toggle(index)}>
       <WorkspaceIcon name={off ? 'hidden' : 'preview'} size={16}/>
-      <span>{layer.name.replace(/^\d+\s+/, '')}</span><small>{layer.bounds.width} × {layer.bounds.height}</small>
+      <span>{type && <b className={s.type}>{layer.text?.preserveAppearance ? 'T·原' : 'T'}</b>}{layer.name.replace(/^\d+\s+/, '')}</span><small>{layer.bounds.width} × {layer.bounds.height}</small>
     </button>;
   }
   function layerTree() {
@@ -72,6 +73,6 @@ export function MotionPreview({ boards, demo, download }: { boards: MotionBoard[
     </div>
     {active.warnings.map(w => <p className={s.warning} key={w}><WorkspaceIcon name="warning" size={15}/>{w}</p>)}
     <p className={s.instruction}><strong>导入 AE</strong>　完整解压，选择「文件 → 脚本 → 运行脚本文件」，打开 <code>Import-to-AE.jsx</code>。每板生成 25 fps、10 秒的合成。</p>
-    <p className={s.help}>PSD 是透明像素层。能读到原始文字时，会尝试添加默认关闭的 [T] 文字副本，替换前请检查字体和排版。也可直接导入 PSD，选择「合成 - 保持图层大小」。</p>
+    <p className={s.help}>单独下载的 PSD 保留原稿像素。用 AE 脚本导入时，T 代表可尝试转为原生文字，T·原代表优先保留外观。字体缺失、排版偏差或效果复杂时，原层保持可见，可在 [T backup] 副本上改字。</p>
   </section>;
 }

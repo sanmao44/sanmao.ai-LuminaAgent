@@ -1,23 +1,14 @@
-import { FIGMA_LIMIT, type ArtworkText, type DesignNode, type DesignOptions } from '@/packages/contracts/figma-psd';
+import { FIGMA_LIMIT, type ArtworkText, type DesignNode, type DesignOptions, type PixelBounds } from '@/packages/contracts/figma-psd';
 import { cleanLabel } from '@/packages/tool-runtime/figma-psd';
+import { sectionName } from '@/packages/tool-runtime/figma-motion-folders';
+import { textInfo } from './svg-text';
+import { measureReadback } from './svg-readback';
 
 const namespace = 'http://www.w3.org/2000/svg';
 const graphic = new Set(['g', 'svg', 'a', 'rect', 'path', 'image', 'text', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'use', 'switch']);
 const group = new Set(['svg', 'a', 'g']);
 const atomic = new Set(['TEXT', 'VECTOR', 'STAR', 'POLYGON', 'RECTANGLE', 'ELLIPSE', 'BOOLEAN_OPERATION', 'LINE']);
-type Part = { item: Element; name: string; text?: ArtworkText; section?: string; image?: boolean };
-
-function textInfo(el: Element, node: DesignNode | undefined, scale: number): ArtworkText | undefined {
-  const value = node?.type === 'TEXT' ? node.characters : el.localName === 'text' ? el.textContent : '';
-  if (!value?.trim()) return;
-  const solid = node?.fills?.find(f => f.visible !== false && f.type === 'SOLID')?.color;
-  const hex = /^#([\da-f]{6})$/i.exec(el.getAttribute('fill') || '')?.[1];
-  const size = node?.style?.fontSize || parseFloat(el.getAttribute('font-size') ?? '');
-  const leading = node?.style?.lineHeightPx;
-  return { value, font: node?.style?.fontPostScriptName || el.getAttribute('font-family') || undefined,
-    size: size > 0 ? size * scale : undefined, leading: leading ? leading * scale : undefined,
-    color: solid ? [solid.r, solid.g, solid.b] : hex ? [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255) : undefined };
-}
+type Part = { item: Element; node?: DesignNode; name: string; text?: ArtworkText; section?: string; image?: boolean; rasterBounds?: PixelBounds };
 
 function checkLinks(value: string) {
   const clean = value.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -55,11 +46,10 @@ function parse(source: string, warnings: Set<string>) {
 
 // Keep ancestor transforms, clip paths and masks, but never paint sibling artwork. Only collect the
 // referenced definitions: a large embedded photograph need not be decoded again for every letter.
-function serializer(root: Element) {
+function serializer(root: Element, refs: Map<string, Element>) {
   const xml = new XMLSerializer();
   const cssText = [...root.querySelectorAll('style')].map(el => xml.serializeToString(el)).join('');
-  const refs = new Map<string, Element>();
-  for (const el of root.querySelectorAll('[id]')) refs.set(el.id, el);
+  const cache = new Map<string, string>();
   return (item: Element) => {
     let branch = item.cloneNode(true) as Element;
     for (let parent = item.parentElement; parent && parent !== root; parent = parent.parentElement) {
@@ -75,7 +65,8 @@ function serializer(root: Element) {
         const id = match[1], definition = refs.get(id);
         if (seen.has(id) || !definition || item.contains(definition) || definition.contains(item)) continue;
         seen.add(id);
-        const content = xml.serializeToString(definition);
+        const content = cache.get(id) ?? xml.serializeToString(definition);
+        cache.set(id, content);
         defs.push(content); collect(content, depth + 1);
       }
     }
@@ -138,22 +129,29 @@ export function inspectSvg(source: string, meta: DesignNode | undefined, options
     const child = [...el.children].filter(c => graphic.has(c.localName));
     const label = node?.name || el.getAttribute('data-name') || el.id;
     const wrapper = el === root || (depth === 1 && (node === meta && !!meta || onlyChild));
-    const effects = el.hasAttribute('filter') || !!el.getAttribute('style')?.match(/(?:opacity|filter)\s*:/) || Number(el.getAttribute('opacity') ?? '1') < 1;
-    const retain = el !== root && (effects || (!wrapper && options.split === 'groups' && (!!label || child.length > 1)));
+    const style = el.getAttribute('style') || '';
+    const effects = el.hasAttribute('filter') || /(?:opacity|filter)\s*:/.test(style) || Number(el.getAttribute('opacity') ?? '1') < 1;
+    const composite = options.split === 'fidelity' && !wrapper && (el.hasAttribute('mask') ||
+      /(?:mask|mix-blend-mode|isolation)\s*:/.test(style) || (el.hasAttribute('clip-path') && child.length > 1 &&
+        !el.querySelector('text') && ![...el.querySelectorAll('[data-node-id]')].some(c => index.get(c.getAttribute('data-node-id') || '')?.type === 'TEXT')));
+    const retain = el !== root && (effects || composite || (!wrapper && options.split === 'groups' && (!!label || child.length > 1)));
     if (group.has(el.localName) && !atomic.has(node?.type ?? '') && !retain) {
-      const section = !wrapper && child.length > 1 && label && !/^(?:group|frame|组|编组|画框|图层|layer)[ _-]*\d*$/i.test(label)
-        ? cleanLabel(label, '') : '';
+      const section = !wrapper && child.length > 1 && label ? sectionName(cleanLabel(label, '')) : '';
       for (const c of child) visit(c, depth + 1, context || section);
       return;
     }
     if (el === root) return;
-    if (effects && child.length > 1) warnings.add('带整体滤镜或透明度的组保留为单层，以维持叠加效果。');
+    if ((effects || composite) && child.length > 1) warnings.add('整体特效或蒙版组已合并，组内内容随外观保留。');
     const text = textInfo(el, node, options.scale);
-    const name = cleanLabel(label || text?.value || context, parts.length === 0 && el.localName === 'rect' ? '背景' : `图形 ${parts.length + 1}`);
+    if (text && (effects || composite)) text.preserveAppearance = true;
+    const title = options.split === 'fidelity' ? text?.value || label.replace(/^[*＊]\s*/, '') : label;
+    const full = el.localName === 'rect' && Number(el.getAttribute('width')) >= w * .94 && Number(el.getAttribute('height')) >= h * .94;
+    const name = cleanLabel(title || text?.value || context, !parts.length && full ? '背景' : `图形 ${parts.length + 1}`);
     const image = el.localName === 'image' || hasEmbeddedImage(el) || node?.fills?.some(f => f.type === 'IMAGE' && f.visible !== false);
-    parts.push({ item: el, name, text, section: context || undefined, image });
+    parts.push({ item: el, node, name, text, section: context || undefined, image });
     if (parts.length > FIGMA_LIMIT.layers) throw new Error('可拆元素超过 600 个，请改为按组拆分或选更小的画板。');
   }
   visit(root, 0, '');
-  return { width, height, parts, warnings, serialize: serializer(root) };
+  measureReadback(root, parts, width, height, meta);
+  return { width, height, parts, warnings, serialize: serializer(root, definitions) };
 }

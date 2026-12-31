@@ -8,7 +8,7 @@ const load = createTsRequire(process.cwd());
 const { parseDesignLink, artboards, safeBoardName, visibleBounds } = load('./packages/tool-runtime/figma-psd');
 const { FIGMA_LIMIT } = load('./packages/contracts/figma-psd');
 const { convertDesign } = load('./apps/api/figma-psd-application');
-const { planMotionFolders } = load('./packages/tool-runtime/figma-motion-folders');
+const { planMotionFolders, organizeMotionBoard } = load('./packages/tool-runtime/figma-motion-folders');
 const { fetchBoards, renderUrl } = load('./lib/figma-psd/figma');
 const { artworkReader } = load('./lib/figma-psd/transfer');
 const { buildCroppedPsdBytes } = load('./lib/image-layer-export');
@@ -50,7 +50,7 @@ test('workbench distinguishes Figma file access from SANMAO platform authorizati
 
 test('Figma API distinguishes rejected credentials and inaccessible file URLs', async t => {
   const previous=globalThis.fetch; t.after(()=>{globalThis.fetch=previous;});
-  for (const [status, pattern] of [[401,/令牌失效/],[403,/读取权/],[404,/令牌所属账号和文件分享权限/]]) {
+  for (const [status, pattern] of [[401,/令牌无效或已失效.*HTTP 401/],[403,/HTTP 403.*令牌所属账号能打开/],[404,/令牌所属账号和文件分享权限/]]) {
     globalThis.fetch=async()=>new Response('',{status});
     await assert.rejects(fetchBoards({key:'abcDEF123'},'test-read-only-token',new AbortController().signal),pattern);
   }
@@ -112,6 +112,25 @@ test('unnamed SVG layers get a few visual folders without reordering paint order
   assert.ok(folders.some(folder => /主体图形|信息图形|装饰图形/.test(folder.name)));
 });
 
+test('fidelity moves only non-overlapping text forward and keeps folder runs in paint order', () => {
+  const solid = (name, left, color, text = false) => ({ name, text: text ? { value: name, font: 'Arial', color: [1, 1, 1], size: 1 } : undefined,
+    bounds: { left, top: 0, width: 1, height: 1 }, pixels: new Uint8ClampedArray([...color, 255]) });
+  const layers = [solid('back', 0, [0,0,0]), solid('visible title', 2, [255,255,255], true),
+    solid('foreground', 0, [255,0,0]), solid('caption under foreground', 0, [255,255,255], true)];
+  const composite = items => {
+    const out = new Uint8Array(3 * 4);
+    for (const item of items) out.set(item.pixels, item.bounds.left * 4);
+    return [...out];
+  };
+  const board = { name: 'test', width: 3, height: 1, layers, warnings: [] };
+  const organized = organizeMotionBoard(board, true);
+  assert.deepEqual(organized.layers.map(layer => layer.name), ['back', 'foreground', 'visible title', 'caption under foreground']);
+  assert.deepEqual(composite(organized.layers), composite(layers));
+  const folders = planMotionFolders(organized.layers, 3, 1, true);
+  assert.ok(folders.length <= FIGMA_LIMIT.folders);
+  assert.ok(folders.every(folder => folder.first + folder.count <= organized.layers.length));
+});
+
 test('application finishes good boards and reports isolated SVG failures', async () => {
   const statuses=[];
   const source = value=>({name:value,async read(){if(value==='broken.svg')throw Error('fixture error');return value;}});
@@ -158,6 +177,8 @@ test('AE package preserves safe Chinese PSD names, import mode, and browser bund
   const jsx=aeScript([entry]);
   assert.match(jsx,/COMP_CROPPED_LAYERS/); assert.match(jsx,/new File\(dir\.fullName \+ '\/' \+ job\.file\)/);
   assert.doesNotMatch(jsx,/encodeURIComponent/); assert.match(jsx,/\[T\]/); assert.match(jsx,/moveBefore/);
+  assert.match(jsx,/getFontsByPostScriptName/); assert.match(jsx,/\[T backup\]/);
+  assert.match(jsx,/Math\.abs\(sx\/sy - 1\)/); assert.match(jsx,/original\.enabled = visible/);
   const bundle=makeBundle([entry],true); assert.equal(bundle.filename,'Figma-AE.zip');
   const files=unzipSync(bundle.bytes);
   assert.ok(files['01 - 环行计划.psd']); assert.ok(files['Import-to-AE.jsx']); assert.ok(files['README.txt']);
