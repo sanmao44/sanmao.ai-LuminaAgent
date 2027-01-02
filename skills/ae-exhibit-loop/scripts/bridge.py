@@ -32,19 +32,39 @@ def save(path, value):
         json.dump(value, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def running_ae():
+    command = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+               "Get-Process | Where-Object { $_.ProcessName -eq 'AfterFX' } | "
+               "ForEach-Object { '{0}|{1}' -f $_.Id,$_.Path }")
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True, encoding="utf-8-sig", errors="replace", timeout=12,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LoopError("无法确认 After Effects 进程状态，已取消启动以保护现有工程。") from exc
+    if result.returncode:
+        raise LoopError("无法确认 After Effects 进程状态，已取消启动以保护现有工程。")
+    entries = []
+    for line in result.stdout.splitlines():
+        pid, sep, path = line.partition("|")
+        if sep and pid.strip().isdigit():
+            entries.append((int(pid), Path(path.strip()) if path.strip() else None))
+    return entries
+
+
 def find_ae(active=False):
     from winreg import HKEY_LOCAL_MACHINE, OpenKey, QueryValue
     candidates = []
+    running = running_ae()
     if active:
-        running = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
-           "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Process -Name AfterFX -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"],
-           capture_output=True, encoding="utf-8-sig", errors="replace", timeout=12,
-           creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip().splitlines()
-        paths = [Path(x) for x in running if x.lower().endswith("afterfx.exe")]
-        if len(paths) != 1:
+        paths = [path for _, path in running if path and path.name.lower() == "afterfx.exe"]
+        if len(running) != 1 or len(paths) != 1:
             raise LoopError("当前合成模式需要唯一运行中的 AE 主进程。")
         candidates += paths
     else:
+        if running:
+            pids = ", ".join(str(pid) for pid, _ in running)
+            raise LoopError(f"检测到 AE 正在运行（PID {pids}），已跳过独立启动以避免并行占用内存。请使用当前合成或等现有 AE 任务结束。")
         try:
             with OpenKey(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\AfterFX.exe") as key:
                 candidates.append(Path(QueryValue(key,None).strip('"')))
@@ -70,39 +90,73 @@ def program(payload):
 
 
 def memory_headroom():
-    """MiB available above a reserve for AE's next render and local inspection."""
+    """Return physical/commit availability and MiB above a system reserve."""
     import ctypes
     class Status(ctypes.Structure):
         _fields_=[("length",ctypes.c_uint32),("load",ctypes.c_uint32)]+[
-            (name,ctypes.c_uint64) for name in ("total","free","limit","commit","space","address","extended")]
+            (name,ctypes.c_uint64) for name in ("total_phys","avail_phys","total_page_file",
+                "avail_page_file","total_virtual","avail_virtual","avail_extended")]
     info=Status()
     info.length=ctypes.sizeof(info)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
-        raise LoopError("无法读取可用内存，暂缓逐帧检查")
-    reserve=max(1536,min(4096,(info.total>>20)//8))
-    return (min(info.free,info.commit)>>20)-reserve
+        raise LoopError("无法读取可用内存，已取消 AE 启动。")
+    total=info.total_phys>>20
+    reserve=max(4096,min(8192,total//5))
+    physical=info.avail_phys>>20
+    page_file=info.avail_page_file>>20
+    return dict(physical=physical,pageFile=page_file,reserve=reserve,
+                headroom=min(physical,page_file)-reserve)
+
+
+def required_headroom(fields):
+    asset_bytes=fields.get("assetBytes",0)
+    if type(asset_bytes) is not int or asset_bytes<0:
+        raise LoopError("素材体积信息无效，已取消 AE 启动。")
+    return 4096 if asset_bytes>=512*1024*1024 or fields.get("fullCheck") else 2048
+
+
+def require_memory(fields):
+    state=memory_headroom()
+    minimum=required_headroom(fields)
+    if state["headroom"]<minimum:
+        required=(state["reserve"]+minimum)/1024
+        raise LoopError("内存保护已暂缓启动 AE。"
+            f"当前物理可用 {state['physical']/1024:.1f} GiB，提交余量 {state['pageFile']/1024:.1f} GiB，"
+            f"保留系统余量 {state['reserve']/1024:.1f} GiB 后未达本任务要求。"
+            f"此任务至少需要约 {required:.1f} GiB 可用，请先等待或关闭其他高占用任务后重试。")
+    return state
 
 
 class PreviewBudget:
-    """Signal pressure between frames. Only a matching host can resume its own batch."""
-    def __init__(self,run):
+    """Pause previews below task headroom and resume after cache release restores a buffer."""
+    def __init__(self,run,minimum):
         self.run=run
+        self.minimum=minimum
         self.index=0
         self.waiting=False
 
     def update(self,free):
-        if not self.waiting and free<0:
+        if not self.waiting and free<self.minimum:
             (self.run/f"memory-{self.index}.low").touch(exist_ok=False)
             self.waiting=True
-        elif self.waiting and free>=256:
+        elif self.waiting and free>=self.minimum+512:
             (self.run/f"memory-{self.index}.ok").touch(exist_ok=False)
             self.waiting=False
             self.index+=1
 
 
+def refresh_preview_budget(budget):
+    try:
+        available=memory_headroom()["headroom"]
+    except LoopError:
+        available=-1
+    budget.update(available)
+
+
 def launch(work, fields, *, timeout=180, review=None):
     active = fields.get("mode")=="active"
     exe = find_ae(active)
+    initial_memory=require_memory(fields)
     uid = secrets.token_hex(12)
     run = work / ("host-"+uid)
     run.mkdir(parents=True, exist_ok=False)
@@ -110,14 +164,20 @@ def launch(work, fields, *, timeout=180, review=None):
     payload = dict(fields, token=uid, reply=reply.as_posix(), images=(run/"proof").as_posix())
     pending=run/"frames.json"
     if review:payload["gate"]=pending.as_posix()
-    budget=PreviewBudget(run) if review and fields.get("fullCheck") else None
-    if budget:
-        budget.update(memory_headroom())
-        payload["memory"]=(run/"memory-").as_posix()
+    budget=PreviewBudget(run,required_headroom(fields))
+    budget.update(initial_memory["headroom"])
+    payload["memory"]=(run/"memory-").as_posix()
     script.write_text(program(payload),encoding="utf-8-sig")
     env = os.environ.copy()
     if not active:
         env["AE_EXHIBIT_SESSION"]=uid
+    running=running_ae()
+    if active:
+        if len(running)!=1 or not running[0][1] or os.path.normcase(str(running[0][1]))!=os.path.normcase(str(exe)):
+            raise LoopError("AE 进程在任务准备期间发生变化，已取消发送。")
+    elif running:
+        pids=", ".join(str(pid) for pid, _ in running)
+        raise LoopError(f"检测到 AE 正在运行（PID {pids}），已取消独立启动以避免并行占用内存。")
     proc = subprocess.Popen([str(exe), *([] if active else ["-m"]), "-r", str(script)],
         cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -125,8 +185,8 @@ def launch(work, fields, *, timeout=180, review=None):
     ended = None
     decided=False;problem=None
     while time.monotonic()-start<timeout:
-        if budget and not decided and not pending.is_file():
-            budget.update(memory_headroom())
+        if not decided and not pending.is_file():
+            refresh_preview_budget(budget)
         if review and not decided and pending.is_file():
             try:
                 snapshot=load(pending)
@@ -139,7 +199,7 @@ def launch(work, fields, *, timeout=180, review=None):
                 paths=[snapshot["view"],snapshot["reference"],*snapshot["frames"],*snapshot.get("reel",[])]
                 paths.extend(snapshot.get("muted",[]))
                 paths.extend(snapshot.get("baseline",[]))
-                if budget and not (snapshot.get("reel") and snapshot.get("muted")):
+                if fields.get("fullCheck") and not (snapshot.get("reel") and snapshot.get("muted")):
                     raise LoopError("逐帧或总控检查未完成")
                 for action in snapshot.get("responses",[]):paths.extend(action["frames"])
                 if not all(Path(p).resolve().parent==run.resolve() and Path(p).suffix.lower()==".png" for p in paths):

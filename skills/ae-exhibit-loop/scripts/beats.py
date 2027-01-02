@@ -13,8 +13,10 @@ def sequence(data,spec,compile_one):
     for r in main:
         expect(type(r) is dict,"主线步骤须为对象")
         if r.get("fx")=="STATIC":
-            fields(r,("fx","ids","scope"))
+            fields(r,("fx","ids","scope","reason"))
             expect(r.get("scope","area") in ("area","layer"),"静止范围须为 area 或 layer")
+            expect("reason" not in r or type(r["reason"]) is str and 0<len(r["reason"].strip())<=240,
+                   "静止原因须为 1–240 个字符")
             ids=r.get("ids")
             expect(type(ids) is list and ids and all(type(i) is int and any(i==l['id'] for l in data["layers"]) for i in ids),"静止层标识有误")
             frozen.update(ids)
@@ -59,7 +61,7 @@ def sequence(data,spec,compile_one):
         a,b=window
         expect(a>=last,"主线请按起始时间排序")
         last=a
-        overlay=op["mode"] in ("signal","pulse","path","ring","ripple","frame","grow")
+        overlay=op["mode"] in ("signal","pulse","path","trace","frame","grow")
         for i in op["ids"]:
             expect(i not in frozen,f"主线指定的 {i} 同时要求静止，请核实")
             for start,end,other in use.get(i,()):

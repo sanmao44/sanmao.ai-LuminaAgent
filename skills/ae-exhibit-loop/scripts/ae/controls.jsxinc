@@ -6,8 +6,12 @@ var globalControls=[
     ["width","04 · 光带宽度 (%)",100,10,240],
     ["breath","05 · 呼吸幅度 (%)",100,0,200],
     ["float","06 · 漂浮距离 (%)",100,0,200],
-    ["wave","07 · 波纹强度 (%)",100,0,200]
+    ["wave","07 · 波纹强度 (%)",100,0,200],
+    ["frame","08 · 框线强度 (%)",100,0,200],
+    ["line","09 · 路径流动强度 (%)",100,0,200],
+    ["surface","10 · 表面与氛围光强度 (%)",100,0,200]
 ];
+var globalSyncName="11 · 同步运行（1=同时，0=错相）";
 var localNames={count:"循环次数",delay:"延后 (秒)",strength:"亮度 (%)",degree:"方向 (度)",width:"光带宽度 (%)",
     travel:"通过时间 (秒)",scale:"缩放幅度 (%)",drift:"漂浮距离 (短边 ‰)",breath:"明暗起伏 (%)",ring:"扩散半径 (%)",
     turn:"方向 (1 或 -1)",tint:"光色",reverse:"沿路径反向 (0 或 1)",halo:"柔光半径 (短边 ‰)",
@@ -26,6 +30,11 @@ function addControl(l,name,val,color) {
     ctl.name=name;
     ctl.property(1).setValue(val);
 }
+function addSyncControl(l,val) {
+    var ctl=parade(l).addProperty("ADBE Checkbox Control");
+    ctl.name=globalSyncName;
+    ctl.property(1).setValue(val?1:0);
+}
 function masterLayer(root) {
     var known={};
     for (var j=1;j<=app.project.numItems;j++) known["$"+app.project.item(j).id]=1;
@@ -41,20 +50,21 @@ function masterLayer(root) {
 }
 function createMaster(root,settings) {
     var ctrl=masterLayer(root);
-    ctrl.comment="展厅胶片 · 总强度设为 0 可看静稿。周期倍率取整数，单层在效果控件内微调。";
+    ctrl.comment="展厅胶片 · 先调总强度与周期，再按框线、路径、表面氛围光分组调强度。单层参数在对应图层效果控件内。";
     for (var i=0;i<globalControls.length;i++) {
         var d=globalControls[i];
         addControl(ctrl,d[1],settings.hasOwnProperty(d[0])?settings[d[0]]:d[2]);
     }
+    addSyncControl(ctrl,settings.sync===undefined?1:settings.sync);
     return ctrl;
 }
 function markCues(root,plan) {
-    if (!plan.story || !root.markerProperty) return;
+    if (!plan || !root.markerProperty) return;
     var track=root.markerProperty, times=[], labels=[], i;
     for (i=0;i<plan.ops.length;i++) {
         var op=plan.ops[i];
-        if (!op.step || !op.cue || !op.at) continue;
-        var t=op.at[0], name=(op.cueNo||op.step)+" · "+op.cue;
+        if (!op.cue || !op.at) continue;
+        var t=op.at[0], name=(op.cueNo||op.step||i+1)+" · "+op.cue;
         if (times.length && times[times.length-1]===t) labels[labels.length-1]+=" / "+name;
         else { times.push(t);labels.push(name); }
     }
@@ -92,8 +102,9 @@ function timing(root,l,timed) {
     return "// EXHIBIT / 1\nvar M="+m+".layer(\"MASTER_CTRL\");\n"+
         "var gain="+master(0)+"/100;\n"+
         "var cycles=Math.round("+local("count",1,6)+")*Math.round("+master(1)+");\n"+
-        "var t="+(timed?"(time*cycles-"+local("delay",-10,10)+")/thisComp.duration":
-                    "(time-"+local("delay",-10,10)+")/thisComp.duration*cycles")+";\n"+
+        "var delay=(M.effect("+quote(globalSyncName)+")(1)>.5?0:"+local("delay",-10,10)+");\n"+
+        "var t="+(timed?"(time*cycles-delay)/thisComp.duration":
+                    "(time-delay)/thisComp.duration*cycles")+";\n"+
         "var u=t-Math.floor(t), a=t*2*Math.PI;\n";
 }
 function applyExpression(p,code,refs,period) {
@@ -145,7 +156,6 @@ function sampleTimes(root,plan) {
         for (var pass=0;pass<2;pass++) for (var i=0;i<plan.ops.length;i++) {
             var op=plan.ops[i], f=op.fx==="SWEEP" ? .28 : op.fx==="WAVE" ? .22 : op.mode==="pulse" ? .32 : .36;
             if (pass && op.fx!=="SWEEP" && !op.step && op.mode!=="advance") continue;
-            if (op.mode==="ripple" && op.echoes>1) f=.19;
             if (op.mode==="star") f=.25;
             eventTime(op,pass?(op.fx==="SWEEP" ? .72 : .62):f);
         }
@@ -154,9 +164,6 @@ function sampleTimes(root,plan) {
             op=plan.ops[i];
             if (op.frame && op.mode==="frame") {
                 eventTime(op,.125); eventTime(op,.375); eventTime(op,.625); eventTime(op,.875);
-            }
-            if (op.mode==="ripple" && op.echoes>1) {
-                eventTime(op,.37); eventTime(op,.54);
             }
             if (op.mode!=="signal" || op.segments.length<2) continue;
             var w=Math.min(.65,Math.max(.01,op.width*(plan.master.width || 100)/100));
@@ -171,6 +178,24 @@ function sampleTimes(root,plan) {
     samples.sort(function(a,b){return a-b;});
     for (var k=0;k<samples.length;k++) samples[k]=samples[k]/fps;
     return samples;
+}
+function fullSequenceFrames(root,plan) {
+    var fps=root.frameRate,total=Math.max(1,Math.round(root.duration*fps));
+    var stride=Math.max(1,Math.floor(fps/8)),seen={},frames=[],i,key,n;
+    for (i=0;i<total;i+=stride) seen["$"+i]=1;
+    var edge=[0,1,total-2,total-1];
+    for (i=0;i<edge.length;i++) if (edge[i]>=0 && edge[i]<total) seen["$"+edge[i]]=1;
+    var checkpoints=sampleTimes(root,plan);
+    for (i=0;i<checkpoints.length;i++) {
+        n=Math.round(checkpoints[i]*fps);
+        if (n>=0 && n<total) seen["$"+n]=1;
+    }
+    for (key in seen) if (seen.hasOwnProperty(key)) {
+        n=parseInt(key.substr(1),10);
+        if (n>=0 && n<total) frames.push(n);
+    }
+    frames.sort(function(a,b){return a-b;});
+    return frames;
 }
 function checkWindow(refs,op,root) {
     var i=op.frame || op.mode==="advance"?0:(op.mode==="signal" || op.mode==="pulse" || op.fx==="WAVE"?1:2);

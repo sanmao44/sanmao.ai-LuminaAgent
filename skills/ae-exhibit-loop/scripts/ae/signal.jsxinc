@@ -1,26 +1,76 @@
-// A hollow response for round data points. Keep the source dot and all data unchanged.
-function ripple(l,item,op,base,refs) {
-    var g=item.g, d=Math.min(g.width*g.sx*item.scale[0],g.height*g.sy*item.scale[1]);
-    var v=l.property("ADBE Root Vectors Group"),num=op.echoes||1,k,group,body;
-    for (k=0;k<num;k++) {
-        group=v.addProperty("ADBE Vector Group");
-        group.name="波纹 "+(k+1);body=group.property("ADBE Vectors Group");
-        body.addProperty("ADBE Vector Shape - Ellipse").property("ADBE Vector Ellipse Size").setValue([d,d]);
-        body.addProperty("ADBE Vector Graphic - Stroke").property("ADBE Vector Stroke Width").setValue(d*.135);
+// Rebuild only a visually verified source motif, cutting out one safe element or hiding an isolated layer.
+function applyCutoutMask(layer,g,points) {
+    if (!layer || !g || !points || points.length<3) throw Error("原元素遮罩缺少闭合边界。");
+    var masks=layer.property("ADBE Mask Parade"), mask=masks.addProperty("ADBE Mask Atom"), shape=new Shape();
+    var vertices=[],inTangents=[],outTangents=[];
+    for (var i=0;i<points.length;i++) {
+        vertices.push([g.left+points[i][0]*g.width,g.top+points[i][1]*g.height]);
+        inTangents.push([0,0]);outTangents.push([0,0]);
     }
-    // Allocate all groups before assigning expressions: adding a sibling invalidates property references.
-    for (k=0;k<num;k++) {
-        body=v.property(k+1).property("ADBE Vectors Group");
-        var t=base+"var r=clamp((z-"+k*.18+")/"+(1-(num-1)*.18)+",0,1);\n";
-        applyExpression(body.property(1).property("ADBE Vector Ellipse Size"),t+
-            "var m=1+"+local("ring",0,320)+"/100*gain*(1-Math.pow(1-r,2));[value[0]*m,value[1]*m];",refs);
-        if (!k) applyExpression(prop(l,"Opacity"),base+
-            "clamp(value*gain*"+master(6)+"/100*"+local("strength",0,100)+"/100*envelope,0,100);",refs);
-        applyExpression(body.property(2).property("ADBE Vector Stroke Color"),local("tint")+";",refs);
-        applyExpression(body.property(2).property("ADBE Vector Stroke Opacity"),t+
-            "var onset=Math.pow(Math.sin(Math.min(1,7*r)*Math.PI*.5),2);"+
-            (100*Math.pow(.78,k))+"*onset*Math.pow(1-r,1.5);",refs);
+    shape.vertices=vertices;shape.inTangents=inTangents;shape.outTangents=outTangents;shape.closed=true;
+    mask.name="隔离原元素 · 保留同层其余内容";
+    mask.maskMode=MaskMode.SUBTRACT;
+    mask.property("ADBE Mask Shape").setValue(shape);
+    mask.property("ADBE Mask Feather").setValue([0,0]);
+    return mask;
+}
+function isolateTraceSource(layer,item,trace) {
+    if (trace.sourceMode==="cutout") {
+        var regions=trace.cutouts || [trace.cutout];
+        if (!regions || !regions.length || regions.length>8) throw Error("原元素遮罩区域数量无效。");
+        for (var i=0;i<regions.length;i++) applyCutoutMask(layer,item.g,regions[i]);
+        return "cutout";
     }
+    layer.enabled=false;
+    return "layer";
+}
+function traceReplacement(l,item,trace) {
+    var g=item.g, box=trace.box, paths=trace.paths, sx=item.scale[0], sy=item.scale[1];
+    var width=g.width*g.sx*sx, height=g.height*g.sy*sy, edge=Math.min(Math.abs(width*box[2]),Math.abs(height*box[3]));
+    if (!(edge>0)) throw Error("原元素重绘边界无效。");
+    var layer=l.containingComp.layers.addShape(), root=layer.property("ADBE Root Vectors Group"), made=[];
+    layer.moveBefore(l);layer.name="原元素重绘 · "+l.name;
+    prop(layer,"Anchor Point").setValue([0,0]);
+    prop(layer,"Position").setValue([g.x+(g.left+g.width*trace.origin[0])*g.sx,
+                                     g.y+(g.top+g.height*trace.origin[1])*g.sy]);
+    prop(layer,"Scale").setValue([100/sx,100/sy]);
+    for (var i=0;i<paths.length;i++) {
+        var src=paths[i], group=root.addProperty("ADBE Vector Group"), body=group.property("ADBE Vectors Group"), shape=new Shape();
+        group.name=src.name||("原有线形 "+(i+1));
+        var vertices=[], inTangents=[], outTangents=[];
+        for (var j=0;j<src.vertices.length;j++) {
+            var u=box[0]+src.vertices[j][0]*box[2], v=box[1]+src.vertices[j][1]*box[3];
+            vertices.push([(u-trace.origin[0])*width,(v-trace.origin[1])*height]);
+            var ti=src.in[j]||[0,0], to=src.out[j]||[0,0];
+            inTangents.push([ti[0]*box[2]*width,ti[1]*box[3]*height]);
+            outTangents.push([to[0]*box[2]*width,to[1]*box[3]*height]);
+        }
+        shape.vertices=vertices;shape.inTangents=inTangents;shape.outTangents=outTangents;shape.closed=src.closed===true;
+        body.addProperty("ADBE Vector Shape - Group").property("ADBE Vector Shape").setValue(shape);
+        if (src.fill) {
+            var fill=body.addProperty("ADBE Vector Graphic - Fill"), hex=src.fill.substring(1), rgb=[];
+            for (var c=0;c<3;c++) rgb.push(parseInt(hex.substr(c*2,2),16)/255);
+            fill.property("ADBE Vector Fill Color").setValue(rgb);
+        }
+        if (src.stroke) {
+            var stroke=body.addProperty("ADBE Vector Graphic - Stroke"), sh=src.stroke.substring(1), sc=[];
+            for (var q=0;q<3;q++) sc.push(parseInt(sh.substr(q*2,2),16)/255);
+            stroke.property("ADBE Vector Stroke Color").setValue(sc);
+            stroke.property("ADBE Vector Stroke Width").setValue(edge*src.width);
+            stroke.property("ADBE Vector Stroke Line Cap").setValue(src.cap==="butt"?1:src.cap==="square"?3:2);
+            if (src.dash) {
+                var dashes=stroke.property("ADBE Vector Stroke Dashes"), z;
+                for (z=0;z<src.dash.length;z++) {
+                    dashes.addProperty("ADBE Vector Stroke "+(z%2===0?"Dash ":"Gap ")+(Math.floor(z/2)+1));
+                    dashes.property(z+1).setValue(edge*src.dash[z]);
+                }
+            }
+        }
+    }
+    for (var z=1;z<=paths.length;z++) made.push(root.property(z));
+    // Cut out only the verified motif on a mixed layer. Otherwise hide the isolated source layer.
+    isolateTraceSource(l,item,trace);
+    return {layer:layer,groups:made};
 }
 // A travelling light is clipped by the original alpha. The base art stays still.
 function lightStrip(l,g,edge,depth) {
@@ -61,7 +111,7 @@ function signal(root,l,item,op,order,base,settings,refs) {
     var arc=base+arcEnvelope();
     if (!travel) arc+="envelope=Math.pow(Math.sin(Math.PI*.5*(z<.32?z/.32:(1-z)/.68)),2);\n";
     applyExpression(effects.property(idx).property("ADBE Fill-0002"),arc+local("tint")+";",refs);
-    var energy=travel?master(2):master(4);
+    var energy=travel?master(8):master(4);
     applyExpression(prop(l,"Opacity"),arc+"clamp(value*gain*"+energy+"/100*"+local("strength",0,100)+"/100*envelope,0,100);",refs);
     if (op.halo) {
         var metric=Math.min(root.width,root.height)/Math.min(item.scale[0]*item.g.sx,item.scale[1]*item.g.sy);

@@ -1,8 +1,44 @@
 // All edits go to duplicates. Clone only the branches that contain selected art.
-function light(l,g,op,base,refs) {
+function hideShapeFills(layer) {
+    var changed=0;
+    function visit(group,depth) {
+        if (!group || depth>12) return;
+        for (var i=1;i<=group.numProperties;i++) {
+            var item=group.property(i),name=item.matchName;
+            if (name==="ADBE Vector Graphic - Fill") {
+                var opacity=item.property("ADBE Vector Fill Opacity");
+                if (!opacity) throw Error("Shape fill 无法安全隐藏。");
+                opacity.setValue(0);changed++;
+            } else if (name==="ADBE Vector Group") visit(item.property("ADBE Vectors Group"),depth+1);
+        }
+    }
+    visit(layer.property("ADBE Root Vectors Group"),0);
+    return changed;
+}
+function shouldHideShapeFills(op) {
+    // Redrawn raster motifs may contain arrowhead fills that must remain visible.
+    return !(op && op.trace && op.trace.reviewed===true && op.trace.isolated===true && op.trace.hideSource===true);
+}
+function traceSourceAllowed(row,trace) {
+    if (!row || !trace || trace.reviewed!==true || trace.isolated!==true || trace.hideSource!==true ||
+        (row.k!=="bitmap" && row.k!=="shape")) return false;
+    if (!row.flags || !row.flags.length) return true;
+    return row.k==="bitmap" && row.flags.length===1 && row.flags[0]==="protect" &&
+        trace.sourceMode==="cutout" && trace.preserveRest===true && trace.clearOfProtected===true;
+}
+function light(l,g,op,base,refs,traceGroups) {
     var arc=base+arcEnvelope(), w=local("width",1,60)+"/100*"+master(3)+"/100",
-        bright="gain*"+master(2)+"/100*envelope*"+local("strength",0,150);
+        category=op.mode==="light" && op.family!=="line"?master(9):master(8),
+        bright="gain*"+category+"/100*envelope*"+local("strength",0,150);
     if (op.mode==="path" || op.mode==="grow") {
+        if (op.mode==="path" && op.trace && traceGroups) {
+            for (var ti=0;ti<traceGroups.length;ti++) {
+                var groupTransform=traceGroups[ti].property("ADBE Vector Transform Group"),
+                    groupOpacity=groupTransform.property("ADBE Vector Group Opacity");
+                if (op.trace.paths[ti].animate===false) groupOpacity.setValue(0);
+                else taperStrokeGroup(traceGroups[ti]);
+            }
+        } else hideShapeFills(l);
         var trim=l.property("ADBE Root Vectors Group").addProperty("ADBE Vector Filter - Trim");
         trim.name="流光 · 路径";
         if (op.mode==="grow") {
@@ -31,15 +67,89 @@ function light(l,g,op,base,refs) {
     applyExpression(effect.property(1),arc+vec+"var v=(z-0.5)*(side+2*side*"+w+");\n"+
         "[r.left+r.width/2+v*dx,r.top+r.height/2+v*dy];",refs);
 }
+function taperStrokeProperty(found) {
+    if (!found) throw Error("Shape stroke 不存在。");
+    var taper=found.property("ADBE Vector Stroke Taper");
+    if (!taper) throw Error("此 AE 版本没有 Shape Stroke Taper。");
+    taper.property("ADBE Vector Taper Start Width").setValue(0);
+    taper.property("ADBE Vector Taper End Width").setValue(0);
+    taper.property("ADBE Vector Taper Start Length").setValue(10);
+    taper.property("ADBE Vector Taper End Length").setValue(10);
+    taper.property("ADBE Vector Taper Start Ease").setValue(-18);
+    taper.property("ADBE Vector Taper End Ease").setValue(-18);
+}
+function taperStrokeGroup(group) {
+    var body=group && group.property("ADBE Vectors Group"), found=null;
+    if (body) for (var i=1;i<=body.numProperties;i++) {
+        if (body.property(i).matchName==="ADBE Vector Graphic - Stroke") { found=body.property(i); break; }
+    }
+    taperStrokeProperty(found);
+}
+function taperStroke(l) {
+    var root=l.property("ADBE Root Vectors Group"),found=null;
+    function visit(group,depth) {
+        if (!group || depth>12 || found) return;
+        for (var i=1;i<=group.numProperties;i++) {
+            var item=group.property(i);
+            if (item.matchName==="ADBE Vector Graphic - Stroke") { found=item; return; }
+            if (item.matchName==="ADBE Vector Group") visit(item.property("ADBE Vectors Group"),depth+1);
+        }
+    }
+    visit(root,0);
+    taperStrokeProperty(found);
+}
+function motionTargetAllowed(item,op) {
+    if (!item || !item.row) return false;
+    var row=item.row;
+    if (op.mode==="signal" && op.fx==="SWEEP" && op.reviewed!==true) return false;
+    if (op.mode==="signal" && op.fx==="SWEEP" && op.reviewed===true && row.k==="bitmap" &&
+        (op.reviewedLine===true || row.lineCandidate===true) &&
+        (!row.flags || row.flags.length===1 && row.flags[0]==="protect")) return true;
+    if (op.fx==="WAVE" && op.mode==="trace")
+        return traceSourceAllowed(row,op.trace);
+    if (op.fx==="SWEEP" && op.mode==="path" && op.trace)
+        return traceSourceAllowed(row,op.trace);
+    if (op.mode==="dash" && op.trace)
+        return row.k==="bitmap" && traceSourceAllowed(row,op.trace);
+    if (!row.flags || !row.flags.length) return true;
+    var shared=row.flags.length===1 && row.flags[0]==="shared" && row.k==="comp";
+    if (shared && op.frame) return true;
+    if (shared && op.fx==="SWEEP" && op.mode==="signal" && op.reviewed===true) return true;
+    if (row.flags.length===1 && row.flags[0]==="rotated" && row.k==="stroke" &&
+        op.fx==="SWEEP" && (op.mode==="path" || op.mode==="dash")) return true;
+    if (shared && op.fx==="SWEEP" && op.mode==="light" && op.surface==="group" &&
+        !/logo|wordmark|logotype|版权|商标|品牌|水印|二维码|qr|读数|数值|数字|刻度|单位|kpi|value|number/i.test(row.n||"")) return true;
+    if (row.flags.length!==1 || row.flags[0]!=="protect") return false;
+    var name=row.n||"";
+    if (op.frame && (row.k==="shape" || row.k==="bitmap") &&
+        (row.frameCandidate===true || /框|边界|范围框|面板|卡片|底板|窗口|界面|控件|按钮|frame|border|panel|card|window|widget|box|button/i.test(name))) return true;
+    if (op.fx!=="SWEEP" || op.mode!=="light" ||
+        (op.surface!=="title" && op.surface!=="highlight") || (row.k!=="text" && row.k!=="bitmap")) return false;
+    if (/logo|wordmark|logotype|版权|商标|品牌|水印|二维码|qr|读数|数值|数字|刻度|单位|kpi|value|number/i.test(name)) return false;
+    if (op.surface==="title" && !/主题|主标题|标题|题头|页标题|headline|heading|title/i.test(name)) {
+        var b=row.b;
+        if (!b || b.length!==4 || b[1]>.26 || b[2]<.18 || b[3]<.018 || b[2]/Math.max(b[3],.001)<2.2) return false;
+    }
+    return true;
+}
 function onLayer(root,l,item,op,order,rail) {
-    var beam=op.mode==="signal" || op.mode==="pulse";
-    var echo=op.fx==="WAVE" || op.mode==="path" || op.mode==="grow" || op.frame || beam, g=item.g, hollow=op.mode==="ripple";
+    var beam=op.mode==="signal" || op.mode==="pulse", traceGroups=null;
+    var echo=op.fx==="WAVE" || op.mode==="path" || op.mode==="dash" || op.mode==="grow" || op.frame || beam, g=item.g;
     if (echo) {
         if (rail && (rail.containingComp.id!==l.containingComp.id || rail.index>=l.index))
             throw Error("原边线和底板需要处于同一合成，边线在上方。");
-        if (op.frame || hollow) l=overlayShape(rail||l,item);
+        if (op.frame) l=overlayShape(rail||l,item,op.frame);
+        else if (op.trace) {
+            var traced=traceReplacement(l,item,op.trace);
+            if (op.fx==="SWEEP" && op.mode==="path") {
+                l=traced.layer.duplicate();l.moveBefore(traced.layer);
+                traceGroups=[];
+                var traceRoot=l.property("ADBE Root Vectors Group");
+                for (var ti=1;ti<=traced.groups.length;ti++) traceGroups.push(traceRoot.property(ti));
+            } else {l=traced.layer;traceGroups=traced.groups;}
+        }
         else l=l.duplicate();
-        var names={ring:"波纹",ripple:"波纹",pulse:"亮起",signal:"流光",grow:"描边生长",rim:"边框呼吸",path:"沿线"};
+        var names={trace:"原有波形扩散",pulse:"亮起",signal:"流光",grow:"描边生长",rim:"边框呼吸",path:"沿线",dash:"虚线流动"};
         var label=names[op.mode];
         if (op.mode==="frame") label=op.frame.dual?"双向环流":"环框流光";
         var orderNo=op.cueNo||op.step;
@@ -53,17 +163,56 @@ function onLayer(root,l,item,op,order,rail) {
     else if (beam) signal(root,l,item,op,order,base,settings,refs);
     else if (op.fx==="SWEEP") {
         settings.strength=op.amp*100; if (op.mode!=="grow") settings.width=op.width*100; settings.travel=op.span*10;
-        if (op.mode==="path" || op.mode==="grow") settings.reverse=op.dir<0?1:0;
+        if (op.mode==="path" || op.mode==="dash" || op.mode==="grow") settings.reverse=op.dir<0?1:0;
         else {settings.degree=op.dir; settings.tint=op.color;}
         addNumbers(l,settings);
-        light(l,g,op,base,refs);
+        if (op.mode==="dash") {
+            if (shouldHideShapeFills(op)) hideShapeFills(l);
+            var found=null, pattern=0, dashLength=0, gapLength=0;
+            function findDash(group,depth) {
+                if (!group || depth>12 || found) return;
+                for (var z=1;z<=group.numProperties;z++) {
+                    var itemProp=group.property(z), mn=itemProp.matchName;
+                    if (mn==="ADBE Vector Graphic - Stroke") {
+                        var dashGroup=itemProp.property("ADBE Vector Stroke Dashes");
+                        if (dashGroup && dashGroup.numProperties) { found=itemProp; break; }
+                    } else if (mn==="ADBE Vector Group") findDash(itemProp.property("ADBE Vectors Group"),depth+1);
+                }
+            }
+            findDash(l.property("ADBE Root Vectors Group"),0);
+            if (!found) throw Error("Shape 描边已没有 Dash 图案。");
+            var dashGroup=found.property("ADBE Vector Stroke Dashes");
+            for (var z=1;z<=dashGroup.numProperties;z++) {
+                var itemProp=dashGroup.property(z),mn=itemProp.matchName;
+                if (/^ADBE Vector Stroke Dash [1-3]$/.test(mn)) dashLength+=Math.max(0,itemProp.value);
+                if (/^ADBE Vector Stroke Gap [1-3]$/.test(mn)) gapLength+=Math.max(0,itemProp.value);
+            }
+            pattern=dashLength+gapLength;
+            if (!(dashLength>0 && gapLength>0 && pattern>0)) throw Error("Dash / Gap 须同时具有正长度。");
+            var offset=found.property("ADBE Vector Stroke Offset");
+            if (!offset || offset.numKeys || offset.expression) throw Error("虚线 Offset 已含关键帧或表达式。");
+            applyExpression(offset,base+"var sign=("+local("reverse",0,1)+">.5?-1:1);value+gain*"+master(8)+"/100*sign*"+fixed(pattern)+"*u;",refs,pattern);
+        } else {
+            if (op.mode==="path") taperStroke(l);
+        light(l,g,op,base,refs,traceGroups);
+        }
     } else if (op.fx==="WAVE") {
-        if (hollow) settings.tint=op.color;
-        else center(l,g);
+        if (!op.trace) center(l,g);
         settings.ring=op.amp*100;settings.strength=op.level*100;settings.travel=op.span*10;addNumbers(l,settings);
         base+=arcEnvelope();
-        if (hollow) ripple(l,item,op,base,refs);
-        else {
+        if (op.trace && op.trace.run==="offset" && traceGroups) {
+            applyExpression(prop(l,"Opacity"),"100;",refs);
+            applyExpression(prop(l,"Scale"),"value;",refs);
+            for (var wi=0;wi<traceGroups.length;wi++) {
+                if (op.trace.paths[wi].animate===false) continue;
+                var delay=op.trace.stagger*wi/Math.max(1,traceGroups.length-1);
+                delay="(M.effect("+quote(globalSyncName)+")(1)>.5?0:"+delay+")";
+                var waveBase=base+"var delay="+delay+";z=clamp((z-delay)/Math.max(.001,1-delay),0,1);envelope=Math.pow(Math.sin(Math.PI*Math.min(1,Math.min(z,1-z)*6)*.5),2);\n";
+                var groupTransform=traceGroups[wi].property("ADBE Vector Transform Group");
+                applyExpression(groupTransform.property("ADBE Vector Scale"),waveBase+"var m=1+"+local("ring",0,80)+"/100*gain*(1-Math.pow(1-z,2));[value[0]*m,value[1]*m];",refs);
+                applyExpression(groupTransform.property("ADBE Vector Group Opacity"),waveBase+"clamp(value*gain*"+master(6)+"/100*"+local("strength",0,100)+"/100*envelope*Math.pow(1-z,1.5),0,100);",refs);
+            }
+        } else {
             applyExpression(prop(l,"Scale"),base+"value*(1+"+local("ring",0,80)+"/100*gain*(1-Math.pow(1-z,2)));",refs);
             applyExpression(prop(l,"Opacity"),base+"clamp(value*gain*"+master(6)+"/100*"+local("strength",0,100)+"/100*envelope*Math.pow(1-z,1.5),0,100);",refs);
         }
@@ -134,7 +283,7 @@ function animate(source,scan,plan) {
         var bindings=op.frame && op.frame.rail?op.ids.concat([op.frame.rail]):op.ids;
         for (j=0;j<bindings.length;j++) {
             key="$"+bindings[j];item=scan.index[key];
-            if (!item || item.row.flags) throw Error("目标不可动 "+bindings[j]);
+            if (!motionTargetAllowed(item,op)) throw Error("目标不可动 "+bindings[j]);
             if (dest[key]) continue;
             dest[key]=target(item);
             if (dest[key].name!==item.layer.name) throw Error("副本图层映射不一致");

@@ -145,7 +145,7 @@
         } finally { if (proxy) proxy.remove(); }
         return files;
     }
-    function checkNeutral(root,source,result,animated) {
+function checkNeutral(root,source,result,animated) {
         var power=parade(ownedMaster(root)).property(globalControls[0][1]).property(1);
         var original=power.value, samples=[], seen={}, i;
         function sample(t) {
@@ -237,13 +237,20 @@
             result.times=sampleTimes(made.root,job.plan);
             if (job.fullCheck) {
                 checkNeutral(made.root,source,result,scan.data.warnings.length>0);
-                var sequence=[];
-                for (i=0;i<result.framesTotal;i++) sequence.push(i*made.root.frameDuration);
+                var sequence=[],sequenceIndex={},sequenceFrames=fullSequenceFrames(made.root,job.plan),frameId;
+                result.reelFrames=sequenceFrames;
+                for (i=0;i<sequenceFrames.length;i++) {
+                    sequenceIndex["$"+sequenceFrames[i]]=i;
+                    sequence.push(sequenceFrames[i]*made.root.frameDuration);
+                }
                 result.reel=preview(made.root,sequence,job.images,1024);
                 result.previewReleases=releases;
                 result.frames=[];
-                for (i=0;i<result.times.length;i++)
-                    result.frames.push(result.reel[Math.round(result.times[i]/made.root.frameDuration)]);
+                for (i=0;i<result.times.length;i++) {
+                    frameId=Math.round(result.times[i]/made.root.frameDuration);
+                    if (typeof sequenceIndex["$"+frameId]==="undefined") throw Error("整轮预览未包含计划验收帧 "+frameId);
+                    result.frames.push(result.reel[sequenceIndex["$"+frameId]]);
+                }
             } else result.frames=preview(made.root,result.times,job.images,1024);
             if (job.gate && (!acceptPreview(result) || job.trial)) {
                 rollback();created=[];

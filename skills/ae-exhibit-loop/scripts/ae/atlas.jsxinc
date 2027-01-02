@@ -1,6 +1,12 @@
 // Isolated artwork for visual planning. One preview per sheet, no per-layer host calls.
 function elementSheets(scan) {
     var sheets=[], pending=[], w=192,h=108,cols=6,limit=36;
+    function previewable(row) {
+        if (!row.flags) return true;
+        if (row.flags[0]=="shared" && row.k=="comp") return true;
+        if ((row.flags[0]=="geometry" || row.flags[0]=="rotated") && (row.k=="shape" || row.k=="stroke" || row.k=="bitmap")) return true;
+        return row.flags[0]=="protect" && (row.k=="text" || row.k=="bitmap" || row.k=="shape");
+    }
     function flush() {
         if (!pending.length) return;
         var temp=app.project.items.addComp("临时 · 元素索引",w*cols,h*Math.ceil(pending.length/cols),1,10,25);
@@ -9,12 +15,26 @@ function elementSheets(scan) {
             for (var i=0;i<pending.length;i++) {
                 var item=pending[i], layer=item.layer, g=item.g, clone=null;
                 try {
-                    if (item.row.k==="bitmap") clone=temp.layers.add(layer.source);
-                    else { layer.copyToComp(temp); clone=temp.layer(1); }
-                    var sx=g.sx*item.scale[0],sy=g.sy*item.scale[1];
-                    var ratio=Math.min((w-12)/(g.width*sx),(h-12)/(g.height*sy),8);
-                    prop(clone,"Anchor Point").setValue([g.left+g.width/2,g.top+g.height/2]);
-                    prop(clone,"Scale").setValue([100*ratio*sx,100*ratio*sy]);
+                    layer.copyToComp(temp); clone=temp.layer(1); clone.locked=false;
+                    var rect,ratio,sx,sy;
+                    if (g) {
+                        sx=g.sx*item.scale[0];sy=g.sy*item.scale[1];
+                        ratio=Math.min((w-12)/(g.width*Math.abs(sx)),(h-12)/(g.height*Math.abs(sy)),8);
+                        prop(clone,"Anchor Point").setValue([g.left+g.width/2,g.top+g.height/2]);
+                        prop(clone,"Scale").setValue([100*ratio*sx,100*ratio*sy]);
+                        item.row.previewRect=[(w-g.width*Math.abs(sx)*ratio)/2,
+                                              (h-g.height*Math.abs(sy)*ratio)/2,
+                                              g.width*Math.abs(sx)*ratio,g.height*Math.abs(sy)*ratio];
+                    } else {
+                        rect=layer.sourceRectAtTime(0,true);
+                        if (!rect || rect.width<=0 || rect.height<=0) throw Error("无法读取源图层边界");
+                        ratio=Math.min((w-12)/rect.width,(h-12)/rect.height,8);
+                        clone.parent=null;
+                        prop(clone,"Anchor Point").setValue([rect.left+rect.width/2,rect.top+rect.height/2]);
+                        prop(clone,"Scale").setValue([100*ratio,100*ratio]);
+                        item.row.previewRect=[(w-rect.width*ratio)/2,(h-rect.height*ratio)/2,
+                                              rect.width*ratio,rect.height*ratio];
+                    }
                     prop(clone,"Position").setValue([w*(i%cols+.5),h*(Math.floor(i/cols)+.5)]);
                     prop(clone,"Opacity").setValue(100);
                     clone.blendingMode=BlendingMode.NORMAL;
@@ -22,6 +42,7 @@ function elementSheets(scan) {
                 } catch (badTile) {
                     if (clone) clone.remove();
                     ids.push(0);item.row.flags=["preview"];
+                    item.row.previewError=String(badTile);
                 }
             }
             sheets.push({file:preview(temp,[0],job.images+"-tiles"+sheets.length,cols*w)[0],
@@ -32,7 +53,7 @@ function elementSheets(scan) {
     var layers=scan.data.layers;
     for (var i=0;i<layers.length;i++) {
         var r=layers[i];
-        if (r.flags) continue;
+        if (!previewable(r)) continue;
         pending.push(scan.index["$"+r.id]);
         if (pending.length===limit) flush();
     }

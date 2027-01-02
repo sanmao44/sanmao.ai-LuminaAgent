@@ -1,34 +1,45 @@
-// Analytic design geometry only. No bitmap tracing or alteration of the panel itself.
-function panelOutline(w,h,r) {
+// Analytic overlay geometry follows the source layer's reviewed visible bounds.
+function outlineBounds(item,frame) {
+    var byId=frame.boundsById, key=String(item.row.id);
+    if (byId && byId[key]) return byId[key];
+    return frame.bounds||item.row.frameBounds||[0,0,1,1];
+}
+function panelOutline(w,h,r,kind) {
     var x=w/2,y=h/2,s=new Shape(),v=[],a=[],b=[],k=.55228474983*r;
     function add(px,py,ax,ay,bx,by) {
         v.push([px,py]);a.push([ax||0,ay||0]);b.push([bx||0,by||0]);
     }
-    add(0,-y);
-    if (r>0) {
+    if (kind==="hexagon") {
+        add(0,-y);add(x,-y/2);add(x,y/2);add(0,y);add(-x,y/2);add(-x,-y/2);
+    } else if (r>0) {
+        add(0,-y);
         add(x-r,-y,0,0,k,0);add(x,-y+r,0,-k);
         add(x,y-r,0,0,0,k);add(x-r,y,k,0);
         add(-x+r,y,0,0,-k);add(-x,y-r,0,k);
         add(-x,-y+r,0,0,0,-k);add(-x+r,-y,-k,0);
     } else {
-        add(x,-y);add(x,y);add(-x,y);add(-x,-y);
+        add(0,-y);add(x,-y);add(x,y);add(-x,y);add(-x,-y);
     }
     s.vertices=v;s.inTangents=a;s.outTangents=b;s.closed=true;
     return s;
 }
-function overlayShape(l,item) {
-    var g=item.g, shape=l.containingComp.layers.addShape();
+function overlayShape(l,item,frame) {
+    var g=item.g, bounds=outlineBounds(item,frame), shape=l.containingComp.layers.addShape();
     shape.moveBefore(l);
     prop(shape,"Anchor Point").setValue([0,0]);
-    prop(shape,"Position").setValue([g.x+(g.left+g.width/2)*g.sx,g.y+(g.top+g.height/2)*g.sy]);
+    prop(shape,"Position").setValue([
+        g.x+(g.left+g.width*(bounds[0]+bounds[2]/2))*g.sx,
+        g.y+(g.top+g.height*(bounds[1]+bounds[3]/2))*g.sy
+    ]);
     prop(shape,"Scale").setValue([100/item.scale[0],100/item.scale[1]]);
     return shape;
 }
 function panelMotion(root,l,item,op,base,settings,refs) {
-    var g=item.g, frame=op.frame, w=g.width*g.sx*item.scale[0], h=g.height*g.sy*item.scale[1];
+    var g=item.g, frame=op.frame, bounds=outlineBounds(item,frame);
+    var w=Math.abs(g.width*bounds[2]*g.sx*item.scale[0]), h=Math.abs(g.height*bounds[3]*g.sy*item.scale[1]);
     var edge=Math.min(w,h), thickness=edge*frame.stroke, margin=edge*frame.inset+thickness/2;
     var radius=Math.min(edge*.499-margin,Math.max(0,frame.radius*edge-margin));
-    var outline=panelOutline(w-2*margin,h-2*margin,radius);
+    var outline=panelOutline(w-2*margin,h-2*margin,radius,frame.shape);
     var breathing=op.mode==="rim", grow=op.mode==="grow";
     settings.strength=op.amp*100; settings.tint=op.color; settings.line=frame.stroke*1000;
     if (!breathing) {
@@ -56,7 +67,7 @@ function panelMotion(root,l,item,op,base,settings,refs) {
     var amp=breathing?"(.5-.5*Math.cos(a))":"envelope";
     if (!breathing && !grow && !op.at)
         amp="(span>.99999 && "+local("reach",2,100)+">99.999?1:envelope)";
-    var gain="gain*"+master(breathing?4:2)+"/100*"+local("strength",0,100);
+    var gain="gain*"+master(breathing?4:7)+"/100*"+local("strength",0,100);
     applyExpression(prop(l,"Opacity"),arc+"clamp("+gain+"*"+amp+",0,100);",refs);
     for (j=0;j<n;j++) {
         body=v.property(j+1).property("ADBE Vectors Group");
@@ -75,6 +86,8 @@ function panelMotion(root,l,item,op,base,settings,refs) {
             // Continuous taper follows the leading end through corners, including after a direction edit.
             var len=[1,.46][j%parts], taper=stroke.property("ADBE Vector Stroke Taper");
             var ease=j%parts===0?8:-18;
+            taper.property("ADBE Vector Taper Start Width").setValue(0);
+            taper.property("ADBE Vector Taper End Width").setValue(0);
             taper.property("ADBE Vector Taper Start Ease").setValue(ease);
             taper.property("ADBE Vector Taper End Ease").setValue(ease);
             applyExpression(taper.property("ADBE Vector Taper Start Length"),direction+"sign>0?98:0;",refs);

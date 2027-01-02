@@ -43,6 +43,16 @@ def visible(measure):
     count,peak=measure
     return count>=2 and peak>=9
 
+def neutral_references(quiet,baseline):
+    return baseline if baseline is not None else ([quiet[0]]*len(quiet) if quiet else [])
+
+def intentionally_swept_text_ids(plan):
+    allowed=set()
+    for op in plan.get("ops",[]):
+        if op.get("fx")=="SWEEP" and op.get("mode")=="light" and op.get("surface") in ("title","highlight"):
+            allowed.update(op.get("ids",[]))
+    return allowed-set(plan.get("still",[]))
+
 def centre(im,b):
     # Mean intensity is proportional to summed energy along the collapsed axis.
     im=im.crop(b).point([0 if n<5 else n for n in range(256)]).convert("F")
@@ -96,9 +106,18 @@ def focus_sheet(steps,images,changes,times,file,ref):
         pen.line((8,y+height-1,cell*3+8,y+height-1),fill="#263747")
     sheet.save(file)
 
-def scan_sequence(reel,ref,expected,indices,paths,problems,notes,observe=None):
-    if len(reel)!=expected or len(set(reel))!=expected or any(reel[i]!=p for i,p in zip(indices,paths)):
-        raise ValueError("整轮预览缺帧、引用重复或取样帧不符")
+def scan_sequence(reel,ref,total_frames,reel_frame_ids,sample_frame_ids,paths,problems,notes,observe=None):
+    if (len(reel)!=len(reel_frame_ids) or len(set(reel))!=len(reel) or
+            len(set(reel_frame_ids))!=len(reel_frame_ids) or
+            any(type(frame) is not int or frame<0 or frame>=total_frames for frame in reel_frame_ids) or
+            any(a>=b for a,b in zip(reel_frame_ids,reel_frame_ids[1:])) or
+            reel_frame_ids[:2]!=[0,1] or reel_frame_ids[-2:]!=[total_frames-2,total_frames-1] or
+            len(sample_frame_ids)!=len(paths)):
+        raise ValueError("整轮预览缺少循环边界帧、样本时间无序或引用重复")
+    positions={frame:i for i,frame in enumerate(reel_frame_ids)}
+    if any(frame not in positions or reel[positions[frame]]!=path
+           for frame,path in zip(sample_frame_ids,paths)):
+        raise ValueError("整轮预览引用的计划取样帧不符")
     combined=Image.new("L",ref.size)
     steps=[];first=previous=None
     for k,path in enumerate(reel):
@@ -114,7 +133,7 @@ def scan_sequence(reel,ref,expected,indices,paths,problems,notes,observe=None):
     if not max(steps):problems.append("全程画面静止")
     spikes=[]
     for i,v in enumerate(steps):
-        baseline=median(steps[(i+j)%expected] for j in (-3,-2,-1,1,2,3))
+        baseline=median(steps[(i+j)%len(steps)] for j in (-3,-2,-1,1,2,3))
         if v>max(8*baseline,.03*ref.width*ref.height):spikes.append((i+1)%expected)
     if spikes:notes.append("亮度或位置突变，请检查帧 "+",".join(map(str,spikes[:8])))
     return combined
@@ -129,7 +148,7 @@ def evaluate(rec,data,plan,directory,inspected=None):
     faults=[]; hints=[]; summary=[]; focus=[]
     if "muted" in rec:
         quiet=rec["muted"]
-        static=rec.get("baseline",[rec["reference"]]*len(quiet))
+        static=neutral_references(quiet,rec.get("baseline"))
         if not quiet or len(quiet)!=len(rec["muteTimes"]) or len(static)!=len(quiet):
             raise ValueError("总控归零检查缺帧")
         for t,off,base in zip(rec["muteTimes"],quiet,static):
@@ -185,8 +204,9 @@ def evaluate(rec,data,plan,directory,inspected=None):
                     else:record["outside"]=True
             if strength:record["candidates"].append((k,strength))
     if "reel" in rec:
-        times=[i/fps for i in range(end)]
-        total=scan_sequence(rec["reel"],ref,end,frame_ids,rec["frames"],faults,hints,observe)
+        reel_frame_ids=rec.get("reelFrames",list(range(end)))
+        times=[i/fps for i in reel_frame_ids]
+        total=scan_sequence(rec["reel"],ref,end,reel_frame_ids,frame_ids,rec["frames"],faults,hints,observe)
         images={};changes={}
     else:
         total=Image.new('L',size)
@@ -194,7 +214,9 @@ def evaluate(rec,data,plan,directory,inspected=None):
             observe(k,im)
             total=ImageChops.lighter(total,im)
     protected=[]
+    allowed_text_sweeps=intentionally_swept_text_ids(plan)
     for i,l in rows.items():
+        if i in allowed_text_sweeps:continue
         if i not in plan.get("still",[]) and l["k"]!="text" and "protect" not in l.get("flags",[]) and not BLOCK.search(l['n']):continue
         x,y,w,h=l['b']; b=box((x,y,x+w,y+h),size)
         if b[2]<=b[0] or b[3]<=b[1]:continue
@@ -229,7 +251,6 @@ def evaluate(rec,data,plan,directory,inspected=None):
             else:
                 peak=max(candidates,key=lambda v:v[1])[0]
                 indices=[peak,candidates[-1][0]]
-                if op["mode"]=="ripple" and len(candidates)>1:indices=[candidates[0][0],peak]
             if "reel" in rec and (len(focus)<10 or op["mode"] in ("signal","advance")):
                 for idx in indices:
                     if idx not in images:
